@@ -2392,7 +2392,10 @@ test("TD-497-8: first observed physical_outside never downgrades to ENOENT relax
 });
 
 test("TD-497-7c: trailing separator and trailing `.` segment fail at the Run gate with real parent inside", async () => {
-  for (const [index, reportedPath] of ["gone.js/", "gone.js\\", "gone.js/.", "sub/."].entries()) {
+  const trailingCases = WIN32
+    ? ["gone.js/", "gone.js\\", "gone.js/.", "sub/."]
+    : ["gone.js/", "gone.js/.", "sub/."];
+  for (const [index, reportedPath] of trailingCases.entries()) {
     const fixture = await makeFixture({ runId: `run_td497_trail_${index}` });
     fixture.setEvents(async function* events() {
       yield { kind: "file_written", path: reportedPath };
@@ -2491,13 +2494,11 @@ test("TD-497-9a: pure predicate — verdict/errorCode/unresolvedAt/path shape/pr
     { fileWrittenPath: 42 },
     { fileWrittenPath: "../x.js" },
     { fileWrittenPath: "sub/../x.js" },
-    { fileWrittenPath: "..\\x.js" },
     { fileWrittenPath: "//server/share/x.js" },
     { fileWrittenPath: "\\\\server\\share\\x.js" },
     { fileWrittenPath: "\\\\?\\C:\\work\\x.js" },
     { fileWrittenPath: "\\\\.\\C:\\work\\x.js" },
     { fileWrittenPath: "gone.js/" },
-    { fileWrittenPath: "gone.js\\" },
     { fileWrittenPath: "gone.js/." },
     { fileWrittenPath: "sub/." },
     { effectiveCwd: "" },
@@ -2507,7 +2508,7 @@ test("TD-497-9a: pure predicate — verdict/errorCode/unresolvedAt/path shape/pr
   }
   if (WIN32) {
     for (const bad of [
-      "j./x.txt", "NUL", "x.txt:s", "trail ",
+      "..\\x.js", "gone.js\\", "j./x.txt", "NUL", "x.txt:s", "trail ",
       "C:gone.js", "bad*name", "bad?name", "bad|name", "bad<name", "bad>name", "bad\"name", "bad\x01name",
     ]) {
       assert.equal(isDirectParentContainedMissingWrite({ ...base, ...deps, fileWrittenPath: bad }), false, bad);
@@ -2564,8 +2565,18 @@ test("TD-497-9b: pure predicate — target===base, lstat/stat/realpath edge bran
       stat: () => ({ isDirectory: () => true }),
       realpath: (p) => p,
     };
-    for (const bad of ["gone.js/", "gone.js\\", "gone.js/.", "sub/."]) {
+    const badTrailing = WIN32
+      ? ["gone.js/", "gone.js\\", "gone.js/.", "sub/."]
+      : ["gone.js/", "gone.js/.", "sub/."];
+    for (const bad of badTrailing) {
       assert.equal(isDirectParentContainedMissingWrite({ ...valid, ...missingFs, fileWrittenPath: bad }), false, `${bad} rejected even with all-missing fs mocks`);
+    }
+    if (!WIN32) {
+      assert.equal(
+        isDirectParentContainedMissingWrite({ ...valid, ...missingFs, fileWrittenPath: "gone.js\\" }),
+        true,
+        "POSIX literal backslash filename stays allowed (consistent with TD-372-R9)",
+      );
     }
   } finally {
     await rm(root, { recursive: true, force: true });

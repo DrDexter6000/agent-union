@@ -356,7 +356,7 @@ test("隔离判定：真实路径写法带 `..`、工作区根读不出，仍按
   }
 });
 
-test("写后即删的放宽：意图与确认一处写原写法、一处写真实路径仍对得上，别的差异照旧不认", (t) => {
+test("写后即删的放宽：意图与确认解析到同一工作区目标（原写法/真实路径/相对与绝对）均对得上，不同文件或含 .. 照旧不认", (t) => {
   const fx = makeProject(t);
   const relaxed = (intentPath, fileWrittenPath) => isTd372RelaxableConfirmation({
     verdict: "physical_unresolved", errorCode: "ENOENT", unresolvedAt: "target",
@@ -367,8 +367,10 @@ test("写后即删的放宽：意图与确认一处写原写法、一处写真�
   assert.equal(relaxed(linked, real), true);
   assert.equal(relaxed(real, linked), true);
   assert.equal(relaxed(real, real), true);
+  assert.equal(relaxed(join("src", "t.js"), real), true, "同一文件的相对意图与真实绝对确认对得上");
+  assert.equal(relaxed(real, join("src", "t.js")), true, "同一文件的真实绝对意图与相对确认对得上");
   assert.equal(relaxed(linked, join(fx.realRepo, "src", "other.js")), false);
-  assert.equal(relaxed(join("src", "t.js"), real), false, "相对与绝对之差不在放宽之列");
+  assert.equal(relaxed(join("src", "t.js"), join(fx.realRepo, "src", "other.js")), false);
   assert.equal(
     relaxed(`${fx.repo}${sep}src${sep}..${sep}t.js`, `${fx.realRepo}${sep}src${sep}..${sep}t.js`),
     false,
