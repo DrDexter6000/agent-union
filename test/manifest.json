@@ -273,6 +273,7 @@
       "application/dispatchInputs.test.js",
       "registry-roles/laneStats.test.js",
       "delivery/adoptionQuery.test.js",
+      "delivery/deliveryLand.test.js",
       "delivery/runsContinueCorrectRepackageCli.test.js",
       "delivery/b165-runsCorrectCliFlags.test.js",
       "delivery/runsDeliveryAdoption.test.js",

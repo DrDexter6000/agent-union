@@ -55,6 +55,12 @@ import {
   REPACKAGE_ALLOWED_PATH_MAX_LEN,
   classifyRepackageRejection,
 } from "../application/runDeliveryRepackage.js";
+import {
+  landRunDelivery,
+  DELIVERY_LAND_STATUSES,
+  commitMessageProblem,
+  proveLandingWorkspaceRoot,
+} from "../application/deliveryLand.js";
 // TD-240：verify-commit——采纳协议承载命令委托的同一应用服务与边界常量
 //（与 MCP run_verify_commit 同一份，不抄第二份清单或上限）。
 import {
@@ -583,6 +589,143 @@ async function runsDeliveryRepackageCommand(args, config, hostDeps = {}) {
 }
 
 /**
+ * `wao runs delivery land <runId> [--no-commit | -m <message> | --message-file <file>]
+ * [--cwd DIR] [--format json] [--run-dir DIR]`
+ *
+ * Explicit Lead-only landing of an accepted delivery commit onto the target
+ * checkout through the shared deliveryLand application service. Default stages
+ * only (--no-commit); -m/--message-file commits with automatic adoption
+ * trailers. Exit 0 on staged/committed/already_landed; 1 on conflict/empty/refused.
+ *
+ * @param {string[]} args — everything after `delivery land`
+ * @param {object} config
+ * @param {object} [hostDeps] — { landRunDeliveryFn } for testing
+ */
+export async function runsDeliveryLandCommand(args, config, hostDeps = {}) {
+  const command = "runs delivery land";
+  const valueFlagKeys = new Map([
+    ["-m", "message"],
+    ["--message-file", "messageFile"],
+    ["--cwd", "cwd"],
+    ["--format", "format"],
+    ["--run-dir", "runDir"],
+  ]);
+  const seen = new Set();
+  const values = {};
+  const positionals = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const a = args[i];
+    if (a === "--no-commit") {
+      if (seen.has(a)) throw new Error(`${a} specified multiple times`);
+      seen.add(a);
+      values.noCommit = true;
+      continue;
+    }
+    if (valueFlagKeys.has(a)) {
+      const v = args[i + 1];
+      if (v === undefined || v === "-m" || v.startsWith("--")) {
+        throw new Error(`${a} requires a value`);
+      }
+      if (v.trim().length === 0) throw new Error(`${a} must be non-empty`);
+      if ((a === "-m" || a === "--message-file") && v.includes("\0")) {
+        throw new Error(`${a} must not contain NUL bytes`);
+      }
+      if (seen.has(a)) throw new Error(`${a} specified multiple times`);
+      seen.add(a);
+      values[valueFlagKeys.get(a)] = v;
+      i += 1;
+      continue;
+    }
+    if (a.startsWith("-")) {
+      // 认不出的旗标形状（带 = 或控制字符等）连名字也不回显。
+      const name = /^--?[A-Za-z0-9-]+$/.test(a) ? a : "(unprintable flag)";
+      throw new Error(`unknown flag for ${command}: ${name}`);
+    }
+    positionals.push(a);
+  }
+  const runId = requireSingleRunId(positionals, { command, placeholder: "runId" });
+  const asJson = requireTextOrJson(values);
+  if (values.message !== undefined && values.messageFile !== undefined) {
+    throw new Error("-m and --message-file are mutually exclusive");
+  }
+  if (values.noCommit === true && (values.message !== undefined || values.messageFile !== undefined)) {
+    throw new Error("--no-commit cannot be combined with -m or --message-file");
+  }
+  let commitMessage;
+  if (values.message !== undefined) {
+    commitMessage = values.message;
+  } else if (values.messageFile !== undefined) {
+    let bytes;
+    try {
+      bytes = await readFile(resolve(values.messageFile));
+    } catch {
+      throw new Error(`--message-file could not be read: ${values.messageFile}`);
+    }
+    let raw;
+    try {
+      raw = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    } catch {
+      throw new Error("--message-file must contain valid UTF-8 text");
+    }
+    if (raw.includes("\0")) {
+      throw new Error("--message-file must not contain NUL bytes");
+    }
+    if (raw.trim().length === 0) {
+      throw new Error("--message-file must contain non-empty UTF-8 text");
+    }
+    commitMessage = raw;
+  }
+  if (commitMessage !== undefined) {
+    const problem = commitMessageProblem(commitMessage, { runId });
+    if (problem !== null) throw new Error(problem);
+  }
+  const noCommit = commitMessage === undefined;
+  // Same cwd resolution + Git-top-level proof as other runs commands, but
+  // proven under the stripped Git location env (GIT_DIR etc. cannot hijack).
+  const cwd = values.cwd ? resolve(values.cwd) : resolveTargetCwd({ cwd: undefined }, config);
+  const authorizedWorkspaceRoot = proveLandingWorkspaceRoot(cwd);
+  const result = await (hostDeps.landRunDeliveryFn ?? landRunDelivery)({
+    runId,
+    runDir: resolve(values.runDir ?? config.runDir),
+    authorizedWorkspaceRoot,
+    ...(commitMessage !== undefined ? { commitMessage } : {}),
+    noCommit,
+  });
+  // 闭集校验：任何不符都 fail closed（抛错、零输出）。
+  if (!result || typeof result !== "object" || !DELIVERY_LAND_STATUSES.includes(result.status)) {
+    throw new Error("runs delivery land bad service result");
+  }
+  if (result.runId !== runId) throw new Error("runs delivery land runId mismatch");
+
+  if (asJson) {
+    console.log(JSON.stringify(result, null, 2));
+  } else {
+    console.log(`Run: ${result.runId}`);
+    console.log(`Status: ${result.status}`);
+    if (typeof result.deliveryCommit === "string") console.log(`Delivery: ${result.deliveryCommit}`);
+    if (typeof result.branch === "string") console.log(`Branch: ${result.branch}`);
+    if (result.status === "staged") {
+      if (typeof result.headCommit === "string") console.log(`HEAD: ${result.headCommit}`);
+      if (Array.isArray(result.changedFiles)) console.log(`Staged files: ${result.changedFiles.length}`);
+    } else if (result.status === "committed" || result.status === "already_landed") {
+      if (typeof result.landedCommit === "string") console.log(`Landed commit: ${result.landedCommit}`);
+      if (Array.isArray(result.changedFiles)) console.log(`Changed files: ${result.changedFiles.length}`);
+    } else if (result.status === "conflict") {
+      if (Array.isArray(result.conflictFiles)) {
+        console.log(`Conflicting files: ${result.conflictFiles.length}`);
+        for (const p of result.conflictFiles) console.log(`  ${p}`);
+      }
+    } else if (result.status === "refused") {
+      if (typeof result.code === "string") console.log(`Refused: ${result.code}`);
+      if (typeof result.message === "string") console.log(`Reason: ${result.message}`);
+    }
+  }
+  if (result.status === "conflict" || result.status === "empty" || result.status === "refused") {
+    process.exitCode = 1;
+  }
+}
+
+/**
  * TD-240（2026-10-08，裁定①-⑥）: `runs verify-commit <runId> --commit <sha>`
  * `--commands-file FILE [--timeout-ms N] [--run-dir DIR] [--cwd DIR] [--format json]`
  *
@@ -918,6 +1061,12 @@ export async function runsDeliveryCommand(args, config, hostDeps) {
   // 纪律，先于普通查询解析，"repackage" 不会被当成 runId。
   if (args[0] === "repackage") {
     await runsDeliveryRepackageCommand(args.slice(1), config, hostDeps);
+    return;
+  }
+  // Explicit Lead-invoked landing: `runs delivery land` — same dispatch
+  // discipline as review / reverify / repackage.
+  if (args[0] === "land") {
+    await runsDeliveryLandCommand(args.slice(1), config, hostDeps);
     return;
   }
 

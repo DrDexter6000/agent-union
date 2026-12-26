@@ -17,6 +17,7 @@ read_when: delivery 模式派发、审查、重验证、验收或拒收、重打
 | 验证因环境或工具失败、工件没变 | `wao runs delivery reverify <runId> --reason <tooling_invalid / environment_contaminated / dependency_setup_missing>` | 「MCP `run_delivery_reverify`（未变工件重验证）」 |
 | 验证失败是 Lead 侧规格或环境错、工件不用改，想采纳 | 归因 → Lead 修规格或环境 → 集成后对**集成出的最终提交**跑 `wao runs verify-commit <runId> --commit <该提交> --commands-file F` 终验，并经独立审计 | 「验证失败采纳协议」 |
 | `run_delivery` 报出可恢复的候选（`candidateKind`，如打包越界 `disallowed_path` 投影出的 `disallowed_scope`；runner 崩溃后运行可能仍显示 running、候选是 `process_missing`，重打包会先把它结算为 failed，不必先等终态或跑 `runs settle`） | `wao runs delivery repackage <runId> --allowed-path P …`；写到隔离工作区外（`workdir_escape`）要重新派发，其他打包失败先诊断 | 「MCP `run_delivery_repackage`（model-free 重打包）」 |
+| 把已接受的交付落地到目标分支 | `wao runs delivery land <runId>`（默认只暂存；`-m <message>` 或 `--message-file FILE` 才提交并自动加采纳 trailer） | 「`runs delivery land`（显式落地）」 |
 | 不知道该用哪个工具 | 按失败形状查表 | `docs/troubleshooting.md`「delivery 失败模式 → 正确工具」 |
 
 ## 场景 4b：delivery 模式（foreground run + 原子交付 commit）
@@ -202,6 +203,10 @@ npm run cli -- runs delivery reverify <runId> --reason tooling_invalid [--attemp
 6. 续修轮的子交付是累计候选（见派发页 run_continue 节），默认集成它；父交付已先集成时，用 `git diff --binary --output=<补丁> <父交付> <子交付>` 再 `git apply --index <补丁>` 取增量，不要 cherry-pick 子交付。
 
 续修谱系只裁决最终候选：采纳后代后，沿已证明续修父边的祖先自动算**被取代**，不用逐条拒收（派生条件见 `docs/02-architecture.md` §4.9）。它不是采纳、也不算已合入：CLI `acceptance.status` 仍 `pending`，`runs delivery --format json` 给 `supersededByRunId`；MCP `run_delivery` 在 `nextStep` 点名后代（后代 id 太长放不下时只说已省略；MCP 与 `runs delivery review` 要求后代同授权根；`runs delivery`/`runs wait` 不核验；未绑定的 MCP 查询不派生）。
+
+### `runs delivery land`（显式落地）
+
+`wao runs delivery land <runId>` 由 Lead 显式调用，把已验收（bound `run.delivery_accepted`）且收口（`delivery_settled`）的交付提交落地到目标分支当前检出：默认只暂存（`--no-commit`）；`-m <message>` 或 `--message-file FILE` 才提交并自动追加 `WAO-Adopted-From` / `WAO-Original-Delivery` trailer（`--message-file` 的相对路径按当前工作目录解析、严格 UTF-8；消息含 NUL 或指向别的 runId/交付提交的 trailer 一律拒绝）。退出码：`staged` / `committed` / `already_landed` 为 0，`conflict` / `empty` / `refused` 为 1。落地用 Git plumbing 在结果树上无副作用预演（不动工作区/索引/引用，无 `MERGE_MSG` / `CHERRY_PICK_HEAD` 残留），工件证明走 `assertDeliveryCommitInRepository`，有效验证以重验证后的 `effectiveVerificationStatus` 为准，终态须 `completed`（或合法重打包恢复的 `failed`，`aborted` 等拒绝）。冲突（`cherry_pick_conflict`）、空改动（`empty_apply`）、工件不符（`delivery_commit_invalid`）、脏树（含子模块，`--ignore-submodules=none`）、游离 HEAD、进行中 Git 操作（含 `sequencer`）、忽略文件/目录/大小写别名与祖先路径碰撞都拒绝且目标零残留。`already_landed` 由祖先关系或分支历史里声明本 run 的采纳 trailer 判定（幂等零改写）。续修按父交付区分：增量子交付（`baseCommit` 等于父交付提交）要求父交付已落地，否则 `parent_not_landed`；累计子交付在父交付已落地时拒绝 `parent_already_landed` 并提示用 `git diff --binary <parent> <child> | git apply --index` 取增量。仅更新 gitlink，不修改子模块工作区检出。不推送、不改写转录。
 
 ### 读面 adoption 三态
 
