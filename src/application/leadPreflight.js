@@ -953,7 +953,8 @@ export async function aggregateLeadPreflight({
 
   // --- Section 5c: Lead open items (0113; advisory, read-only, independent) ---
   // 待 Lead 收口事项的事实行（`open item: ` 开头）：等裁定的交付、终态未收口
-  // 的运行、留待回收的分支与运行树、同项目时的收件箱未处理条数。facts only
+  // 的运行、仍在仓库的已裁定/收口分支与运行树（能否回收以回收计划为准）、同项目
+  // 时的收件箱未处理条数。facts only
   // ——不进 checkStatus、不影响 complete、不动手；只读收集在 leadOpenItems.js
   // （其内部按来源独立结算），这里的 catch 只兜意外。与车道画像同一判法：
   // 仅在工作区已绑定且不在 worker 上下文时调用（WAO 不向 worker 投影）。
