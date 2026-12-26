@@ -7,7 +7,7 @@ Rendered from the live `tools/list` of a real `createWaoMcpServer` over an SDK I
 
 ## lead_preflight
 
-Advisory single-call preflight. lanes comes first: lane profiles (not routing rules; wao lanes has full profiles). workers[] carries backend/model/credentials, certification (reliability evidence, not a recommendation order), use; active runs. lanes and workers[] need detail=inventory (omitted by default, lean payload); detail=certificationEvidence adds per-seat evidence rows (advisory, never a gate); optional recentRuns (limit ≤100, default 50; activeOnly = proven-active only) — activityStatus unresolved (non-terminal, no fresh heartbeat) is never inferred failed/dead/stopped. expectedWorkspaceRoot proves that project on the spot, scopes ONLY this call (call_target); omitted → MCP roots / server config. A failed proof returns its fixed refusal. ADVISORY ONLY — not a gate: warnings are facts, never an auto-stop; sections settle independently, re-verify via manualChecks. `open item:` observation lines list what awaits Lead closeout.
+Advisory single-call preflight. lanes comes first: lane profiles (not routing rules; wao lanes has full profiles). workers[] carries backend/model/credentials, certification (reliability evidence, not a recommendation order), use; active runs. detail=certificationEvidence adds per-seat evidence rows (advisory, never a gate); optional recentRuns (limit ≤100, default 50; activeOnly = proven-active only) lists runs — activityStatus unresolved (non-terminal, no fresh heartbeat) is never inferred failed/dead/stopped. expectedWorkspaceRoot proves that project on the spot, scopes ONLY this call (call_target); omitted → MCP roots / server config default. A failed proof returns its fixed refusal, no project content. ADVISORY ONLY — not a gate: warnings are facts, never an auto-stop; sections settle independently, re-verify via manualChecks. `open item:` observation lines list what awaits Lead closeout.
 
 Annotations: readOnlyHint=true, destructiveHint=false, idempotentHint=true, openWorldHint=false
 
@@ -16,16 +16,16 @@ Input:
 | name | type | required | notes |
 | --- | --- | --- | --- |
 | expectedWorkspaceRoot | string | no |  |
-| detail | string | no | enum: inventory \| certificationEvidence |
+| detail | string | no | enum: certificationEvidence |
 | recentRuns | object | no |  |
 
 Output:
 
 | name | type | required | notes |
 | --- | --- | --- | --- |
-| lanes | object\|null | no |  |
+| lanes | object\|null | yes |  |
 | workspace | object\|null | yes |  |
-| workers | array<object>\|null | no |  |
+| workers | array<object>\|null | yes |  |
 | registryIssues | array<object> | yes |  |
 | registryIssuesTruncated | boolean | yes |  |
 | certificationEvidence | array<object> | no |  |

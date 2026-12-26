@@ -4,10 +4,8 @@
 //
 // Proves over the REAL stdio MCP transport that a fresh (unconfigured) Lead can
 // discover lead_preflight and complete a full preflight in ONE call:
-//   unbound server → lead_preflight(expectedWorkspaceRoot, detail=inventory) →
-//   bound call_target + worker inventory + empty active runs + complete=true.
-// 瘦身批次：另钉缺省调用 lanes/workers 两键整个缺席（absent = 未请求）+ 席位摘要行。
-// No model invoked.
+//   unbound server → lead_preflight(expectedWorkspaceRoot) → bound call_target +
+//   worker inventory + empty active runs + complete=true. No model invoked.
 // 批 119：输入改名 expectedWorkspaceRoot，source 报 call_target（无共享会话状态）。
 
 import { test } from "node:test";
@@ -68,10 +66,9 @@ test("M11-8-SMOKE: unbound → lead_preflight discovers + completes full preflig
       assert.ok(tools.some((t) => t.name === "lead_preflight"), "lead_preflight discoverable over stdio");
 
       // 2. One call: per-call target + readiness + active runs.
-      // 瘦身批次：断言 worker 清单的这一趟带 detail=inventory（缺省回包两键缺席，见下）。
       const res = await client.callTool({
         name: "lead_preflight",
-        arguments: { expectedWorkspaceRoot: workspaceDir, detail: "inventory" },
+        arguments: { expectedWorkspaceRoot: workspaceDir },
       });
       const parsed = JSON.parse(res.content.find((b) => b.type === "text").text);
       assert.equal(parsed.workspace.bound, true);
@@ -84,19 +81,6 @@ test("M11-8-SMOKE: unbound → lead_preflight discovers + completes full preflig
       assert.ok(Array.isArray(parsed.manualChecks) && parsed.manualChecks.length > 0);
       // No PASS/FAIL verdict.
       assert.ok(!/\bPASS\b|\bFAIL\b/i.test(JSON.stringify(parsed)));
-
-      // 3. 瘦身批次：缺省调用 lanes/workers 两键整个缺席（absent = 未请求，≠ null），
-      //    名册观测照旧（checkStatus.workers observed + 席位摘要行）。
-      const plain = await client.callTool({
-        name: "lead_preflight",
-        arguments: { expectedWorkspaceRoot: workspaceDir },
-      });
-      const plainParsed = JSON.parse(plain.content.find((b) => b.type === "text").text);
-      assert.equal("lanes" in plainParsed, false, "缺省回包无 lanes 键");
-      assert.equal("workers" in plainParsed, false, "缺省回包无 workers 键");
-      assert.equal(plainParsed.checkStatus.workers, "observed", "缺省调用名册照常观测");
-      assert.ok(plainParsed.observations.some((o) => o.startsWith("1 worker(s) observed (")),
-        "缺省回包带席位摘要行（指路 detail=inventory）");
     } finally {
       try { await transport.close(); } catch {}
     }

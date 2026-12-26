@@ -119,15 +119,14 @@ export const AGENT_ENTRY = z.object({
 export const SERVICE_ERROR_TEXT = "lead_preflight failed";
 
 // 决定 0129：原 registry_list 的可选 detail 选择器并入 lead_preflight 输入。
-// 闭集枚举（"certificationEvidence" + 瘦身批次的 "inventory"）；默认调用不传
-// detail —— 简表投影省略 lanes/workers 两键（名册/车道表照常观测，回包小一个
-// 量级），detail:"inventory" 带回全量 lanes 与 workers[]（决定 0129 的能力一个
-// 不减）。请求详情时额外返回可选 certificationEvidence（按席位五列），与 CLI
-// `registry list --cert-evidence` 共用同一 getCertificationEvidenceInventory 服务
-//（同一判断，无第二套语义）。advisory-only：组件通过不推出组合绿；"undeterminable"
-// 绝不算绿；绝不派生"总体可用=true"。不改派发门（--require-certified /
-// matchedCertRecord / requireCertified=false 原语义）。
-const PREFLIGHT_DETAIL_VALUES = Object.freeze(["inventory", "certificationEvidence"]);
+// 单值闭集枚举（今日仅 "certificationEvidence"）；默认调用不传 detail ——
+// 简表投影一字不变。请求详情时额外返回可选 certificationEvidence（按席位
+// 五列），与 CLI `registry list --cert-evidence` 共用同一
+// getCertificationEvidenceInventory 服务（同一判断，无第二套语义）。
+// advisory-only：组件通过不推出组合绿；"undeterminable" 绝不算绿；绝不派生
+// "总体可用=true"。不改派发门（--require-certified / matchedCertRecord /
+// requireCertified=false 原语义）。
+const PREFLIGHT_DETAIL_VALUES = Object.freeze(["certificationEvidence"]);
 
 // M12-25 (Outcome 1): bounded safe per-entry issue for the PARTIAL inventory.
 // A readable registry with one malformed/unsupported entry returns the VALID
@@ -362,14 +361,13 @@ export const LANE_PLAN_OUTPUT = z.object({
 }).strict();
 
 export const LEAD_PREFLIGHT_OUTPUT = z.object({
-  // 键序：lanes 第一——detail:"inventory" 的回包仍以 {"lanes":{"rows": 开头
-  //（序列化以 schema 键序重建，测试钉住）。瘦身批次：lanes/workers 改
-  // nullable + optional——键缺席 = 未请求（缺省调用，名册/车道表照常观测）；
-  // null = 请求了（detail:"inventory"）而读不出 / worker 上下文 / 子校验未过
-  //（诚实口径与 recentRuns 相同：absent ≠ unknown）。0087: compact lane-profile
-  // projection. advisory reference data only, never part of checkStatus/complete.
-  // Bounds = the LANES_PROJECTION_OUTPUT SSOT.
-  lanes: LANES_PROJECTION_OUTPUT.nullable().optional(),
+  // 键序：lanes 第一、rows 紧跟——车道行排在回包最前（序列化以 {"lanes":{"rows":
+  // 开头，测试钉住）。parse() 按此处键序重建对象，序列化顺序随之。
+  // 0087: compact lane-profile projection. null in a worker context, when
+  // unreadable, or when the independent sub-schema validation below failed —
+  // advisory reference data only, never part of checkStatus/complete. Bounds =
+  // the LANES_PROJECTION_OUTPUT SSOT.
+  lanes: LANES_PROJECTION_OUTPUT.nullable(),
   // workspace is null when the binding could not be resolved (unknown), NOT
   // when known-unbound (that is {bound:false}). source is call_target when the
   // call supplied expectedWorkspaceRoot (proved; scopes ONLY this call), else
@@ -395,9 +393,8 @@ export const LEAD_PREFLIGHT_OUTPUT = z.object({
   // 决定 0129：条目与原 registry_list 的 AGENT_ENTRY 同一 schema 对象（同一份
   // 定义，不再各写一份）；workers **不另设上限**——原 registry_list 返回全部
   // 有效席位，registry 本身也没有条目数上限（readRegistry 逐条读 agents），
-  // 所以这里同样不设 max（会审修正：不设比原工具更紧的边界）。瘦身批次：
-  // optional——缺省调用整个缺席，detail:"inventory" 带回全量（决定 0129 能力不变）。
-  workers: z.array(AGENT_ENTRY).nullable().optional(),
+  // 所以这里同样不设 max（会审修正：不设比原工具更紧的边界）。
+  workers: z.array(AGENT_ENTRY).nullable(),
   // M12-25: bounded safe per-entry issues from the partial inventory projection.
   // Non-empty ⇒ checkStatus.workers="warning" (→ complete=false), but the VALID
   // workers above are still returned. Empty when observed-clean or unknown.
@@ -471,19 +468,16 @@ export const LEAD_PREFLIGHT_ANNOTATIONS = {
 
 export const LEAD_PREFLIGHT_DESCRIPTION =
   // 必须保留：advisory + not a gate（M12-10-G 钉）；分节独立沉降、原工具复验。
-  // 描述只说车道画像（不是路线规则）与 use；旧选车道材料已删。瘦身批次：
-  // 加一句 detail=inventory（全量 lanes/workers[] 按需、缺省省略两键），同批
-  // 压掉冗余词（lists runs / no project content / default）使 desc/wire 帽不抬。
+  // 描述只说车道画像（不是路线规则）与 use；旧选车道材料已删。
   "Advisory single-call preflight. lanes comes first: lane profiles (not routing rules; " +
   "wao lanes has full profiles). workers[] carries backend/model/credentials, " +
   "certification (reliability evidence, not a recommendation order), use; active runs. " +
-  "lanes and workers[] need detail=inventory (omitted by default, lean payload); " +
   "detail=certificationEvidence adds per-seat evidence rows (advisory, never a gate); " +
-  "optional recentRuns (limit ≤100, default 50; activeOnly = proven-active only) " +
+  "optional recentRuns (limit ≤100, default 50; activeOnly = proven-active only) lists runs " +
   "— activityStatus unresolved (non-terminal, no fresh heartbeat) is never inferred failed/dead/stopped. " +
   "expectedWorkspaceRoot proves that project on the spot, scopes ONLY this call (call_target); " +
-  "omitted → MCP roots / server config. A failed proof returns its fixed refusal. " +
-  "ADVISORY ONLY — not a gate: warnings are facts, never an auto-stop; " +
+  "omitted → MCP roots / server config default. A failed proof returns its fixed refusal, " +
+  "no project content. ADVISORY ONLY — not a gate: warnings are facts, never an auto-stop; " +
   "sections settle independently, re-verify via manualChecks. " +
   "`open item:` observation lines list what awaits Lead closeout.";
 
@@ -682,9 +676,6 @@ export function registerLeadPreflight(ctx) {
           // 第 270 批：未收尾失败清单——服务端持有的按项目取数器（读模型实例常驻，
           // 刷新一次就够；取数失败只省该行 + 一条观察）。
           ...(typeof openFailuresFn === "function" ? { openFailuresFn } : {}),
-          // 瘦身批次：仅 detail:"inventory" 时聚合器在出参里带全量 lanes/workers[]
-          //（缺省调用两键缺席、名册/车道表照常观测——见聚合器 JSDoc）。
-          includeInventory: detail === "inventory",
         });
         // 0087: settle the lanes section INDEPENDENTLY before the full output
         // validation — a projection that fails the sub-schema is nulled with
@@ -720,13 +711,11 @@ export function registerLeadPreflight(ctx) {
       } catch {
         // Even aggregate failure must NOT block independent tools, and must NOT
         // fake unknown as known-empty/false. Return null for unreadable sections
-        // (fallback 键序同上：lanes 在前)。瘦身批次：lanes/workers 仅在请求了
-        // detail:"inventory" 的 fallback 里给 null——缺省调用与 recentRuns 同一
-        // 口径（键缺席 = 未请求；null = 请求了而读不出），绝不把两者混写。
+        // (fallback 键序同上：lanes 在前)。
         const fallback = {
-          ...(detail === "inventory" ? { lanes: null } : {}),
+          lanes: null,
           workspace: null,
-          ...(detail === "inventory" ? { workers: null } : {}),
+          workers: null,
           // M12-25: no partial-inventory issues derivable on aggregate failure.
           registryIssues: [],
           registryIssuesTruncated: false,

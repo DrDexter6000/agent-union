@@ -652,8 +652,6 @@ test("b158a 修复二 preflight：车道画像复用本次请求的车道表（�
   const result = await aggregateLeadPreflight(baseInput({
     lanesMergeDoc,
     workerContextFn: () => null,
-    // 瘦身批次：断言 lanes → 显式请求清单（缺省调用 lanes/workers 两键缺席）。
-    includeInventory: true,
   }));
   assert.ok(result.lanes && Array.isArray(result.lanes.rows), "车道画像在场");
   assert.deepEqual(result.lanes.rows.map((r) => r.id), ["opus"], "画像行=本次请求表的车道（不是重读的仓库表）");

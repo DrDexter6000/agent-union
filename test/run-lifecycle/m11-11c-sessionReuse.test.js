@@ -1725,7 +1725,7 @@ test("M11-11C MCP-5: lead_preflight workers projects sessionReuse (nullable) for
     const client = await buildInMemoryClient(server);
     try {
       // 决定 0129：原 registry_list 的 worker 条目并入 lead_preflight.workers。
-      const res = await client.callTool({ name: "lead_preflight", arguments: { detail: "inventory" } });
+      const res = await client.callTool({ name: "lead_preflight", arguments: {} });
       const parsed = JSON.parse(res.content.find((b) => b.type === "text").text);
       const byId = Object.fromEntries(parsed.workers.map((a) => [a.id, a]));
       assert.equal(byId.researcher.sessionReuse, "lead_workspace", "researcher projects reuse mode");

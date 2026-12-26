@@ -304,8 +304,6 @@ test("152 preflight：lanes 行 peakNow 与顶层 now 同源透传；worker 上�
     listRunsFn: noRuns,
     workerContextFn: () => null,
     laneProfilesFn: async () => projection,
-    // 瘦身批次：断言 lanes 行 → 显式请求清单（缺省调用两键缺席）。
-    includeInventory: true,
   });
   assert.deepEqual(result.now, { beijing: "周四 22:15", holidaysRecognized: false }, "顶层 now=投影的 now");
   // 周四 22:15 在 GLM 高峰（14:00-18:00）外 → off_peak，至周五 14:00。
@@ -322,7 +320,6 @@ test("152 preflight：lanes 行 peakNow 与顶层 now 同源透传；worker 上�
     listRunsFn: noRuns,
     workerContextFn: () => ({ reason: "env-marker", detail: "fixture" }),
     laneProfilesFn: async () => projection,
-    includeInventory: true,
   });
   assert.equal(worker.lanes, null);
   assert.equal(worker.now, null, "worker 上下文 now 与 lanes 同 null");
@@ -334,7 +331,6 @@ test("152 preflight：lanes 行 peakNow 与顶层 now 同源透传；worker 上�
     listRunsFn: noRuns,
     workerContextFn: () => null,
     laneProfilesFn: async () => null,
-    includeInventory: true,
   });
   assert.equal(unreadable.now, null, "画像读不出 → now null（同一次结算，不单独读时钟）");
 });
@@ -379,7 +375,7 @@ test("152 MCP lead_preflight：peakNow 行与顶层 now 过整份出参 schema�
       overrides: { laneProfilesFn: async () => projection, workerContextFn: () => null },
     });
     try {
-      const res = await client.callTool({ name: "lead_preflight", arguments: { detail: "inventory" } });
+      const res = await client.callTool({ name: "lead_preflight", arguments: {} });
       assert.ok(!res.isError, "带 peakNow/now/quotaPool 的投影过 LEAD_PREFLIGHT_OUTPUT");
       assert.deepEqual(res.structuredContent.now, { beijing: "周四 12:30", holidaysRecognized: false });
       const row = res.structuredContent.lanes.rows[0];
@@ -403,7 +399,7 @@ test("152 MCP lead_preflight：peakNow 行与顶层 now 过整份出参 schema�
         overrides: { laneProfilesFn: async () => legacy, workerContextFn: () => null },
       });
       try {
-        const res2 = await c2.callTool({ name: "lead_preflight", arguments: { detail: "inventory" } });
+        const res2 = await c2.callTool({ name: "lead_preflight", arguments: {} });
         assert.ok(!res2.isError, "旧形状投影仍合规");
         assert.equal(res2.structuredContent.now, null, "投影无 now → null（同源缺席）");
         assert.equal("peakNow" in res2.structuredContent.lanes.rows[0], false);

@@ -156,8 +156,6 @@ async function buildSnapshot() {
     nowMsFn: () => CLOCK,
     listRunsFn: async () => ({ runs: [], matchedCount: 0, unresolvedCount: 0 }),
     workerContextFn: () => null,
-    // 瘦身批次：快照/断言钉全量 lanes+workers → 显式请求清单（缺省调用两键缺席）。
-    includeInventory: true,
     openItemsFn: async () => [],
     consultFailuresFn: async () => [],
     countProjectBucketsFn: async () => 0,
@@ -261,8 +259,6 @@ test("预检 lanes 默认投影：句柄车道视图 + 名册/画像同一份暂
     nowMsFn: () => CLOCK,
     listRunsFn: async () => ({ runs: [], matchedCount: 0, unresolvedCount: 0 }),
     workerContextFn: () => null,
-    // 瘦身批次：快照/断言钉全量 lanes+workers → 显式请求清单（缺省调用两键缺席）。
-    includeInventory: true,
     openItemsFn: async () => [],
     consultFailuresFn: async () => [],
     countProjectBucketsFn: async () => 0,

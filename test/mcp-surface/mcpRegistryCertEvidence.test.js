@@ -574,8 +574,8 @@ test("ADR32-MCP-8: lead_preflight declares the detail member; evidence NOT copie
       );
       assert.deepEqual(
         pf.inputSchema.properties.detail.enum,
-        ["inventory", "certificationEvidence"],
-        "detail closed set on the wire (瘦身批次：inventory 按需全量 lanes/workers)",
+        ["certificationEvidence"],
+        "detail closed set on the wire",
       );
       // 输出：certificationEvidence 可选成员在场（默认键集不含它——见 MCP-1）。
       assert.equal(pf.outputSchema.properties.certificationEvidence.type, "array");

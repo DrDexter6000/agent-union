@@ -63,7 +63,7 @@ read_when: 配置一条车道、写 Owner 的个人设定、kimi / deepseek / mi
 
 会审席位怎么判定见[会审](consult.md)。
 
-`npm run cli -- wao lanes` 一屏给派工路线与各车道额度；一条车道的画像、认证简表、就绪探测与额度看 `wao lanes <车道>`，出处加 `--evidence`；开工时 `lead_preflight` 带同一份 `lanePlan`（`detail:"inventory"` 另按需带回全量车道画像 `lanes` 与 worker 清单 `workers`；缺省调用两键缺席，只在 observations 里给一条席位摘要）。额度缺省就读，30 分钟内的读数直接用快照；真读时有两处动作：读 Claude 会发一条约 900 token 的 haiku，配了 `serveWorkspaceDir` 的 kimi 会拉起没在跑的 serve（GLM 要有 `ZHIPU_API_KEY`）。`--quota` 只为旧脚本保留，不改变行为。
+`npm run cli -- wao lanes` 一屏给派工路线与各车道额度；一条车道的画像、认证简表、就绪探测与额度看 `wao lanes <车道>`，出处加 `--evidence`；开工时 `lead_preflight` 带同一份 `lanePlan`。额度缺省就读，30 分钟内的读数直接用快照；真读时有两处动作：读 Claude 会发一条约 900 token 的 haiku，配了 `serveWorkspaceDir` 的 kimi 会拉起没在跑的 serve（GLM 要有 `ZHIPU_API_KEY`）。`--quota` 只为旧脚本保留，不改变行为。
 
 worker 不带你的个人技能、插件与连接器，你自己的 harness 配置不动：codex 按次关掉个人技能说明、插件与连接器；antigravity 在私有主目录里排除自带技能，写不进就拒派；zcode 按次拒掉 Skill 工具，连项目自己的 `.agents/skills` 也看不到（`AGENTS.md` 照常带进来）；kimi、minimax 的做法见下面各自一节。
 

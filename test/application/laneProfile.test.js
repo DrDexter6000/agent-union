@@ -459,8 +459,6 @@ test("preflight：worker 上下文 → lanes=null + 观察一句；不进 checkS
     listRunsFn: noRuns,
     workerContextFn: () => ({ reason: "env-marker", detail: "fixture" }),
     laneProfilesFn: goodProjection,
-    // 瘦身批次：断言 lanes → 显式请求清单（缺省调用 lanes/workers 两键缺席）。
-    includeInventory: true,
   });
   assert.equal(result.lanes, null, "worker 上下文不投影画像（quotaPoolNote 随 lanes 一起缺席）");
   assert.ok(result.observations.some((o) => /not shown in a worker context/.test(o)));
@@ -475,7 +473,6 @@ test("preflight：lanes 独立结算——投影 null/抛错各记一条观察�
     getRegistryInventoryFn: noWorkers,
     listRunsFn: noRuns,
     workerContextFn: () => null,
-    includeInventory: true, // 断言 lanes → 显式请求清单
   };
   const withLanes = await aggregateLeadPreflight({ ...base, laneProfilesFn: goodProjection });
   assert.equal(withLanes.complete, true);
@@ -544,7 +541,7 @@ test("MCP lead_preflight：投影不合子 schema → lanes 置 null + 观察，
       overrides: { laneProfilesFn: badProjection, workerContextFn: () => null },
     });
     try {
-      const res = await client.callTool({ name: "lead_preflight", arguments: { detail: "inventory" } });
+      const res = await client.callTool({ name: "lead_preflight", arguments: {} });
       assert.ok(!res.isError, "不合格投影绝不连累整个 preflight");
       const parsed = res.structuredContent;
       assert.equal(parsed.lanes, null, "不合子 schema 的投影被置 null");
@@ -564,7 +561,7 @@ test("MCP lead_preflight：合法投影过整份出参 schema（形状即 LEAD_P
       overrides: { laneProfilesFn: goodProjection, workerContextFn: () => null },
     });
     try {
-      const res = await client.callTool({ name: "lead_preflight", arguments: { detail: "inventory" } });
+      const res = await client.callTool({ name: "lead_preflight", arguments: {} });
       assert.ok(!res.isError, "出参已通过 LEAD_PREFLIGHT_OUTPUT.parse（此处无错即合规）");
       const lanes = res.structuredContent.lanes;
       assert.ok(lanes != null, "投影在场");
@@ -735,7 +732,6 @@ test("347 preflight 聚合器：lanes 只带 rows/quotaPoolNote/detail；notices
     listRunsFn: noRuns,
     workerContextFn: () => null,
     laneProfilesFn: async () => projection,
-    includeInventory: true,
   });
   assert.deepEqual(Object.keys(result.lanes).sort(), ["detail", "quotaPoolNote", "rows"]);
   assert.equal("ownerRules" in result.lanes, false);
@@ -765,7 +761,6 @@ test("208 批 preflight lanes：行只带精简事实（caveatCount + detail 指
     listRunsFn: noRuns,
     workerContextFn: () => null,
     laneProfilesFn: async () => projection,
-    includeInventory: true,
   });
   assert.equal(result.lanes.detail, LANE_DETAIL_POINTER, "顶层 detail 指向完整画像出口");
   const row = result.lanes.rows[0];
@@ -800,7 +795,6 @@ test("208 批 preflight lanes：行只带精简事实（caveatCount + detail 指
     listRunsFn: noRuns,
     workerContextFn: () => null,
     laneProfilesFn: async () => zeroProjection,
-    includeInventory: true,
   });
   assert.equal("caveatCount" in zeroResult.lanes.rows[0], false, "0 条不带键（默认值不写）");
   assert.ok(!JSON.stringify(zeroResult.lanes.rows[0]).includes("caveatCount"), "整行序列化无 caveatCount");
