@@ -53,7 +53,7 @@
 //     (prepareDeliveryRequest). The registry snapshot arrives as the request's
 //     handle — this service never reads the registry file.
 
-import { existsSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import {
   resolveDeliveryVerification,
@@ -86,7 +86,7 @@ export const CONTRACT_CHECK_ISSUE_CODES = Object.freeze([
   "agent_not_found",
   "referenced_path_probe_miss",
   "verification_dir_test_form", // TD-227: non-flag after --test has no * or .js/.mjs/.cjs suffix.
-  "verification_bare_node", // TD-227: bare node/node.exe with --test bypasses the Node 22 shim.
+  "verification_bare_node", // TD-227: bare node/node.exe with --test bypasses the WAO Node shim.
 ]);
 
 // The frozen closed set of advisory sections. Single SSOT: the service inits its
@@ -272,6 +272,28 @@ export function extractReferencedRelativePaths(commands) {
     }
   }
   return found;
+}
+
+/**
+ * Does <probeRoot>/scripts/wao-node.cjs exist as a regular file?
+ *   - When the caller injected pathExistsFn, honor that seam (errors → false).
+ *   - Otherwise statSync the real fs: a directory with that name is NOT the
+ *     shim, and any I/O error fails open conservatively to the generic copy.
+ */
+function hasWaoNodeShimFile(probeRoot, pathExistsFn) {
+  const shimPath = join(probeRoot, "scripts", "wao-node.cjs");
+  if (typeof pathExistsFn === "function") {
+    try {
+      return Boolean(pathExistsFn(shimPath));
+    } catch {
+      return false;
+    }
+  }
+  try {
+    return statSync(shimPath).isFile();
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -592,11 +614,12 @@ export async function runDispatchContractCheck({
   }
   if (lint.bareNode) {
     // Repo-agnostic guidance: only name the WAO Node shim when the bound
-    // workspace actually contains it. Third-party repositories have their own
-    // Node selection, so a fixed scripts/wao-node.cjs instruction would be wrong.
-    const hasWaoNodeShim = Boolean(probeRoot && existsSync(join(probeRoot, "scripts", "wao-node.cjs")));
+    // workspace actually contains it as a regular file. Third-party repositories
+    // have their own Node selection, so a fixed scripts/wao-node.cjs
+    // instruction would be wrong.
+    const hasWaoNodeShim = probeRoot !== null && hasWaoNodeShimFile(probeRoot, pathExistsFn);
     const bareNodeNote = hasWaoNodeShim
-      ? "verification uses bare node with --test — use scripts/wao-node.cjs or an npm script to select Node 22 (advisory; reported only)"
+      ? "verification uses bare node with --test — use scripts/wao-node.cjs or an npm script to select a supported Node version (advisory; reported only)"
       : "verification uses bare node with --test — prefer an npm script or explicit supported Node path so verification selects the intended Node version (advisory; reported only)";
     pushAdvisory("verification_bare_node", bareNodeNote);
     verificationObservations.push(bareNodeNote);

@@ -397,23 +397,22 @@ test("A-09: wake reason closed set is the three current reasons", () => {
 });
 
 // =====================================================================
-// Batch 4: evidence-based live activity phase projection
+// Batch 4 rewrite: honest live activity phase projection (reverse scan)
 // =====================================================================
 
 function activity(kind, over = {}) {
   return { type: "run.event", runId: RUN, kind, ts: at(0), ...over };
 }
 
-test("L-01: LIVE_ACTIVITY_PHASES is the frozen closed set; unbound/invalid snapshots return null", () => {
+test("L-01: LIVE_ACTIVITY_PHASES is the frozen 7-member closed set; invalid/unbound snapshots return null", () => {
   assert.deepEqual([...LIVE_ACTIVITY_PHASES], [
-    "write_in_flight",
-    "command_in_flight",
-    "last_write",
-    "last_command",
-    "last_read",
-    "last_message",
+    "write_intent",
+    "file_written",
+    "command",
+    "tool_use",
+    "tool_result",
+    "assistant_message",
     "thinking",
-    "starting",
   ]);
   assert.equal(Object.isFrozen(LIVE_ACTIVITY_PHASES), true);
   assert.equal(projectLiveActivityPhase(null, { runId: RUN }), null);
@@ -425,34 +424,22 @@ test("L-01: LIVE_ACTIVITY_PHASES is the frozen closed set; unbound/invalid snaps
   ), null, "unbound events are not this run");
   assert.equal(projectLiveActivityPhase([started()], {}), null, "missing runId");
   assert.equal(projectLiveActivityPhase([started()], { runId: "" }), null, "empty runId");
-  assert.equal(projectLiveActivityPhase([started()], { runId: RUN }), "starting",
-    "bound run with no run.event yet");
-  assert.equal(projectLiveActivityPhase([started(), session()], { runId: RUN }), "starting");
+  assert.equal(projectLiveActivityPhase([started()], { runId: RUN }), null,
+    "run.started is envelope/housekeeping, not structured activity");
+  assert.equal(projectLiveActivityPhase([started(), session()], { runId: RUN }), null,
+    "housekeeping-only snapshot has no live activity phase");
 });
 
-test("L-02: every phase is directly backed by structured transcript events (no text guessing)", () => {
+test("L-02: every phase maps directly from its persisted structured event kind", () => {
   const cases = [
-    ["last_write", [started(), activity("file_written", { path: "D:/wt/a.js" })]],
-    ["last_command", [started(), activity("command", { command: "npm test", exitCode: 0 })]],
-    ["last_read", [started(), activity("tool_use", { tool: "Read", input: { file_path: "D:/wt/a.js" } })]],
-    ["last_message", [started(), activity("message", { role: "assistant", parts: [{ type: "text", text: "done" }] })]],
+    ["write_intent", [started(), activity("write_intent", { path: "D:/wt/a.js", toolCallId: "w1", correlationStatus: "tracked" })]],
+    ["file_written", [started(), activity("file_written", { path: "D:/wt/a.js", toolCallId: "w1" })]],
+    ["command", [started(), activity("command", { command: "npm test", exitCode: 0, toolCallId: "c1" })]],
+    ["tool_use", [started(), activity("tool_use", { tool: "Read", input: { file_path: "D:/wt/a.js" } })]],
+    ["tool_result", [started(), activity("tool_result", { tool: "Read", output: "ok", isError: false })]],
+    ["assistant_message", [started(), activity("message", { role: "assistant", parts: [{ type: "text", text: "done" }] })]],
     ["thinking", [started(), activity("thinking")]],
     ["thinking", [started(), activity("thinking", { text: "reasoning" })]],
-    ["thinking", [started(), activity("runtime_activity", { status: "streaming" })]],
-    ["thinking", [started(), activity("runtime_activity", { status: "thinking" })]],
-    ["starting", [started(), activity("runtime_activity", { status: "initialized" })]],
-    ["write_in_flight", [
-      started(),
-      activity("write_intent", { path: "D:/wt/a.js", toolCallId: "w1", correlationStatus: "tracked" }),
-    ]],
-    ["command_in_flight", [
-      started(),
-      activity("tool_use", { tool: "Bash", input: { command: "npm test" }, toolCallId: "c1" }),
-    ]],
-    ["command_in_flight", [
-      started(),
-      activity("tool_use", { name: "Bash", toolCallId: "c2" }),
-    ]],
   ];
   for (const [expected, events] of cases) {
     assert.equal(projectLiveActivityPhase(events, { runId: RUN }), expected, JSON.stringify(events));
@@ -463,100 +450,108 @@ test("L-02: every phase is directly backed by structured transcript events (no t
     started(),
     activity("message", { role: "assistant", parts: [{ type: "text", text: "running npm test and editing src/a.js" }] }),
   ];
-  assert.equal(projectLiveActivityPhase(proseOnly, { runId: RUN }), "last_message");
+  assert.equal(projectLiveActivityPhase(proseOnly, { runId: RUN }), "assistant_message");
   assert.ok(proseOnly.every((e) => e.kind !== "tool_use" && e.kind !== "command"));
 });
 
-test("L-03: write_in_flight takes precedence and clears on file_written / error tool_result", () => {
+test("L-03: every tool_use maps to tool_use (Write/Edit/TodoWrite/run_code/Agent/update_steps), never last_read", () => {
+  for (const tool of ["Write", "Edit", "TodoWrite", "run_code", "Agent", "update_steps", "Read", "Bash"]) {
+    const events = [
+      started(),
+      activity("tool_use", { tool, input: tool === "Write" ? { file_path: "D:/wt/a.js" } : {} }),
+    ];
+    assert.equal(projectLiveActivityPhase(events, { runId: RUN }), "tool_use", tool);
+  }
+});
+
+test("L-04: reverse scan returns the latest structured activity; an unclosed write_intent never sticks", () => {
   const intent = activity("write_intent", { path: "D:/wt/a.js", toolCallId: "w1", correlationStatus: "tracked" });
-  const open = [
-    started(),
-    intent,
-    activity("message", { role: "assistant", parts: [{ type: "text", text: "writing now" }] }),
-  ];
-  assert.equal(projectLiveActivityPhase(open, { runId: RUN }), "write_in_flight",
-    "an open write intent outranks later message/thinking activity");
+  assert.equal(projectLiveActivityPhase([started(), intent], { runId: RUN }), "write_intent");
 
   assert.equal(projectLiveActivityPhase([
-    ...open,
-    activity("file_written", { path: "D:/wt/a.js", toolCallId: "w1" }),
-  ], { runId: RUN }), "last_write", "matching file_written closes the intent");
+    started(), intent, activity("file_written", { path: "D:/wt/a.js", toolCallId: "w1" }),
+  ], { runId: RUN }), "file_written");
 
-  // A file_written without the matching id cannot close another call's intent.
+  // No correlation bookkeeping: an unmatched or "unknown" write_intent does not stick.
   assert.equal(projectLiveActivityPhase([
-    ...open,
-    activity("file_written", { path: "D:/wt/b.js" }),
-  ], { runId: RUN }), "write_in_flight");
-
-  assert.equal(projectLiveActivityPhase([
-    ...open,
-    activity("tool_result", { tool: "w1", isError: true }),
-  ], { runId: RUN }), "last_message", "error tool_result (tool = toolCallId) closes the intent");
-
+    started(), intent, activity("file_written", { path: "D:/wt/b.js" }),
+  ], { runId: RUN }), "file_written");
   assert.equal(projectLiveActivityPhase([
     started(),
-    intent,
-    activity("tool_result", { toolCallId: "w1", isError: false }),
-  ], { runId: RUN }), "starting", "toolCallId on tool_result also closes the intent");
-
+    activity("write_intent", { path: "D:/wt/a.js", toolCallId: "unknown", correlationStatus: "missing_tool_call_id" }),
+    activity("command", { command: "npm test" }),
+  ], { runId: RUN }), "command");
   assert.equal(projectLiveActivityPhase([
-    ...open,
-    activity("tool_result", { tool: "someone-else", isError: true }),
-  ], { runId: RUN }), "write_in_flight", "unrelated tool_result does not close the intent");
+    started(), intent, activity("message", { role: "assistant", parts: [{ type: "text", text: "wrote it" }] }),
+  ], { runId: RUN }), "assistant_message");
+  assert.equal(projectLiveActivityPhase([
+    started(), intent, activity("tool_result", { tool: "unknown", output: "err", isError: true }),
+  ], { runId: RUN }), "tool_result");
 });
 
-test("L-04: command_in_flight tracks a shell tool_use with an id and clears on its result/command", () => {
-  const shellUse = activity("tool_use", { tool: "Bash", input: { command: "npm test" }, toolCallId: "c1" });
-  const withMessage = [
-    started(),
-    shellUse,
-    activity("message", { role: "assistant", parts: [{ type: "text", text: "waiting" }] }),
-  ];
-  assert.equal(projectLiveActivityPhase(withMessage, { runId: RUN }), "command_in_flight",
-    "open command outranks later message activity");
-
-  assert.equal(projectLiveActivityPhase([
-    ...withMessage,
-    activity("tool_result", { tool: "c1", isError: false }),
-  ], { runId: RUN }), "last_message", "matching tool_result closes the command");
-
-  const byId = [
-    started(),
-    activity("tool_use", { name: "shell", input: { command: "ls" }, id: "c2" }),
-  ];
-  assert.equal(projectLiveActivityPhase(byId, { runId: RUN }), "command_in_flight", "event.id is accepted");
-  assert.equal(projectLiveActivityPhase([
-    ...byId,
-    activity("command", { command: "ls", toolCallId: "c2", exitCode: 0 }),
-  ], { runId: RUN }), "last_command", "matching command closes the in-flight call");
-
-  assert.equal(projectLiveActivityPhase([
-    ...byId,
-    activity("tool_result", { tool: "other", isError: false }),
-  ], { runId: RUN }), "command_in_flight", "unrelated tool_result does not close the command");
-
-  // A non-shell tool_use with an id is a read, never a command.
-  assert.equal(projectLiveActivityPhase([
-    started(),
-    activity("tool_use", { tool: "Read", input: { file_path: "D:/wt/a.js" }, toolCallId: "r1" }),
-  ], { runId: RUN }), "last_read");
+test("L-05: runtime_activity heartbeats never move the phase — they preserve the prior real activity or null", () => {
+  for (const status of ["streaming", "thinking", "initialized", "provider_retry", "process_active"]) {
+    assert.equal(projectLiveActivityPhase([
+      started(), activity("runtime_activity", { status }),
+    ], { runId: RUN }), null, `${status} alone is not structured activity`);
+    assert.equal(projectLiveActivityPhase([
+      started(), activity("command", { command: "npm test" }), activity("runtime_activity", { status }),
+    ], { runId: RUN }), "command", `${status} preserves the preceding real activity`);
+  }
 });
 
-test("L-05: owner-only telemetry, foreign runs, non-run.event envelopes, and user messages never move the phase", () => {
+test("L-06: owner-only telemetry, user messages, non-run.event envelopes, and housekeeping never move the phase", () => {
   const events = [
     started(),
     activity("tool_use", { tool: "Read", input: { file_path: "D:/wt/a.js" } }),
     // Owner-only telemetry is skipped (never a live activity fact).
-    activity("model_request", { role: "assistant", basis: "step", outputTokens: 10, generationMs: 100 }),
+    activity("model_request", { basis: "step", outputTokens: 10, generationMs: 100 }),
+    activity("metrics", { tokens: { input: 1, output: 2 } }),
+    activity("done", { reason: "completed" }),
+    activity("correction_acknowledged", { uuid: "u1" }),
     activity("message", { role: "user", parts: [{ type: "text", text: "user text" }] }),
+    activity("message", { role: "system", parts: [{ type: "text", text: "system text" }] }),
     { type: "run.event", runId: "someone_else", kind: "file_written", path: "D:/wt/x.js" },
     // A bound envelope whose payload happens to carry `kind` is not run.event activity.
     { type: "run.completed", runId: RUN, kind: "command", command: "npm test" },
+    null, 42, "not-an-object", [],
   ];
-  assert.equal(projectLiveActivityPhase(events, { runId: RUN }), "last_read");
+  assert.equal(projectLiveActivityPhase(events, { runId: RUN }), "tool_use");
+
+  const housekeepingOnly = [
+    started(),
+    session(),
+    activity("metrics", { tokens: { input: 1 } }),
+    activity("done", { reason: "completed" }),
+    activity("runtime_activity", { status: "streaming" }),
+    activity("model_request", { basis: "step", outputTokens: 1, generationMs: 1 }),
+    activity("correction_acknowledged", { uuid: "u2" }),
+    { type: "run.state_change", runId: RUN, to: "running" },
+  ];
+  assert.equal(projectLiveActivityPhase(housekeepingOnly, { runId: RUN }), null,
+    "housekeeping-only snapshot returns null (no fabricated 'starting')");
 });
 
-test("L-06: projectRunAttention summary shape is unchanged (no liveAction key; MCP schema stays strict-safe)", () => {
+test("L-07: multi-runId isolation — only events bound to runId count", () => {
+  const foreign = [
+    started(),
+    { type: "run.event", runId: "other_run", kind: "command", command: "npm test" },
+    { type: "run.event", runId: "other_run", kind: "file_written", path: "D:/wt/z.js" },
+  ];
+  assert.equal(projectLiveActivityPhase(foreign, { runId: RUN }), null,
+    "another run's activity is not this run's phase");
+  assert.equal(projectLiveActivityPhase(foreign, { runId: "other_run" }), "file_written");
+  const mixed = [
+    ...foreign,
+    activity("thinking"),
+    { type: "run.event", runId: "other_run", kind: "command", command: "latest other" },
+  ];
+  assert.equal(projectLiveActivityPhase(mixed, { runId: RUN }), "thinking",
+    "a newer foreign event does not override this run's latest activity");
+  assert.equal(projectLiveActivityPhase(mixed, { runId: "other_run" }), "command");
+});
+
+test("L-08: projectRunAttention summary shape is unchanged (no liveAction key; MCP schema stays strict-safe)", () => {
   const events = [
     started(),
     session(),

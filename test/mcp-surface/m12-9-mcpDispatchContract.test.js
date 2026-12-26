@@ -299,10 +299,76 @@ test("TD-227 (repo-agnostic): verification_bare_node names scripts/wao-node.cjs 
     assert.equal(res.isError, undefined);
     const r = res.structuredContent;
     assert.ok(r.issueCodes.includes("verification_bare_node"), "closed-set code unchanged");
-    assert.match(r.observations.join(" "), /scripts\/wao-node\.cjs.*Node 22/);
+    assert.match(r.observations.join(" "), /scripts\/wao-node\.cjs.*supported Node version/);
     assert.equal(r.contractValid, true);
     assert.equal(r.advisory, true);
   });
+});
+
+test("TD-227 (repo-agnostic): a directory at scripts/wao-node.cjs falls back to the generic copy", async () => {
+  await withServer(async ({ dir, client }) => {
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    mkdirSync(join(dir, "scripts", "wao-node.cjs"));
+    const res = await client.callTool({
+      name: "run_dispatch_contract_check",
+      arguments: {
+        agentId: "coder_low",
+        prompt: "x",
+        delivery: {
+          mode: "git_commit_v1",
+          allowedPaths: ["README.md"],
+          verificationCommands: ["node --test test/one.test.js"],
+        },
+      },
+    });
+    assert.equal(res.isError, undefined);
+    const r = res.structuredContent;
+    assert.ok(r.issueCodes.includes("verification_bare_node"), "closed-set code unchanged");
+    const joined = r.observations.join(" ");
+    assert.ok(!joined.includes("scripts/wao-node.cjs"), "a directory named wao-node.cjs is not the shim");
+    assert.match(joined, /prefer an npm script or explicit supported Node path/);
+    assert.equal(r.contractValid, true);
+    assert.equal(r.advisory, true);
+  });
+});
+
+test("TD-227: pathExistsFn injection decides the scripts/wao-node.cjs shim copy", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-m129-shim-seam-"));
+  try {
+    const shimPath = join(dir, "scripts", "wao-node.cjs");
+    const base = {
+      agentId: "coder_low",
+      prompt: "x",
+      delivery: {
+        mode: "git_commit_v1",
+        allowedPaths: ["README.md"],
+        verificationCommands: ["node --test test/one.test.js"],
+      },
+      workspaceBinding: { bound: true, source: "call_target", root: dir },
+    };
+    const injected = await runDispatchContractCheckService({
+      ...base,
+      pathExistsFn: (p) => resolve(p) === resolve(shimPath),
+    });
+    assert.ok(injected.issueCodes.includes("verification_bare_node"));
+    const injectedNote = injected.advisories.find((a) => a.code === "verification_bare_node")?.note ?? "";
+    assert.match(injectedNote, /scripts\/wao-node\.cjs.*supported Node version/,
+      "the injected pathExistsFn is honored for scripts/wao-node.cjs");
+    assert.match(injected.observations.join(" "), /scripts\/wao-node\.cjs.*supported Node version/);
+
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    writeFileSync(shimPath, "// test shim\n", "utf8");
+    const overridden = await runDispatchContractCheckService({
+      ...base,
+      pathExistsFn: (p) => resolve(p) !== resolve(shimPath),
+    });
+    const overriddenNote = overridden.advisories.find((a) => a.code === "verification_bare_node")?.note ?? "";
+    assert.ok(!overriddenNote.includes("scripts/wao-node.cjs"),
+      "the injected pathExistsFn takes precedence over the real file");
+    assert.match(overriddenNote, /prefer an npm script or explicit supported Node path/);
+  } finally {
+    cleanupDir(dir);
+  }
 });
 
 test("TD-227: lexical lint works without workspace or filesystem probes", async () => {

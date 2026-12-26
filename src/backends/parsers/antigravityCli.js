@@ -338,7 +338,7 @@ export function antigravityCommandExitCode(output) {
   const match = /^Command exited with code (-?\d+)\.(?:\r?\n|$)/.exec(output);
   if (match === null) return undefined;
   const code = Number(match[1]);
-  return Number.isFinite(code) ? code : undefined;
+  return Number.isSafeInteger(code) ? code : undefined;
 }
 
 /** 失败工具步的原话：tool_info.error.message → 没有就用固定文案。 */

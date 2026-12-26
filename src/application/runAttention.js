@@ -71,17 +71,16 @@ export const ATTENTION_ID_PATTERN = /^att_[0-9a-f]{16}$/;
 export const MAX_ACKNOWLEDGED_ATTENTION_IDS = 32;
 
 // Closed set of evidence-backed live action phases. Every member is derived
-// ONLY from structured transcript events (never guessed from command text or
-// assistant prose) — see projectLiveActivityPhase.
+// ONLY from persisted structured run.event kinds (never guessed from command
+// text, tool names, or assistant prose) — see projectLiveActivityPhase.
 export const LIVE_ACTIVITY_PHASES = Object.freeze([
-  "write_in_flight",
-  "command_in_flight",
-  "last_write",
-  "last_command",
-  "last_read",
-  "last_message",
+  "write_intent",
+  "file_written",
+  "command",
+  "tool_use",
+  "tool_result",
+  "assistant_message",
   "thinking",
-  "starting",
 ]);
 
 function sha256Hex(text) {
@@ -195,19 +194,19 @@ function isShellToolUse(event) {
   return SHELL_TOOL_NAMES.has(tool) || SHELL_TOOL_NAMES.has(base);
 }
 
-function nonEmptyString(value) {
-  return typeof value === "string" && value.length > 0 ? value : null;
-}
-
 /**
  * Pure, backend-neutral live action projection over a raw transcript snapshot.
- * Returns a member of LIVE_ACTIVITY_PHASES, or null when the snapshot cannot
- * be bound to runId (non-array, invalid runId, or zero bound events).
+ * Returns a member of LIVE_ACTIVITY_PHASES, or null when the latest structured
+ * activity cannot be bound to runId (non-array, invalid runId, or no matching
+ * structured activity event).
  *
- * Evidence rules (no inference from text):
- *   - an open write_intent (or shell tool_use with a toolCallId/id) stays
- *     in-flight until its matching file_written / tool_result / command closes it;
- *   - otherwise the phase is the last structured activity observed.
+ * Evidence rules (no inference from text, tool names, or ids):
+ *   - reverse-scan the snapshot and return the FIRST (latest) persisted
+ *     structured run.event kind bound to runId;
+ *   - runtime_activity heartbeats, metrics, done, model_request,
+ *     correction_acknowledged, user messages and unknown kinds are ignored;
+ *   - there is no in-flight/sticky state: a write_intent followed by a later
+ *     file_written/command/message simply reports that later event.
  *
  * @param {object[]} events — raw transcript snapshot (untrusted)
  * @param {{runId?: string}} [opts]
@@ -215,74 +214,33 @@ function nonEmptyString(value) {
  */
 export function projectLiveActivityPhase(events, { runId } = {}) {
   if (!Array.isArray(events) || typeof runId !== "string" || runId.length === 0) return null;
-  const openWriteIds = new Set();
-  const openCommandIds = new Set();
-  let lastObserved = null;
-  let boundCount = 0;
-
-  for (const event of events) {
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const event = events[i];
     if (!isPlainObject(event) || event.runId !== runId) continue;
-    boundCount += 1;
     if (event.type !== "run.event") continue;
     if (isOwnerOnlyTelemetryEvent(event)) continue;
 
     switch (event.kind) {
-      case "write_intent": {
-        const id = nonEmptyString(event.toolCallId);
-        if (id !== null) openWriteIds.add(id);
-        break;
-      }
-      case "file_written": {
-        const id = nonEmptyString(event.toolCallId);
-        if (id !== null) openWriteIds.delete(id);
-        lastObserved = "last_write";
-        break;
-      }
-      case "tool_result": {
-        // tool_result correlates by toolCallId, or by `tool` when it carries
-        // the call id (the documented fallback across parsers).
-        const id = nonEmptyString(event.toolCallId) ?? nonEmptyString(event.tool);
-        if (id !== null) {
-          openWriteIds.delete(id);
-          openCommandIds.delete(id);
-        }
-        break;
-      }
-      case "command": {
-        const id = nonEmptyString(event.toolCallId);
-        if (id !== null) openCommandIds.delete(id);
-        lastObserved = "last_command";
-        break;
-      }
-      case "tool_use": {
-        const id = nonEmptyString(event.toolCallId) ?? nonEmptyString(event.id);
-        if (isShellToolUse(event)) {
-          if (id !== null) openCommandIds.add(id);
-          lastObserved = "last_command";
-        } else {
-          lastObserved = "last_read";
-        }
-        break;
-      }
+      case "write_intent":
+        return "write_intent";
+      case "file_written":
+        return "file_written";
+      case "command":
+        return "command";
+      case "tool_use":
+        return "tool_use";
+      case "tool_result":
+        return "tool_result";
       case "message":
-        if (event.role === "assistant") lastObserved = "last_message";
+        if (event.role === "assistant") return "assistant_message";
         break;
       case "thinking":
-        lastObserved = "thinking";
-        break;
-      case "runtime_activity":
-        if (event.status === "streaming" || event.status === "thinking") lastObserved = "thinking";
-        break;
+        return "thinking";
       default:
         break;
     }
   }
-
-  if (boundCount === 0) return null;
-  if (openWriteIds.size > 0) return "write_in_flight";
-  if (openCommandIds.size > 0) return "command_in_flight";
-  if (lastObserved !== null) return lastObserved;
-  return "starting";
+  return null;
 }
 
 function messageText(event) {

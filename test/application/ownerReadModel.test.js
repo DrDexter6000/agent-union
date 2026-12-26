@@ -1378,8 +1378,7 @@ test("liveAction：在跑运行快照给出证据投影的当前动作；终态/
     await model.refresh();
     let snap = model.snapshot({ now: NOW });
     let run = runOf(snap, "run_live_action");
-    assert.equal(run.liveAction, "starting", "bound run with no run.event yet");
-    assert.ok(LIVE_ACTIVITY_PHASES.includes(run.liveAction));
+    assert.equal(run.liveAction, null, "bound run with no structured activity yet → null");
     assert.equal("liveAction" in runOf(snap, "run_live_done"), false,
       "terminal runs carry no live action (no active work to describe)");
 
@@ -1395,7 +1394,8 @@ test("liveAction：在跑运行快照给出证据投影的当前动作；终态/
         kind: "write_intent", path: "src/a.js", toolCallId: "w1", correlationStatus: "tracked",
       },
     ]);
-    assert.equal(run.liveAction, "write_in_flight");
+    assert.equal(run.liveAction, "write_intent");
+    assert.ok(LIVE_ACTIVITY_PHASES.includes(run.liveAction));
 
     run = await append([
       {
@@ -1403,11 +1403,19 @@ test("liveAction：在跑运行快照给出证据投影的当前动作；终态/
         kind: "file_written", path: "src/a.js", toolCallId: "w1",
       },
     ]);
-    assert.equal(run.liveAction, "last_write");
+    assert.equal(run.liveAction, "file_written");
 
     run = await append([
       {
-        seq: 52, ts: iso(NOW - 2000), type: "run.event", runId: "run_live_action", agentId: "coder_hq",
+        seq: 52, ts: iso(NOW - 2200), type: "run.event", runId: "run_live_action", agentId: "coder_hq",
+        kind: "runtime_activity", status: "streaming",
+      },
+    ]);
+    assert.equal(run.liveAction, "file_written", "heartbeat preserves the preceding structured activity");
+
+    run = await append([
+      {
+        seq: 53, ts: iso(NOW - 2000), type: "run.event", runId: "run_live_action", agentId: "coder_hq",
         kind: "thinking",
       },
     ]);
@@ -1415,7 +1423,7 @@ test("liveAction：在跑运行快照给出证据投影的当前动作；终态/
 
     run = await append([
       {
-        seq: 53, ts: iso(NOW - 1000), type: "run.state_change", runId: "run_live_action", agentId: "coder_hq",
+        seq: 54, ts: iso(NOW - 1000), type: "run.state_change", runId: "run_live_action", agentId: "coder_hq",
         from: "running", to: "completed", reason: "done",
       },
     ]);

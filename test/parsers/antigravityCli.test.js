@@ -409,6 +409,10 @@ test("antigravity-cli 解析器：run_command 退出码只认 output 开头的�
     "the runtime header closes the sentence with a period");
   assert.equal(antigravityCommandExitCode("no exit code here"), undefined, "取不到就不写该键（不猜 0）");
   assert.equal(antigravityCommandExitCode(undefined), undefined);
+  assert.equal(antigravityCommandExitCode("Command exited with code 9007199254740992.\n\nCommand output:\nx"), undefined,
+    "2^53 is not a safe integer");
+  assert.equal(antigravityCommandExitCode("Command exited with code 99999999999999999999.\n\nCommand output:\nx"), undefined,
+    "an oversized integer header is not a safe integer");
 });
 
 test("antigravity-cli 解析器：缺 step_index 的工具步如实标缺 id，不伪造关联；重复终态帧只产一条事实", () => {

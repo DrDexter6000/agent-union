@@ -3687,7 +3687,7 @@ test("ATT-01: single target sees a read-only write → attention, exit 6, summar
     assert.equal(parsed.attention.reason, "read_only_write_observed");
     assert.match(parsed.attention.attentionId, /^att_[0-9a-f]{16}$/);
     assert.equal(parsed.summary.counts.filesWritten, 1);
-    assert.equal(parsed.liveAction, "last_write", "evidence-projected live action");
+    assert.equal(parsed.liveAction, "file_written", "evidence-projected live action");
     assert.match(parsed.rearmCommand, /^wao runs wait run_att01 --until-settled --run-dir /);
     assert.ok(parsed.rearmCommand.includes(`--ack ${parsed.attention.attentionId}`),
       "the new attentionId is in the re-arm --ack list");
@@ -3696,7 +3696,7 @@ test("ATT-01: single target sees a read-only write → attention, exit 6, summar
     assert.equal(t.exitCode, 6);
     assert.equal(t.outLines[0], `Run: ${runId} (running)`);
     assert.match(t.outLines[1], /^Attention: read-only run wrote 1 file\(s\).*WAO only reports facts/);
-    assert.match(t.outLines[2], /^Elapsed: \d+ min, quiet: \d+ min; Counts: commands=0 .*filesWritten=1, action: last_write$/);
+    assert.match(t.outLines[2], /^Elapsed: \d+ min, quiet: \d+ min; Counts: commands=0 .*filesWritten=1, action: file_written$/);
     const recentLines = t.outLines.slice(3, -1);
     assert.ok(recentLines.length >= 1 && recentLines.length <= 3
       && recentLines.every((l) => l.startsWith("Recent: ")), "recent lines");
@@ -3710,25 +3710,55 @@ test("ATT-01: single target sees a read-only write → attention, exit 6, summar
 test("ATT-LIVE: attention and check-in outputs surface the evidence-projected liveAction", async () => {
   const dir = makeRunDir();
   try {
-    // Open write intent after the read-only write → write_in_flight.
+    // A trailing write_intent after the read-only write → write_intent.
     const att = "run_att_live_att";
     const worktreePath = `D:/fake/att-${att}`;
     writeLines(dir, att, [
       ...attentionFixture(att),
       {
         type: "run.event", kind: "write_intent", path: `${worktreePath}/src/b.js`,
-        toolCallId: "w-live", correlationStatus: "tracked", runId: att, agentId: "coder_low", seq: 51, ts: attTs(1),
+        toolCallId: "unknown", correlationStatus: "missing_tool_call_id", runId: att, agentId: "coder_low", seq: 51, ts: attTs(1),
       },
     ]);
     const attJson = JSON.parse((await runWaitSettled({ dir, runId: att, asJson: true, deps: { nowFn: attNow } })).out);
-    assert.equal(attJson.liveAction, "write_in_flight");
+    assert.equal(attJson.liveAction, "write_intent");
     const attText = await runWaitSettled({ dir, runId: att, deps: { nowFn: attNow } });
-    assert.ok(attText.outLines[2].endsWith(", action: write_in_flight"), attText.outLines[2]);
+    assert.ok(attText.outLines[2].endsWith(", action: write_intent"), attText.outLines[2]);
 
-    // Check-in for a freshly started run with no run.event yet → starting.
-    const checkIn = "run_att_live_checkin";
-    writeLines(dir, checkIn, [started(checkIn, { delivery: false })]);
+    // Check-in for a freshly started run with no structured run.event yet → null (no "starting").
+    const empty = "run_att_live_empty";
+    writeLines(dir, empty, [started(empty, { delivery: false })]);
     let clock = 7_000_000;
+    const emptyJson = await runWaitSettled({
+      dir, runId: empty, asJson: true,
+      extraArgs: ["--check-in-minutes", "10"],
+      deps: { pollIntervalMs: 60_000, nowFn: () => clock, sleepFn: async (ms) => { clock += ms; } },
+    });
+    const emptyParsed = JSON.parse(emptyJson.out);
+    assert.equal(emptyParsed.reason, "check_in_due");
+    assert.equal(emptyParsed.liveAction, null, "no structured activity yet → null");
+    clock = 7_000_000;
+    const emptyText = await runWaitSettled({
+      dir, runId: empty,
+      extraArgs: ["--check-in-minutes", "10"],
+      deps: { pollIntervalMs: 60_000, nowFn: () => clock, sleepFn: async (ms) => { clock += ms; } },
+    });
+    const emptyLine = emptyText.outLines.find((line) => line.startsWith("Elapsed: "));
+    assert.ok(emptyLine && !emptyLine.includes(", action:"), emptyLine);
+
+    // Check-in for a run with structured activity surfaces the closed-set phase.
+    const checkIn = "run_att_live_checkin";
+    writeLines(dir, checkIn, [
+      started(checkIn, { delivery: false }),
+      {
+        type: "run.event", kind: "thinking", runId: checkIn, agentId: "coder_low", seq: 2, ts: attTs(0),
+      },
+      {
+        type: "run.event", kind: "runtime_activity", status: "streaming",
+        runId: checkIn, agentId: "coder_low", seq: 3, ts: attTs(1),
+      },
+    ]);
+    clock = 7_000_000;
     const checkInJson = await runWaitSettled({
       dir, runId: checkIn, asJson: true,
       extraArgs: ["--check-in-minutes", "10"],
@@ -3736,7 +3766,7 @@ test("ATT-LIVE: attention and check-in outputs surface the evidence-projected li
     });
     const checkInParsed = JSON.parse(checkInJson.out);
     assert.equal(checkInParsed.reason, "check_in_due");
-    assert.equal(checkInParsed.liveAction, "starting");
+    assert.equal(checkInParsed.liveAction, "thinking", "streaming heartbeat preserves the preceding activity");
     assert.ok(LIVE_ACTIVITY_PHASES.includes(checkInParsed.liveAction));
     clock = 7_000_000;
     const checkInText = await runWaitSettled({
@@ -3745,7 +3775,91 @@ test("ATT-LIVE: attention and check-in outputs surface the evidence-projected li
       deps: { pollIntervalMs: 60_000, nowFn: () => clock, sleepFn: async (ms) => { clock += ms; } },
     });
     const countsLine = checkInText.outLines.find((line) => line.startsWith("Elapsed: "));
-    assert.ok(countsLine.endsWith(", action: starting"), countsLine);
+    assert.ok(countsLine.endsWith(", action: thinking"), countsLine);
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("ATT-LIVE-TERMINAL: terminal run awaiting verification omits ', action:' and returns liveAction: null", async () => {
+  const dir = makeRunDir();
+  try {
+    const runId = "run_att_live_term";
+    const { events } = verifierEvents(runId);
+    writeLines(dir, runId, [
+      ...events,
+      {
+        type: "run.event", kind: "file_written", path: "D:/fake/wt/src/b.js",
+        runId, agentId: "coder_low", seq: 5, ts: attTs(1),
+      },
+    ]);
+    let clock = ATT_BASE + 10 * 60_000;
+    const freshDeps = () => ({
+      pollIntervalMs: 60_000,
+      nowFn: () => clock,
+      sleepFn: async (ms) => { clock += ms; },
+      // Stub the verifier-gone proof: this test only checks the check-in snapshot.
+      verifierGoneFn: async () => ({ gone: false, refusal: "not_pending" }),
+    });
+    const json = await runWaitSettled({
+      dir, runId, asJson: true, extraArgs: ["--check-in-minutes", "10"], deps: freshDeps(),
+    });
+    assert.equal(json.exitCode, 6);
+    const parsed = JSON.parse(json.out);
+    assert.equal(parsed.reason, "check_in_due");
+    assert.equal(parsed.state, "completed");
+    assert.equal(parsed.liveAction, null, "terminal runs carry no liveAction (matching ownerReadModel.js)");
+    assert.ok(parsed.summary, "summary still reported");
+    clock = ATT_BASE + 10 * 60_000;
+    const text = await runWaitSettled({
+      dir, runId, extraArgs: ["--check-in-minutes", "10"], deps: freshDeps(),
+    });
+    assert.equal(text.exitCode, 6);
+    assert.ok(text.outLines.includes(`Run: ${runId} (completed)`));
+    const countsLine = text.outLines.find((line) => line.startsWith("Elapsed: "));
+    assert.ok(countsLine && !countsLine.includes(", action:"), countsLine);
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("ATT-LIVE-ISO: a failing live-activity projection never degrades summary", async () => {
+  const dir = makeRunDir();
+  try {
+    const runId = "run_att_live_iso";
+    writeLines(dir, runId, [started(runId, { delivery: false })]);
+    let roleReads = 0;
+    const poisoned = {
+      type: "run.event", kind: "message", runId, agentId: "coder_low", seq: 4, ts: attTs(1), parts: [],
+      get role() {
+        roleReads += 1;
+        // projectRunAttention reads role twice while computing the summary
+        // (recentRow + the quiet-advisory usable-effect scan); the separate live
+        // activity projector reads it again and explodes.
+        if (roleReads > 2) throw new Error("live activity projection exploded");
+        return "user";
+      },
+    };
+    let clock = 3_000_000;
+    const r = await runWaitSettled({
+      dir, runId, asJson: true,
+      extraArgs: ["--check-in-minutes", "10"],
+      deps: {
+        pollIntervalMs: 60_000,
+        nowFn: () => clock,
+        sleepFn: async (ms) => { clock += ms; },
+        judgeOnceFn: async () => ({
+          kind: "waiting",
+          events: [started(runId, { delivery: false }), poisoned],
+        }),
+      },
+    });
+    assert.equal(r.exitCode, 6);
+    const parsed = JSON.parse(r.out);
+    assert.equal(parsed.reason, "check_in_due");
+    assert.ok(parsed.summary, "summary is computed even when the live activity projection throws");
+    assert.equal(parsed.liveAction, null, "liveAction degrades independently to null");
+    assert.ok(roleReads >= 3, "the live activity projector actually ran");
   } finally {
     cleanupDir(dir);
   }
@@ -3930,7 +4044,7 @@ test("ATT-07: --check-in-minutes returns ONE check_in_due for the whole multi-ta
     assert.deepEqual(parsed.results.map((x) => x.runId).sort(), [a, b].sort());
     for (const row of parsed.results) {
       assert.ok(row.summary, `${row.runId} has a summary`);
-      assert.equal(row.liveAction, "starting", `${row.runId} has an evidence-backed liveAction`);
+      assert.equal(row.liveAction, null, `${row.runId} has no structured activity yet → null`);
     }
     assert.ok(!("checkInDue" in parsed), "no second timer result object");
     assert.ok(parsed.rearmCommand.includes("--check-in-minutes 10"), "copies the original minutes, not the old deadline");
@@ -3960,7 +4074,7 @@ test("ATT-08b: single-target check-in returns one check_in_due with summary and 
     assert.equal(parsed.reason, "check_in_due");
     assert.match(parsed.attentionId, /^att_[0-9a-f]{16}$/);
     assert.ok(parsed.summary);
-    assert.equal(parsed.liveAction, "starting");
+    assert.equal(parsed.liveAction, null, "bound run with no structured activity yet");
     assert.ok(parsed.rearmCommand.includes("--check-in-minutes 10"));
     assert.ok(!parsed.rearmCommand.includes(parsed.dueAt), "the old deadline ISO is not copied");
   } finally {

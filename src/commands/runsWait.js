@@ -1444,11 +1444,19 @@ function renderAttentionOutcome({ outcome, runId }) {
   const s = outcome.settlement;
   const signal = outcome.attention;
   const summary = outcome.summary;
-  const liveAction = projectLiveActivityPhase(outcome.events, { runId });
+  const state = s.facts.state;
+  let liveAction = null;
+  if (!TERMINAL_STATES.includes(state)) {
+    try {
+      liveAction = projectLiveActivityPhase(outcome.events, { runId });
+    } catch {
+      liveAction = null;
+    }
+  }
   return {
     exitCode: 6,
     lines: [
-      `Run: ${runId} (${s.facts.state})`,
+      `Run: ${runId} (${state})`,
       `Attention: ${attentionReasonLine(signal)} (attentionId ${signal.attentionId}, anchor seq ${signal.anchorSeq}, last seq ${signal.lastSeq}); WAO only reports facts, whether to correct course is the Lead's decision.`,
       attentionCountsLine(summary, liveAction),
       ...attentionRecentLines(summary),
@@ -1456,7 +1464,7 @@ function renderAttentionOutcome({ outcome, runId }) {
     json: {
       settled: false,
       runId,
-      state: s.facts.state,
+      state,
       settlement: { status: s.status, reason: s.reason, facts: s.facts },
       attention: signal,
       summary,
@@ -1474,7 +1482,17 @@ async function checkInSnapshotFromEvents({ events, runId, nowMs }) {
     const state = findState(bound);
     const ignoredPaths = await readRunIgnoredPaths({ events, runId });
     const projected = projectRunAttention(events, { runId, nowMs, ignoredPaths });
-    const liveAction = projectLiveActivityPhase(events, { runId });
+    // Terminal runs carry no live action (matching ownerReadModel.js); the
+    // live-activity projection is isolated so its failure can never degrade
+    // the summary.
+    let liveAction = null;
+    if (!TERMINAL_STATES.includes(state)) {
+      try {
+        liveAction = projectLiveActivityPhase(events, { runId });
+      } catch {
+        liveAction = null;
+      }
+    }
     return { state, summary: projected.summary, liveAction };
   } catch {
     return { state: "unknown", summary: null, liveAction: null };

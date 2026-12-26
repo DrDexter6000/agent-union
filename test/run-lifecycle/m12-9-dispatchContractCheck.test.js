@@ -22,7 +22,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 import {
   runDispatchContractCheck as runDispatchContractCheckService,
@@ -936,15 +936,16 @@ test("0129: four simultaneous issue categories stay within the observation bound
 });
 
 // Batch 4: verification_bare_node is repo-agnostic — it only names the WAO Node
-// shim when the bound workspace actually contains scripts/wao-node.cjs.
-test("verification_bare_node: names scripts/wao-node.cjs only when the workspace has it", async () => {
-  const probe = async (withShim) => {
+// shim when the bound workspace actually contains scripts/wao-node.cjs as a
+// regular file (or the injected pathExistsFn says so).
+test("verification_bare_node: names scripts/wao-node.cjs only when the workspace has the shim file", async () => {
+  const probe = async ({ shim = "none", pathExistsFnBuilder } = {}) => {
     const dir = mkdtempSync(join(tmpdir(), "wao-contract-bare-node-"));
     try {
-      if (withShim) {
-        mkdirSync(join(dir, "scripts"), { recursive: true });
-        writeFileSync(join(dir, "scripts", "wao-node.cjs"), "// test shim\n", "utf8");
-      }
+      mkdirSync(join(dir, "scripts"), { recursive: true });
+      if (shim === "file") writeFileSync(join(dir, "scripts", "wao-node.cjs"), "// test shim\n", "utf8");
+      if (shim === "dir") mkdirSync(join(dir, "scripts", "wao-node.cjs"));
+      const shimPath = join(dir, "scripts", "wao-node.cjs");
       return await runDispatchContractCheck({
         agentId: "coder_low",
         prompt: "x",
@@ -955,28 +956,52 @@ test("verification_bare_node: names scripts/wao-node.cjs only when the workspace
         },
         workspaceBinding: { bound: true, source: "call_target", root: dir },
         registryPath: null,
-        pathExistsFn: () => true,
+        ...(pathExistsFnBuilder ? { pathExistsFn: pathExistsFnBuilder(shimPath) } : {}),
       });
     } finally {
       cleanupDir(dir);
     }
   };
+  const noteOf = (result) => result.advisories.find((a) => a.code === "verification_bare_node")?.note ?? "";
 
-  const withShim = await probe(true);
+  const withShim = await probe({ shim: "file" });
   assert.ok(withShim.issueCodes.includes("verification_bare_node"), "closed-set code unchanged");
-  const withShimAdvisory = withShim.advisories.find((a) => a.code === "verification_bare_node");
-  assert.ok(withShimAdvisory);
-  assert.match(withShimAdvisory.note, /scripts\/wao-node\.cjs.*Node 22/);
-  assert.match(withShim.observations.join(" "), /scripts\/wao-node\.cjs.*Node 22/);
+  assert.match(noteOf(withShim), /scripts\/wao-node\.cjs.*supported Node version/);
+  assert.equal(noteOf(withShim).includes("Node 22"), false, "no stale Node 22-only wording");
+  assert.match(withShim.observations.join(" "), /scripts\/wao-node\.cjs.*supported Node version/);
   assert.equal(withShim.contractValid, true);
 
-  const withoutShim = await probe(false);
+  const withoutShim = await probe({ shim: "none" });
   assert.ok(withoutShim.issueCodes.includes("verification_bare_node"), "closed-set code unchanged");
-  const withoutShimAdvisory = withoutShim.advisories.find((a) => a.code === "verification_bare_node");
-  assert.ok(withoutShimAdvisory);
-  assert.equal(withoutShimAdvisory.note.includes("scripts/wao-node.cjs"), false,
+  assert.equal(noteOf(withoutShim).includes("scripts/wao-node.cjs"), false,
     "a repo without the shim never gets WAO-specific guidance");
-  assert.match(withoutShimAdvisory.note, /prefer an npm script or explicit supported Node path/);
+  assert.match(noteOf(withoutShim), /prefer an npm script or explicit supported Node path/);
   assert.equal(withoutShim.observations.join(" ").includes("scripts/wao-node.cjs"), false);
   assert.equal(withoutShim.contractValid, true);
+
+  // A directory named scripts/wao-node.cjs is NOT the shim → generic copy.
+  const dirShim = await probe({ shim: "dir" });
+  assert.ok(dirShim.issueCodes.includes("verification_bare_node"), "closed-set code unchanged");
+  assert.equal(noteOf(dirShim).includes("scripts/wao-node.cjs"), false,
+    "a directory named scripts/wao-node.cjs does not trigger the WAO shim copy");
+  assert.match(noteOf(dirShim), /prefer an npm script or explicit supported Node path/);
+  assert.equal(dirShim.contractValid, true);
+
+  // pathExistsFn injection seam decides shim presence even without a real file.
+  const injected = await probe({
+    shim: "none",
+    pathExistsFnBuilder: (shimPath) => (p) => resolve(p) === resolve(shimPath),
+  });
+  assert.ok(injected.issueCodes.includes("verification_bare_node"));
+  assert.match(noteOf(injected), /scripts\/wao-node\.cjs.*supported Node version/,
+    "the injected pathExistsFn is honored for scripts/wao-node.cjs");
+
+  // The injected seam takes precedence over a real file on disk.
+  const overridden = await probe({
+    shim: "file",
+    pathExistsFnBuilder: (shimPath) => (p) => resolve(p) !== resolve(shimPath),
+  });
+  assert.ok(overridden.issueCodes.includes("verification_bare_node"));
+  assert.equal(noteOf(overridden).includes("scripts/wao-node.cjs"), false,
+    "the injected pathExistsFn takes precedence over the real filesystem");
 });
