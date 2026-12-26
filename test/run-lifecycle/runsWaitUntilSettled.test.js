@@ -26,7 +26,7 @@ import { join } from "node:path";
 import { runsCommand } from "../../src/commands/runs.js";
 import { judgeRunSettlementOnce } from "../../src/application/runSettlementWait.js";
 import { readTranscript } from "../../src/transcript.js";
-import { projectRunAttention } from "../../src/application/runAttention.js";
+import { projectRunAttention, LIVE_ACTIVITY_PHASES } from "../../src/application/runAttention.js";
 // 第 255 批续修 2：真实 status() 路径的回归（读文件失败 ≠ 内容损坏）。
 import { createVerificationGate } from "../../src/verificationGate.js";
 // 第 255 批续修 3：等待者标记要分清是哪项检查在等闸（交付验证/复验 vs 独立提交检查）。
@@ -3687,6 +3687,7 @@ test("ATT-01: single target sees a read-only write → attention, exit 6, summar
     assert.equal(parsed.attention.reason, "read_only_write_observed");
     assert.match(parsed.attention.attentionId, /^att_[0-9a-f]{16}$/);
     assert.equal(parsed.summary.counts.filesWritten, 1);
+    assert.equal(parsed.liveAction, "last_write", "evidence-projected live action");
     assert.match(parsed.rearmCommand, /^wao runs wait run_att01 --until-settled --run-dir /);
     assert.ok(parsed.rearmCommand.includes(`--ack ${parsed.attention.attentionId}`),
       "the new attentionId is in the re-arm --ack list");
@@ -3695,12 +3696,56 @@ test("ATT-01: single target sees a read-only write → attention, exit 6, summar
     assert.equal(t.exitCode, 6);
     assert.equal(t.outLines[0], `Run: ${runId} (running)`);
     assert.match(t.outLines[1], /^Attention: read-only run wrote 1 file\(s\).*WAO only reports facts/);
-    assert.match(t.outLines[2], /^Elapsed: \d+ min, quiet: \d+ min; Counts: commands=0 .*filesWritten=1$/);
+    assert.match(t.outLines[2], /^Elapsed: \d+ min, quiet: \d+ min; Counts: commands=0 .*filesWritten=1, action: last_write$/);
     const recentLines = t.outLines.slice(3, -1);
     assert.ok(recentLines.length >= 1 && recentLines.length <= 3
       && recentLines.every((l) => l.startsWith("Recent: ")), "recent lines");
     assert.deepEqual(recentLines, ["Recent: file_written src/a.js"], "contentful recent line");
     assert.ok(t.outLines.at(-1).includes("--check-in-minutes 30"), "default 30-minute re-arm");
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("ATT-LIVE: attention and check-in outputs surface the evidence-projected liveAction", async () => {
+  const dir = makeRunDir();
+  try {
+    // Open write intent after the read-only write → write_in_flight.
+    const att = "run_att_live_att";
+    const worktreePath = `D:/fake/att-${att}`;
+    writeLines(dir, att, [
+      ...attentionFixture(att),
+      {
+        type: "run.event", kind: "write_intent", path: `${worktreePath}/src/b.js`,
+        toolCallId: "w-live", correlationStatus: "tracked", runId: att, agentId: "coder_low", seq: 51, ts: attTs(1),
+      },
+    ]);
+    const attJson = JSON.parse((await runWaitSettled({ dir, runId: att, asJson: true, deps: { nowFn: attNow } })).out);
+    assert.equal(attJson.liveAction, "write_in_flight");
+    const attText = await runWaitSettled({ dir, runId: att, deps: { nowFn: attNow } });
+    assert.ok(attText.outLines[2].endsWith(", action: write_in_flight"), attText.outLines[2]);
+
+    // Check-in for a freshly started run with no run.event yet → starting.
+    const checkIn = "run_att_live_checkin";
+    writeLines(dir, checkIn, [started(checkIn, { delivery: false })]);
+    let clock = 7_000_000;
+    const checkInJson = await runWaitSettled({
+      dir, runId: checkIn, asJson: true,
+      extraArgs: ["--check-in-minutes", "10"],
+      deps: { pollIntervalMs: 60_000, nowFn: () => clock, sleepFn: async (ms) => { clock += ms; } },
+    });
+    const checkInParsed = JSON.parse(checkInJson.out);
+    assert.equal(checkInParsed.reason, "check_in_due");
+    assert.equal(checkInParsed.liveAction, "starting");
+    assert.ok(LIVE_ACTIVITY_PHASES.includes(checkInParsed.liveAction));
+    clock = 7_000_000;
+    const checkInText = await runWaitSettled({
+      dir, runId: checkIn,
+      extraArgs: ["--check-in-minutes", "10"],
+      deps: { pollIntervalMs: 60_000, nowFn: () => clock, sleepFn: async (ms) => { clock += ms; } },
+    });
+    const countsLine = checkInText.outLines.find((line) => line.startsWith("Elapsed: "));
+    assert.ok(countsLine.endsWith(", action: starting"), countsLine);
   } finally {
     cleanupDir(dir);
   }
@@ -3883,7 +3928,10 @@ test("ATT-07: --check-in-minutes returns ONE check_in_due for the whole multi-ta
     assert.equal(typeof parsed.dueAt, "string");
     assert.deepEqual(parsed.remaining.sort(), [a, b].sort());
     assert.deepEqual(parsed.results.map((x) => x.runId).sort(), [a, b].sort());
-    for (const row of parsed.results) assert.ok(row.summary, `${row.runId} has a summary`);
+    for (const row of parsed.results) {
+      assert.ok(row.summary, `${row.runId} has a summary`);
+      assert.equal(row.liveAction, "starting", `${row.runId} has an evidence-backed liveAction`);
+    }
     assert.ok(!("checkInDue" in parsed), "no second timer result object");
     assert.ok(parsed.rearmCommand.includes("--check-in-minutes 10"), "copies the original minutes, not the old deadline");
   } finally {
@@ -3912,6 +3960,7 @@ test("ATT-08b: single-target check-in returns one check_in_due with summary and 
     assert.equal(parsed.reason, "check_in_due");
     assert.match(parsed.attentionId, /^att_[0-9a-f]{16}$/);
     assert.ok(parsed.summary);
+    assert.equal(parsed.liveAction, "starting");
     assert.ok(parsed.rearmCommand.includes("--check-in-minutes 10"));
     assert.ok(!parsed.rearmCommand.includes(parsed.dueAt), "the old deadline ISO is not copied");
   } finally {

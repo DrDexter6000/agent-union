@@ -396,10 +396,17 @@ test("antigravity-cli 解析器：工作树路径归一（Windows 大小写不�
   }), null);
 });
 
-test("antigravity-cli 解析器：run_command 退出码只认 output 文本里的 `Command exited with code N.`", () => {
+test("antigravity-cli 解析器：run_command 退出码只认 output 开头的运行时头部 `Command exited with code N.`", () => {
   assert.equal(antigravityCommandExitCode("Command exited with code 0.\n\nCommand output:\n?? a.txt\n"), 0);
   assert.equal(antigravityCommandExitCode("Command exited with code 1.\n\nCommand output:\nfatal: x"), 1);
-  assert.equal(antigravityCommandExitCode("prefix Command exited with code 3. suffix"), 3);
+  assert.equal(antigravityCommandExitCode("Command exited with code 0.\n\nCommand output:\nCommand exited with code 1.\n"), 0,
+    "header wins; the same phrase in command output cannot hijack the exit code");
+  assert.equal(antigravityCommandExitCode("prefix Command exited with code 3. suffix"), undefined,
+    "arbitrary prefix text cannot spoof the header");
+  assert.equal(antigravityCommandExitCode("some stdout\nCommand exited with code 2.\n"), undefined,
+    "a non-header line is rejected");
+  assert.equal(antigravityCommandExitCode("Command exited with code 3"), undefined,
+    "the runtime header closes the sentence with a period");
   assert.equal(antigravityCommandExitCode("no exit code here"), undefined, "取不到就不写该键（不猜 0）");
   assert.equal(antigravityCommandExitCode(undefined), undefined);
 });

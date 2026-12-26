@@ -174,6 +174,7 @@ import {
   gatherDeliveryView,
 } from "./runDelivery.js";
 import { projectExecutionStage } from "./runStageProjection.js";
+import { projectLiveActivityPhase } from "./runAttention.js";
 import { lastActualEffectAtMs, lastEffectAtMs, lastEffectBaseEvent, lastVitalSignAtMs } from "./runQuietAdvisory.js";
 import { readOwnerLease } from "./ownerLiveness.js";
 import { execGitReadOnly, listRunBranchRunIds, runCreatedAtMs } from "./runBranches.js";
@@ -952,6 +953,8 @@ function extractFacts(events, runId, redactString) {
     quietSinceSeq: seqOf(lastEffectBaseEvent(scope)),
     lastVitalEventAtMs: lastVitalSignAtMs(scope),
     lastProcessActiveAtMs,
+    // 证据驱动的在途动作（闭集；与时间无关，随文件身份变化重算）；终态不给。
+    liveAction: terminal ? null : safeFact(() => projectLiveActivityPhase(scope, { runId }), null),
     retryOf: isValidRunId(started?.retryOf) && started.retryOf !== runId ? started.retryOf : null,
     // 只认已证实的父边：run.background_submitted 的 parentRunId（续修派发器写的持久事实）。
     parentRunId: isValidRunId(submitted?.parentRunId) && submitted.parentRunId !== runId
@@ -2662,6 +2665,8 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
       state: f?.state ?? null,
       terminal: f?.terminal ?? null,
       liveness,
+      // 在跑（可读、非终态）运行行才带 liveAction（闭集）；终态/读不出不给。
+      ...(ok && f.terminal !== true ? { liveAction: f.liveAction ?? null } : {}),
       stage: ok ? (STAGE_DISPLAY[f.stagePhase] ?? "stage_unknown") : "stage_unknown",
       agentId: f?.agentId ?? null,
       laneId: f?.laneId ?? null,

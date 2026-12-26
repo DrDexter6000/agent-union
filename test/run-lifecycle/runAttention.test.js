@@ -14,8 +14,10 @@ import { join } from "node:path";
 
 import {
   projectRunAttention,
+  projectLiveActivityPhase,
   makeAttentionId,
   outsideDeclaredPathCandidates,
+  LIVE_ACTIVITY_PHASES,
   RUN_ATTENTION_REASONS,
   RUN_ATTENTION_SUMMARY_MAX_BYTES,
 } from "../../src/application/runAttention.js";
@@ -392,4 +394,187 @@ test("A-08: attentionId is deterministic from runId | reason | anchorSeq", () =>
 test("A-09: wake reason closed set is the three current reasons", () => {
   assert.deepEqual([...RUN_ATTENTION_REASONS],
     ["read_only_write_observed", "outside_declared_paths", "check_in_due"]);
+});
+
+// =====================================================================
+// Batch 4: evidence-based live activity phase projection
+// =====================================================================
+
+function activity(kind, over = {}) {
+  return { type: "run.event", runId: RUN, kind, ts: at(0), ...over };
+}
+
+test("L-01: LIVE_ACTIVITY_PHASES is the frozen closed set; unbound/invalid snapshots return null", () => {
+  assert.deepEqual([...LIVE_ACTIVITY_PHASES], [
+    "write_in_flight",
+    "command_in_flight",
+    "last_write",
+    "last_command",
+    "last_read",
+    "last_message",
+    "thinking",
+    "starting",
+  ]);
+  assert.equal(Object.isFrozen(LIVE_ACTIVITY_PHASES), true);
+  assert.equal(projectLiveActivityPhase(null, { runId: RUN }), null);
+  assert.equal(projectLiveActivityPhase("not-an-array", { runId: RUN }), null);
+  assert.equal(projectLiveActivityPhase([], { runId: RUN }), null, "zero bound events");
+  assert.equal(projectLiveActivityPhase(
+    [{ type: "run.event", kind: "message", role: "assistant" }],
+    { runId: RUN },
+  ), null, "unbound events are not this run");
+  assert.equal(projectLiveActivityPhase([started()], {}), null, "missing runId");
+  assert.equal(projectLiveActivityPhase([started()], { runId: "" }), null, "empty runId");
+  assert.equal(projectLiveActivityPhase([started()], { runId: RUN }), "starting",
+    "bound run with no run.event yet");
+  assert.equal(projectLiveActivityPhase([started(), session()], { runId: RUN }), "starting");
+});
+
+test("L-02: every phase is directly backed by structured transcript events (no text guessing)", () => {
+  const cases = [
+    ["last_write", [started(), activity("file_written", { path: "D:/wt/a.js" })]],
+    ["last_command", [started(), activity("command", { command: "npm test", exitCode: 0 })]],
+    ["last_read", [started(), activity("tool_use", { tool: "Read", input: { file_path: "D:/wt/a.js" } })]],
+    ["last_message", [started(), activity("message", { role: "assistant", parts: [{ type: "text", text: "done" }] })]],
+    ["thinking", [started(), activity("thinking")]],
+    ["thinking", [started(), activity("thinking", { text: "reasoning" })]],
+    ["thinking", [started(), activity("runtime_activity", { status: "streaming" })]],
+    ["thinking", [started(), activity("runtime_activity", { status: "thinking" })]],
+    ["starting", [started(), activity("runtime_activity", { status: "initialized" })]],
+    ["write_in_flight", [
+      started(),
+      activity("write_intent", { path: "D:/wt/a.js", toolCallId: "w1", correlationStatus: "tracked" }),
+    ]],
+    ["command_in_flight", [
+      started(),
+      activity("tool_use", { tool: "Bash", input: { command: "npm test" }, toolCallId: "c1" }),
+    ]],
+    ["command_in_flight", [
+      started(),
+      activity("tool_use", { name: "Bash", toolCallId: "c2" }),
+    ]],
+  ];
+  for (const [expected, events] of cases) {
+    assert.equal(projectLiveActivityPhase(events, { runId: RUN }), expected, JSON.stringify(events));
+  }
+  // Command strings and assistant prose never guess "testing" / "coding" / "editing":
+  // the closed set has no such states and the projection only reads event kinds.
+  const proseOnly = [
+    started(),
+    activity("message", { role: "assistant", parts: [{ type: "text", text: "running npm test and editing src/a.js" }] }),
+  ];
+  assert.equal(projectLiveActivityPhase(proseOnly, { runId: RUN }), "last_message");
+  assert.ok(proseOnly.every((e) => e.kind !== "tool_use" && e.kind !== "command"));
+});
+
+test("L-03: write_in_flight takes precedence and clears on file_written / error tool_result", () => {
+  const intent = activity("write_intent", { path: "D:/wt/a.js", toolCallId: "w1", correlationStatus: "tracked" });
+  const open = [
+    started(),
+    intent,
+    activity("message", { role: "assistant", parts: [{ type: "text", text: "writing now" }] }),
+  ];
+  assert.equal(projectLiveActivityPhase(open, { runId: RUN }), "write_in_flight",
+    "an open write intent outranks later message/thinking activity");
+
+  assert.equal(projectLiveActivityPhase([
+    ...open,
+    activity("file_written", { path: "D:/wt/a.js", toolCallId: "w1" }),
+  ], { runId: RUN }), "last_write", "matching file_written closes the intent");
+
+  // A file_written without the matching id cannot close another call's intent.
+  assert.equal(projectLiveActivityPhase([
+    ...open,
+    activity("file_written", { path: "D:/wt/b.js" }),
+  ], { runId: RUN }), "write_in_flight");
+
+  assert.equal(projectLiveActivityPhase([
+    ...open,
+    activity("tool_result", { tool: "w1", isError: true }),
+  ], { runId: RUN }), "last_message", "error tool_result (tool = toolCallId) closes the intent");
+
+  assert.equal(projectLiveActivityPhase([
+    started(),
+    intent,
+    activity("tool_result", { toolCallId: "w1", isError: false }),
+  ], { runId: RUN }), "starting", "toolCallId on tool_result also closes the intent");
+
+  assert.equal(projectLiveActivityPhase([
+    ...open,
+    activity("tool_result", { tool: "someone-else", isError: true }),
+  ], { runId: RUN }), "write_in_flight", "unrelated tool_result does not close the intent");
+});
+
+test("L-04: command_in_flight tracks a shell tool_use with an id and clears on its result/command", () => {
+  const shellUse = activity("tool_use", { tool: "Bash", input: { command: "npm test" }, toolCallId: "c1" });
+  const withMessage = [
+    started(),
+    shellUse,
+    activity("message", { role: "assistant", parts: [{ type: "text", text: "waiting" }] }),
+  ];
+  assert.equal(projectLiveActivityPhase(withMessage, { runId: RUN }), "command_in_flight",
+    "open command outranks later message activity");
+
+  assert.equal(projectLiveActivityPhase([
+    ...withMessage,
+    activity("tool_result", { tool: "c1", isError: false }),
+  ], { runId: RUN }), "last_message", "matching tool_result closes the command");
+
+  const byId = [
+    started(),
+    activity("tool_use", { name: "shell", input: { command: "ls" }, id: "c2" }),
+  ];
+  assert.equal(projectLiveActivityPhase(byId, { runId: RUN }), "command_in_flight", "event.id is accepted");
+  assert.equal(projectLiveActivityPhase([
+    ...byId,
+    activity("command", { command: "ls", toolCallId: "c2", exitCode: 0 }),
+  ], { runId: RUN }), "last_command", "matching command closes the in-flight call");
+
+  assert.equal(projectLiveActivityPhase([
+    ...byId,
+    activity("tool_result", { tool: "other", isError: false }),
+  ], { runId: RUN }), "command_in_flight", "unrelated tool_result does not close the command");
+
+  // A non-shell tool_use with an id is a read, never a command.
+  assert.equal(projectLiveActivityPhase([
+    started(),
+    activity("tool_use", { tool: "Read", input: { file_path: "D:/wt/a.js" }, toolCallId: "r1" }),
+  ], { runId: RUN }), "last_read");
+});
+
+test("L-05: owner-only telemetry, foreign runs, non-run.event envelopes, and user messages never move the phase", () => {
+  const events = [
+    started(),
+    activity("tool_use", { tool: "Read", input: { file_path: "D:/wt/a.js" } }),
+    // Owner-only telemetry is skipped (never a live activity fact).
+    activity("model_request", { role: "assistant", basis: "step", outputTokens: 10, generationMs: 100 }),
+    activity("message", { role: "user", parts: [{ type: "text", text: "user text" }] }),
+    { type: "run.event", runId: "someone_else", kind: "file_written", path: "D:/wt/x.js" },
+    // A bound envelope whose payload happens to carry `kind` is not run.event activity.
+    { type: "run.completed", runId: RUN, kind: "command", command: "npm test" },
+  ];
+  assert.equal(projectLiveActivityPhase(events, { runId: RUN }), "last_read");
+});
+
+test("L-06: projectRunAttention summary shape is unchanged (no liveAction key; MCP schema stays strict-safe)", () => {
+  const events = [
+    started(),
+    session(),
+    activity("message", { role: "assistant", parts: [{ type: "text", text: "hello" }], seq: 1, ts: at(0) }),
+    activity("command", { command: "npm test", exitCode: 0, seq: 2, ts: at(1) }),
+    activity("thinking", { seq: 3, ts: at(2) }),
+    running(4, 3),
+  ];
+  const snapshotBefore = JSON.stringify(events);
+  const { summary, attention } = project(events, 3);
+  assert.equal(attention, null);
+  assert.deepEqual(Object.keys(summary).sort(), [
+    "counts", "elapsedSeconds", "observedSeq", "quietSeconds", "recent", "signals", "truncated",
+  ]);
+  assert.equal("liveAction" in summary, false);
+  assert.ok(!JSON.stringify(summary).includes("liveAction"));
+  assert.equal(JSON.stringify(events), snapshotBefore, "projection does not mutate events");
+
+  // The separate projection reads the same snapshot.
+  assert.equal(projectLiveActivityPhase(events, { runId: RUN }), "thinking");
 });

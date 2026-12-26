@@ -44,6 +44,7 @@ import { runWaitNextStep, buildNextStep, runnerUnprovenReport, quoteRunDirFlag, 
 // --ack 校验与重挂命令拼装。
 import {
   projectRunAttention,
+  projectLiveActivityPhase,
   makeCheckInAttentionId,
   ATTENTION_ID_PATTERN,
   MAX_ACKNOWLEDGED_ATTENTION_IDS,
@@ -525,6 +526,7 @@ async function runsWaitUntilSettledCommand({
         attentionId,
         dueAt: dueAtIso,
         summary,
+        liveAction: snapshot.liveAction,
         rearmCommand,
       }, null, 2));
       return;
@@ -534,7 +536,7 @@ async function runsWaitUntilSettledCommand({
     if (summary === null) {
       console.log("Summary: unavailable");
     } else {
-      console.log(attentionCountsLine(summary));
+      console.log(attentionCountsLine(summary, snapshot.liveAction));
       for (const line of attentionRecentLines(summary)) console.log(line);
     }
     console.log(`Re-arm: ${rearmCommand}`);
@@ -1214,7 +1216,9 @@ async function runsWaitMultiUntilSettledCommand({
             runId,
             nowMs: nowFn(),
           });
-          checkInSummaries.push({ runId, state: snapshot.state, summary: snapshot.summary });
+          checkInSummaries.push({
+            runId, state: snapshot.state, summary: snapshot.summary, liveAction: snapshot.liveAction,
+          });
         }
         if (checkInSummaries.length > 0) {
           deadlineCheckIn = {
@@ -1239,7 +1243,7 @@ async function runsWaitMultiUntilSettledCommand({
           runId,
           nowMs: nowFn(),
         });
-        results.push({ runId, state: snapshot.state, summary: snapshot.summary });
+        results.push({ runId, state: snapshot.state, summary: snapshot.summary, liveAction: snapshot.liveAction });
       }
       const ackIds = collectAttentionAckIds(results.map((row) => row.summary));
       const rearmCommand = renderRearmCommand(unclosed, {
@@ -1266,7 +1270,7 @@ async function runsWaitMultiUntilSettledCommand({
         if (row.summary === null) {
           console.log("Summary: unavailable");
         } else {
-          console.log(attentionCountsLine(row.summary));
+          console.log(attentionCountsLine(row.summary, row.liveAction));
           for (const line of attentionRecentLines(row.summary)) console.log(line);
         }
       }
@@ -1422,13 +1426,14 @@ function attentionReasonLine(signal) {
   }
 }
 
-function attentionCountsLine(summary) {
+function attentionCountsLine(summary, liveAction = null) {
   const minutes = (seconds) => (seconds === null || seconds === undefined
     ? "unknown"
     : String(Math.floor(seconds / 60)));
-  return `Elapsed: ${minutes(summary.elapsedSeconds)} min, quiet: ${minutes(summary.quietSeconds)} min;`
+  const base = `Elapsed: ${minutes(summary.elapsedSeconds)} min, quiet: ${minutes(summary.quietSeconds)} min;`
     + ` Counts: commands=${summary.counts.commands} toolErrors=${summary.counts.toolErrorResults}`
     + ` providerRetries=${summary.counts.providerRetries} filesWritten=${summary.counts.filesWritten}`;
+  return liveAction === null ? base : `${base}, action: ${liveAction}`;
 }
 
 function attentionRecentLines(summary) {
@@ -1439,12 +1444,13 @@ function renderAttentionOutcome({ outcome, runId }) {
   const s = outcome.settlement;
   const signal = outcome.attention;
   const summary = outcome.summary;
+  const liveAction = projectLiveActivityPhase(outcome.events, { runId });
   return {
     exitCode: 6,
     lines: [
       `Run: ${runId} (${s.facts.state})`,
       `Attention: ${attentionReasonLine(signal)} (attentionId ${signal.attentionId}, anchor seq ${signal.anchorSeq}, last seq ${signal.lastSeq}); WAO only reports facts, whether to correct course is the Lead's decision.`,
-      attentionCountsLine(summary),
+      attentionCountsLine(summary, liveAction),
       ...attentionRecentLines(summary),
     ],
     json: {
@@ -1454,6 +1460,7 @@ function renderAttentionOutcome({ outcome, runId }) {
       settlement: { status: s.status, reason: s.reason, facts: s.facts },
       attention: signal,
       summary,
+      liveAction,
     },
   };
 }
@@ -1462,14 +1469,15 @@ function renderAttentionOutcome({ outcome, runId }) {
 // deps.returnSnapshot 时把读到的 events 交回；这里只做纯投影，不再读第二次。
 async function checkInSnapshotFromEvents({ events, runId, nowMs }) {
   try {
-    if (!Array.isArray(events)) return { state: "unknown", summary: null };
+    if (!Array.isArray(events)) return { state: "unknown", summary: null, liveAction: null };
     const bound = events.filter((e) => e && e.runId === runId);
     const state = findState(bound);
     const ignoredPaths = await readRunIgnoredPaths({ events, runId });
     const projected = projectRunAttention(events, { runId, nowMs, ignoredPaths });
-    return { state, summary: projected.summary };
+    const liveAction = projectLiveActivityPhase(events, { runId });
+    return { state, summary: projected.summary, liveAction };
   } catch {
-    return { state: "unknown", summary: null };
+    return { state: "unknown", summary: null, liveAction: null };
   }
 }
 
@@ -1530,7 +1538,7 @@ function emitMultiWaitFinal({
       if (row.summary === null) {
         console.log("Summary: unavailable");
       } else {
-        console.log(attentionCountsLine(row.summary));
+        console.log(attentionCountsLine(row.summary, row.liveAction));
         for (const line of attentionRecentLines(row.summary)) console.log(line);
       }
     }

@@ -53,7 +53,7 @@
 //     (prepareDeliveryRequest). The registry snapshot arrives as the request's
 //     handle — this service never reads the registry file.
 
-import { statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import {
   resolveDeliveryVerification,
@@ -574,6 +574,14 @@ export async function runDispatchContractCheck({
     ...(resolved.verification.commands ?? []),
     ...(resolved.verification.setupCommands ?? []),
   ] : [];
+  // Bound workspace root (shared by the bare-node shim check and the TD-157
+  // referenced-path probe; unbound/unknown workspaces yield null).
+  const probeRoot = workspaceBinding != null
+    && workspaceBinding.bound === true
+    && typeof workspaceBinding.root === "string"
+    && workspaceBinding.root.length > 0
+    ? workspaceBinding.root
+    : null;
   const lint = lintVerificationCommands(verificationCommands);
   if (lint.directoryForm) {
     pushAdvisory(
@@ -583,11 +591,15 @@ export async function runDispatchContractCheck({
     verificationObservations.push("verification uses a suspected directory argument after --test — use a glob or a .js/.mjs/.cjs file (advisory; reported only)");
   }
   if (lint.bareNode) {
-    pushAdvisory(
-      "verification_bare_node",
-      "verification uses bare node with --test — use scripts/wao-node.cjs or an npm script to select Node 22 (advisory; reported only)",
-    );
-    verificationObservations.push("verification uses bare node with --test — use scripts/wao-node.cjs or an npm script to select Node 22 (advisory; reported only)");
+    // Repo-agnostic guidance: only name the WAO Node shim when the bound
+    // workspace actually contains it. Third-party repositories have their own
+    // Node selection, so a fixed scripts/wao-node.cjs instruction would be wrong.
+    const hasWaoNodeShim = Boolean(probeRoot && existsSync(join(probeRoot, "scripts", "wao-node.cjs")));
+    const bareNodeNote = hasWaoNodeShim
+      ? "verification uses bare node with --test — use scripts/wao-node.cjs or an npm script to select Node 22 (advisory; reported only)"
+      : "verification uses bare node with --test — prefer an npm script or explicit supported Node path so verification selects the intended Node version (advisory; reported only)";
+    pushAdvisory("verification_bare_node", bareNodeNote);
+    verificationObservations.push(bareNodeNote);
   }
 
   // ===== TD-157: referenced-path advisory probe (fail-open; never gates) =====
@@ -598,12 +610,6 @@ export async function runDispatchContractCheck({
   // silent. The emitted code is deliberately NOT in CONTRACT_LEVEL_CODES: this
   // is an existence heuristic, not the mechanical contract, so contractValid
   // must remain untouched when it fires.
-  const probeRoot = workspaceBinding != null
-    && workspaceBinding.bound === true
-    && typeof workspaceBinding.root === "string"
-    && workspaceBinding.root.length > 0
-    ? workspaceBinding.root
-    : null;
   if (resolved.ok && probeRoot) {
     const missed = probeReferencedPathsForMiss({
       root: probeRoot,

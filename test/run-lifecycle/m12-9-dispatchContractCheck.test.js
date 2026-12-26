@@ -20,7 +20,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -935,3 +935,48 @@ test("0129: four simultaneous issue categories stay within the observation bound
   assert.equal(r.sections.contract, "unknown", "precheck did not complete — not a contract defect");
 });
 
+// Batch 4: verification_bare_node is repo-agnostic — it only names the WAO Node
+// shim when the bound workspace actually contains scripts/wao-node.cjs.
+test("verification_bare_node: names scripts/wao-node.cjs only when the workspace has it", async () => {
+  const probe = async (withShim) => {
+    const dir = mkdtempSync(join(tmpdir(), "wao-contract-bare-node-"));
+    try {
+      if (withShim) {
+        mkdirSync(join(dir, "scripts"), { recursive: true });
+        writeFileSync(join(dir, "scripts", "wao-node.cjs"), "// test shim\n", "utf8");
+      }
+      return await runDispatchContractCheck({
+        agentId: "coder_low",
+        prompt: "x",
+        delivery: {
+          mode: "git_commit_v1",
+          allowedPaths: ["src"],
+          verificationCommands: ["node --test test/one.test.js"],
+        },
+        workspaceBinding: { bound: true, source: "call_target", root: dir },
+        registryPath: null,
+        pathExistsFn: () => true,
+      });
+    } finally {
+      cleanupDir(dir);
+    }
+  };
+
+  const withShim = await probe(true);
+  assert.ok(withShim.issueCodes.includes("verification_bare_node"), "closed-set code unchanged");
+  const withShimAdvisory = withShim.advisories.find((a) => a.code === "verification_bare_node");
+  assert.ok(withShimAdvisory);
+  assert.match(withShimAdvisory.note, /scripts\/wao-node\.cjs.*Node 22/);
+  assert.match(withShim.observations.join(" "), /scripts\/wao-node\.cjs.*Node 22/);
+  assert.equal(withShim.contractValid, true);
+
+  const withoutShim = await probe(false);
+  assert.ok(withoutShim.issueCodes.includes("verification_bare_node"), "closed-set code unchanged");
+  const withoutShimAdvisory = withoutShim.advisories.find((a) => a.code === "verification_bare_node");
+  assert.ok(withoutShimAdvisory);
+  assert.equal(withoutShimAdvisory.note.includes("scripts/wao-node.cjs"), false,
+    "a repo without the shim never gets WAO-specific guidance");
+  assert.match(withoutShimAdvisory.note, /prefer an npm script or explicit supported Node path/);
+  assert.equal(withoutShim.observations.join(" ").includes("scripts/wao-node.cjs"), false);
+  assert.equal(withoutShim.contractValid, true);
+});

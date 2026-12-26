@@ -330,10 +330,12 @@ function commandLineOf(toolInfo) {
 /**
  * `run_command` 的退出码：结果文本形如
  * `Command exited with code 0.\n\nCommand output:\n…`（探针实证）；取不到就不写该键。
+ * 只认输出开头的运行时生成头部——正文里出现同样字样的命令行（测试/命令输出）
+ * 不能顶替真实退出码。
  */
 export function antigravityCommandExitCode(output) {
   if (typeof output !== "string") return undefined;
-  const match = /Command exited with code (-?\d+)/.exec(output);
+  const match = /^Command exited with code (-?\d+)\.(?:\r?\n|$)/.exec(output);
   if (match === null) return undefined;
   const code = Number(match[1]);
   return Number.isFinite(code) ? code : undefined;

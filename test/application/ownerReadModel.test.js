@@ -70,6 +70,7 @@ import {
   readTranscript,
 } from "../../src/transcript.js";
 import { secondsSinceLastEffect } from "../../src/application/runQuietAdvisory.js";
+import { LIVE_ACTIVITY_PHASES } from "../../src/application/runAttention.js";
 import { redactSecretShapes } from "../../src/secretRedaction.js";
 import { listProjectRecords, listTranscriptsDeep, resolveTranscriptPath } from "../../src/projectBuckets.js";
 import { RunManager } from "../fixtures/runManagerWithHandle.js";
@@ -1358,6 +1359,68 @@ test("活性口径：progress 只认实质动作——从未有动作时 lastEff
     snap = model.snapshot({ now: NOW });
     assert.equal(runOf(snap, "run_new").liveness, "progress");
     assert.equal(runOf(snap, "run_new").lastEffectAt, iso(NOW - 500));
+  } finally {
+    s.cleanup();
+  }
+});
+
+test("liveAction：在跑运行快照给出证据投影的当前动作；终态/读不出不暴露", async () => {
+  const s = makeStore();
+  try {
+    s.writeProject(ALPHA);
+    const b = builder("run_live_action");
+    head(b, { at: NOW - 5000 });
+    working(b, { at: NOW - 4000 });
+    const file = s.write(s.bucket(ALPHA.slug), "run_live_action", b.events);
+    s.write(s.bucket(ALPHA.slug), "run_live_done", completedEvents("run_live_done"));
+
+    const model = createOwnerReadModel({ runDir: s.runDir });
+    await model.refresh();
+    let snap = model.snapshot({ now: NOW });
+    let run = runOf(snap, "run_live_action");
+    assert.equal(run.liveAction, "starting", "bound run with no run.event yet");
+    assert.ok(LIVE_ACTIVITY_PHASES.includes(run.liveAction));
+    assert.equal("liveAction" in runOf(snap, "run_live_done"), false,
+      "terminal runs carry no live action (no active work to describe)");
+
+    const append = async (events) => {
+      await appendFile(file, `${events.map((e) => JSON.stringify(e)).join("\n")}\n`, "utf8");
+      await model.refresh();
+      return runOf(model.snapshot({ now: NOW }), "run_live_action");
+    };
+
+    run = await append([
+      {
+        seq: 50, ts: iso(NOW - 3000), type: "run.event", runId: "run_live_action", agentId: "coder_hq",
+        kind: "write_intent", path: "src/a.js", toolCallId: "w1", correlationStatus: "tracked",
+      },
+    ]);
+    assert.equal(run.liveAction, "write_in_flight");
+
+    run = await append([
+      {
+        seq: 51, ts: iso(NOW - 2500), type: "run.event", runId: "run_live_action", agentId: "coder_hq",
+        kind: "file_written", path: "src/a.js", toolCallId: "w1",
+      },
+    ]);
+    assert.equal(run.liveAction, "last_write");
+
+    run = await append([
+      {
+        seq: 52, ts: iso(NOW - 2000), type: "run.event", runId: "run_live_action", agentId: "coder_hq",
+        kind: "thinking",
+      },
+    ]);
+    assert.equal(run.liveAction, "thinking");
+
+    run = await append([
+      {
+        seq: 53, ts: iso(NOW - 1000), type: "run.state_change", runId: "run_live_action", agentId: "coder_hq",
+        from: "running", to: "completed", reason: "done",
+      },
+    ]);
+    assert.equal(run.terminal, true);
+    assert.equal("liveAction" in run, false, "terminal snapshot stops exposing live activity");
   } finally {
     s.cleanup();
   }

@@ -272,7 +272,34 @@ test("TD-227: lint plus registry and path warnings retain bounded MCP observatio
       "agent_not_found", "verification_dir_test_form", "verification_bare_node", "referenced_path_probe_miss",
     ]);
     assert.equal(r.observations.length, 2, "one registry and one combined contract observation");
-    assert.match(r.observations[1], /scripts\/wao-node\.cjs.*Node 22/);
+    // The temp workspace has no scripts/wao-node.cjs → repo-agnostic guidance.
+    assert.match(r.observations[1], /prefer an npm script or explicit supported Node path/);
+    assert.ok(!r.observations[1].includes("scripts/wao-node.cjs"), "no WAO shim guidance when the repo has no shim");
+    assert.equal(r.contractValid, true);
+    assert.equal(r.advisory, true);
+  });
+});
+
+test("TD-227 (repo-agnostic): verification_bare_node names scripts/wao-node.cjs only when the workspace has it", async () => {
+  await withServer(async ({ dir, client }) => {
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    writeFileSync(join(dir, "scripts", "wao-node.cjs"), "// test shim\n", "utf8");
+    const res = await client.callTool({
+      name: "run_dispatch_contract_check",
+      arguments: {
+        agentId: "coder_low",
+        prompt: "x",
+        delivery: {
+          mode: "git_commit_v1",
+          allowedPaths: ["README.md"],
+          verificationCommands: ["node --test test/one.test.js"],
+        },
+      },
+    });
+    assert.equal(res.isError, undefined);
+    const r = res.structuredContent;
+    assert.ok(r.issueCodes.includes("verification_bare_node"), "closed-set code unchanged");
+    assert.match(r.observations.join(" "), /scripts\/wao-node\.cjs.*Node 22/);
     assert.equal(r.contractValid, true);
     assert.equal(r.advisory, true);
   });
