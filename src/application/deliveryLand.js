@@ -324,7 +324,11 @@ export function appendAdoptionTrailers(message, { runId, deliveryCommit }) {
     lastParagraphStart -= 1;
   }
   const lastParagraph = lines.slice(lastParagraphStart);
-  const lastIsValidTrailer = lastParagraph.length > 0
+  // A single-paragraph subject line (starting at line 0) is NEVER a trailer
+  // paragraph — Conventional Commit subjects like `feat: ...` match Key: value
+  // and must still get a blank line before the trailer paragraph.
+  const lastIsValidTrailer = lastParagraphStart > 0
+    && lastParagraph.length > 0
     && lastParagraph.every((line) => !isBlankLine(line) && KEY_VALUE_LINE.test(rtrimLine(line)));
 
   let outLines;

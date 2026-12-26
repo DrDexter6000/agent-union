@@ -407,6 +407,16 @@ test("trailers: appendAdoptionTrailers normalizes CRLF, trims trailing blank lin
     appendAdoptionTrailers(bothAlready, { runId, deliveryCommit: commit }),
     `Land it\n\nWAO-Adopted-From: ${runId}\nWAO-Original-Delivery: ${commit}`,
   );
+  // Single-line Conventional Commit subject (`feat: ...` / `preflight: ...`)
+  // matches Key: value, yet starts at line 0 and MUST get a blank line before trailers.
+  const conventional = appendAdoptionTrailers("preflight: slim default output", {
+    runId,
+    deliveryCommit: commit,
+  });
+  assert.equal(
+    conventional,
+    `preflight: slim default output\n\nWAO-Adopted-From: ${runId}\nWAO-Original-Delivery: ${commit}`,
+  );
   const glued = appendAdoptionTrailers(`Land it\nWAO-Adopted-From: ${runId}\n`, {
     runId,
     deliveryCommit: commit,
