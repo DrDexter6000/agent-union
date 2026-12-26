@@ -740,13 +740,15 @@ async function collectRunBranchOpenItems({
     // 数字。第 133 批：计入活动不含 Lead 的记账事件（裁决、谱系关闭、收集），
     // 文案如实写明。第 120 批：这一行如实覆盖"已裁决、被取代、谱系已关闭、
     // 无交付"四种来源（后两种不写事件，也不再催裁决）。第 270 / 270a 批：失败收口的分支只有
-    // 已不在未收尾清单里（已由事实了结 / 关线）才算留待回收——仍未收尾的与清单读不出的不算。
+    // 已不在未收尾清单里（已由事实了结 / 关线）才计入——仍未收尾的与清单读不出的不算。
+    // 瘦身批次：不再承诺"left for reclaim"——行只报"仍在仓库"这一事实，能否
+    // 回收（ undecided dirty 树、共享/占用树、最近活跃运行都会被保留）以
+    // worktreeReclaim 的计划为准；本收集器不是回收权威。
     const keptRecentMinutes = Math.round(RECENT_BOUND_EVENT_MS / 60_000);
     lines.push(boundedLine(
-      `${OPEN_ITEM_PREFIX}${reclaimBranches} decided / superseded / lineage-closed / no-delivery wao/run_* branch(es)${wt} `
-      + `left for reclaim (\`wao worktree reclaim --out <plan.json>\` plans it; read-only; `
-      + `the plan decides what is reclaimable — an empty plan can be normal, `
-      + `runs with worker or WAO activity in the last ${keptRecentMinutes} minutes are kept; `
+      `${OPEN_ITEM_PREFIX}${reclaimBranches} closed/settled wao/run_* branch(es)${wt} still present in the repo `
+      + `(\`wao worktree reclaim --out <plan.json>\` plans what is actually reclaimable — an empty plan can be normal; `
+      + `runs with worker or WAO activity in the last ${keptRecentMinutes} minutes, undecided dirty trees, or shared/in-use trees are kept; `
       + `Lead decisions, lineage closes and collect records do not reset the window)`,
     ));
   }

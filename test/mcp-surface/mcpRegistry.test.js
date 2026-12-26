@@ -176,7 +176,7 @@ test("M9-1-03: lead_preflight workers calls injected service exactly once and re
   });
   const client = await buildInMemoryClient(server);
   try {
-    const res = await client.callTool({ name: "lead_preflight", arguments: {} });
+    const res = await client.callTool({ name: "lead_preflight", arguments: { detail: "inventory" } });
     assert.equal(callCount, 1, "service invoked exactly once");
     assert.ok(capturedArgs, "service received its input");
     assert.equal(capturedArgs.registryPath, "/config/agents.json", "service got startup registryPath");
@@ -293,7 +293,7 @@ test("M9-1-05: service throw settles workers=unknown (never observed-empty), lea
   try {
     // 决定 0129：registry_list 并入 preflight 后，服务抛错不再折叠成 isError——
     // workers 节如实 unknown（绝不伪造空清单），其余节照常独立结算；泄漏边界不变。
-    const res = await client.callTool({ name: "lead_preflight", arguments: {} });
+    const res = await client.callTool({ name: "lead_preflight", arguments: { detail: "inventory" } });
     assert.notEqual(res.isError, true, "sections settle independently, not a hard error");
     const sc = res.structuredContent ?? JSON.parse(res.content.find((b) => b.type === "text").text);
     assert.equal(sc.workers, null, "workers stays unknown (null), never faked empty");
@@ -334,7 +334,7 @@ test("M9-1-06: real stdio subprocess completes initialize/listTools/callTool", a
     const toolNames = tools.tools.map((t) => t.name);
     assert.ok(toolNames.includes("lead_preflight"), "real subprocess lists lead_preflight");
 
-    const res = await client.callTool({ name: "lead_preflight", arguments: {} });
+    const res = await client.callTool({ name: "lead_preflight", arguments: { detail: "inventory" } });
     const textBlock = res.content.find((b) => b.type === "text");
     assert.ok(textBlock, "real subprocess returned text content");
     const parsed = JSON.parse(textBlock.text);
@@ -372,7 +372,7 @@ test("M9-1-07: real stdio result matches direct getRegistryInventory() semantics
     const transport = await buildStdioSubprocessTransport({ registryPath, runDir });
     await client.connect(transport);
 
-    const res = await client.callTool({ name: "lead_preflight", arguments: {} });
+    const res = await client.callTool({ name: "lead_preflight", arguments: { detail: "inventory" } });
     const textBlock = res.content.find((b) => b.type === "text");
     const parsed = JSON.parse(textBlock.text);
 
@@ -658,7 +658,7 @@ test("M9-1-12: Windows path with spaces — stdio entrypoint reads explicit regi
     const transport = await buildStdioSubprocessTransport({ registryPath, runDir });
     await client.connect(transport);
 
-    const res = await client.callTool({ name: "lead_preflight", arguments: {} });
+    const res = await client.callTool({ name: "lead_preflight", arguments: { detail: "inventory" } });
     const textBlock = res.content.find((b) => b.type === "text");
     const parsed = JSON.parse(textBlock.text);
     assert.equal(parsed.workers.length, 1, "spaced-path registry read successfully");
@@ -704,7 +704,7 @@ test("M9-1-C1: service error with secret and absolute path leaks nothing into th
   try {
     // 决定 0129：经 preflight，workers 节如实 unknown（不是 isError）；原始
     // message 绝不进任何节——泄漏边界不变。
-    const res = await client.callTool({ name: "lead_preflight", arguments: {} });
+    const res = await client.callTool({ name: "lead_preflight", arguments: { detail: "inventory" } });
     assert.notEqual(res.isError, true, "settles as unknown, not a hard error");
     const sc = res.structuredContent ?? {};
     assert.equal(sc.workers, null, "workers unknown");
@@ -908,7 +908,7 @@ test("M9-1-C6: output schema declared; structuredContent matches schema and text
     assert.ok(/certification/.test(schemaText), "output schema mentions certification");
     assert.ok(/nullable|null/.test(schemaText), "output schema allows null certification");
 
-    const res = await client.callTool({ name: "lead_preflight", arguments: {} });
+    const res = await client.callTool({ name: "lead_preflight", arguments: { detail: "inventory" } });
     assert.ok(res.structuredContent, "structuredContent present");
     const sc = res.structuredContent;
     assert.ok(Array.isArray(sc.workers), "structuredContent.workers is array");
@@ -957,7 +957,7 @@ test("M12-25-REG-1: real subprocess preflight workers with valid + malformed →
     const transport = await buildStdioSubprocessTransport({ registryPath, runDir });
     await client.connect(transport);
 
-    const res = await client.callTool({ name: "lead_preflight", arguments: {} });
+    const res = await client.callTool({ name: "lead_preflight", arguments: { detail: "inventory" } });
     assert.equal(res.isError, undefined, "partial inventory is a normal (non-error) result");
     const textBlock = res.content.find((b) => b.type === "text");
     const parsed = JSON.parse(textBlock.text);
@@ -996,7 +996,7 @@ test("M12-25-REG-2: whole-file invalid JSON registry → workers unknown (NOT a 
 
     // 决定 0129：经 preflight，整源不可读不再 isError——workers:null +
     // checkStatus "unknown"（绝不伪造部分结果，也绝不伪造成空清单）。
-    const res = await client.callTool({ name: "lead_preflight", arguments: {} });
+    const res = await client.callTool({ name: "lead_preflight", arguments: { detail: "inventory" } });
     const sc = res.structuredContent ?? JSON.parse(res.content.find((b) => b.type === "text").text);
     assert.notEqual(res.isError, true, "sections settle independently");
     assert.equal(sc.workers, null, "unreadable/invalid-JSON registry source ⇒ workers unknown");
@@ -1020,7 +1020,7 @@ test("M12-25-REG-3: empty valid registry → agents [], issues [] (distinct from
     const transport = await buildStdioSubprocessTransport({ registryPath, runDir });
     await client.connect(transport);
 
-    const res = await client.callTool({ name: "lead_preflight", arguments: {} });
+    const res = await client.callTool({ name: "lead_preflight", arguments: { detail: "inventory" } });
     const parsed = JSON.parse(res.content.find((b) => b.type === "text").text);
     assert.deepEqual(parsed.workers, []);
     assert.deepEqual(parsed.registryIssues, []);
@@ -1062,7 +1062,7 @@ test("M12-25-REG-5: bare-array injected service (legacy) normalized to registryI
   });
   const client = await buildInMemoryClient(server);
   try {
-    const res = await client.callTool({ name: "lead_preflight", arguments: {} });
+    const res = await client.callTool({ name: "lead_preflight", arguments: { detail: "inventory" } });
     const parsed = JSON.parse(res.content.find((b) => b.type === "text").text);
     assert.equal(parsed.workers.length, 1);
     assert.deepEqual(parsed.registryIssues, [], "legacy bare-array service → no issues");
@@ -1086,7 +1086,7 @@ test("M12-25-REG-6: partial injected service {agents, issues} threads both throu
   });
   const client = await buildInMemoryClient(server);
   try {
-    const res = await client.callTool({ name: "lead_preflight", arguments: {} });
+    const res = await client.callTool({ name: "lead_preflight", arguments: { detail: "inventory" } });
     assert.ok(res.structuredContent, "schema-validated structuredContent present");
     assert.equal(res.structuredContent.workers.length, 1);
     assert.equal(res.structuredContent.registryIssues.length, 1);
@@ -1129,7 +1129,7 @@ test("M12-25-REG-7: injected >cap issues + issuesTruncated:false → bounded par
   });
   const client = await buildInMemoryClient(server);
   try {
-    const res = await client.callTool({ name: "lead_preflight", arguments: {} });
+    const res = await client.callTool({ name: "lead_preflight", arguments: { detail: "inventory" } });
     // Bounded partial result — NOT a generic whole-registry error.
     assert.equal(res.isError, undefined, "bounded partial result, not a whole-registry error");
     assert.ok(res.structuredContent, "schema-validated structuredContent present");
@@ -1172,7 +1172,7 @@ test("M12-25-REG-8: null/malformed injected inventory → workers unknown (fail-
     try {
       // 决定 0129：经 preflight，"读不了"不再是 isError——workers:null + unknown
       //（fail-closed 的诚实形态：绝不把读失败伪装成空清单成功）。
-      const res = await client.callTool({ name: "lead_preflight", arguments: {} });
+      const res = await client.callTool({ name: "lead_preflight", arguments: { detail: "inventory" } });
       const sc = res.structuredContent ?? JSON.parse(res.content.find((b) => b.type === "text").text);
       assert.equal(sc.workers, null,
         `malformed injected inventory (${JSON.stringify(bad)}) must settle unknown, never observed-empty`);
@@ -1641,7 +1641,7 @@ test("TD-283: lead_preflight workers passes dispatchHold through the output sche
   });
   const client = await buildInMemoryClient(server);
   try {
-    const res = await client.callTool({ name: "lead_preflight", arguments: {} });
+    const res = await client.callTool({ name: "lead_preflight", arguments: { detail: "inventory" } });
     const parsed = JSON.parse(res.content.find((b) => b.type === "text").text);
     const held = parsed.workers.find((a) => a.id === "held-lane");
     const plain = parsed.workers.find((a) => a.id === "plain-lane");
@@ -1649,7 +1649,7 @@ test("TD-283: lead_preflight workers passes dispatchHold through the output sche
     // 瘦身：无暂停（常态）不带该键。
     assert.equal("dispatchHold" in plain, false, "lane without a hold omits the key (default not written)");
 
-    const res2 = await client.callTool({ name: "lead_preflight", arguments: {} });
+    const res2 = await client.callTool({ name: "lead_preflight", arguments: { detail: "inventory" } });
     const parsed2 = JSON.parse(res2.content.find((b) => b.type === "text").text);
     assert.equal("dispatchHold" in parsed2.workers[0], false, "legacy service shape (no field) omits the key, tool still succeeds");
   } finally {
@@ -1712,7 +1712,9 @@ test("M264-READ-ONCE-2: 注册表坏 JSON → 普通与明细请求都只在入�
       const res = await client.callTool({ name: "lead_preflight", arguments: {} });
       assert.equal(reads, 1, "坏注册表：普通请求只读一次（服务不重开文件）");
       const parsed = JSON.parse(res.content.find((b) => b.type === "text").text);
-      assert.equal(parsed.workers, null, "workers 读不出 → null（不是空清单）");
+      // 瘦身批次：缺省请求两键缺席（absent = 未请求）；null 只出现在请求了
+      // detail=inventory 而读不出的回包里（诚实口径与 recentRuns 相同）。
+      assert.equal("workers" in parsed, false, "缺省请求 workers 键缺席（absent ≠ unknown）");
       assert.equal(parsed.checkStatus.workers, "unknown", "workers 节 unknown");
       reads = 0;
       const detailed = await client.callTool({ name: "lead_preflight", arguments: { detail: "certificationEvidence" } });

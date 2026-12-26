@@ -156,6 +156,9 @@ export const RUNNER_GONE_PREFLIGHT_BUDGET_MS = 20000;
 // TD-341：open item 行的字符上限（与 observations 的 wire 上限同值，这里在构造
 // 侧强制截断 runId 清单，不依赖 wire 兜底）。
 export const RUNNER_GONE_OPEN_ITEM_MAX_LEN = 512;
+// 瘦身批次：缺省（不带清单）调用 observations 里席位摘要行的字符上限（与
+// observations 的 wire 上限同值；构造侧收缩席位清单，不依赖 wire 兜底）。
+export const WORKER_ID_SUMMARY_MAX_CHARS = 512;
 // Closed set of unbound workspace reasons (M12-19 recovery truth; 批 119 起两
 // 成员——会话级选择档已随其工具真删除). The smallest truthful set
 // distinguishing: (a) an explicit server_config whose proof fails, (b) no
@@ -228,6 +231,23 @@ function buildRunnerGoneOpenItemLine(runIds) {
     shown.pop();
   }
   return line !== null && line.length <= RUNNER_GONE_OPEN_ITEM_MAX_LEN ? line : null;
+}
+
+// 瘦身批次：缺省（不带清单）调用的有界席位摘要行——席位总数 + 已配置席位 id
+// 全列；整行超 WORKER_ID_SUMMARY_MAX_CHARS 时按序收缩清单并标剩余数（构造侧
+// 保证不超，不靠 wire 兜底）。全量条目（凭据/认证/暂停注记）经
+// lead_preflight detail=inventory 按需取。
+function workerIdSummaryLine(workers) {
+  const ids = workers.map((w) => w.id).filter((id) => typeof id === "string" && id.length > 0);
+  let shown = ids.length;
+  for (;;) {
+    const listed = ids.slice(0, shown).join(", ");
+    const more = ids.length - shown;
+    const line = `${ids.length} worker(s) observed (${listed}${more > 0 ? ` (+${more} more)` : ""})`
+      + "; pass detail=inventory for full workers/lanes";
+    if (line.length <= WORKER_ID_SUMMARY_MAX_CHARS || shown === 0) return line;
+    shown -= 1;
+  }
 }
 
 // 0087: default lane-profiles projection — projects the lane view carried by THIS
@@ -370,6 +390,11 @@ function renderGateStatusLine(lease, knownAgentIds) {
  *   ({ runId, runDir, cache, deps }) → Promise<{gone:boolean}>.
  * @param {Function} [input.runnerGoneNowFn] — TD-341（二轮续修 6）: injectable
  *   clock for the Section 3b time budget (defaults to Date.now).
+ * @param {boolean} [input.includeInventory] — 瘦身批次：缺省 false 时出参**省略**
+ *   lanes 与 workers 两键（名册/车道表仍照常读取与观测——checkStatus、registryIssues、
+ *   lanePlan、observations 全部不变），只出一条有界席位摘要行指路
+ *   lead_preflight detail=inventory。true（MCP detail:"inventory"）时两键照旧
+ *   全量在场（决定 0129 的能力一个不减）。
  * @param {string[]} [input.knownAgentIds]
  * @returns {Promise<object>} advisory preflight result (see output shape below)
  */
@@ -414,6 +439,8 @@ export async function aggregateLeadPreflight({
   runnerGoneCache,
   runnerGoneProbeFn,
   runnerGoneNowFn,
+  // 瘦身批次：缺省 false = 出参省略 lanes/workers 两键（读取与观测照旧，见上方 JSDoc）。
+  includeInventory = false,
   knownAgentIds = [],
 }) {
   const warnings = [];
@@ -641,7 +668,15 @@ export async function aggregateLeadPreflight({
       );
     }
     if (missing.length > 0) {
-      observations.push(`${missing.length} worker(s) are missing a required credential — see workers[].credentialAvailability in this result (env var names, when listed, in workers[].missingCredentialEnvNames)`);
+      observations.push(includeInventory
+        ? `${missing.length} worker(s) are missing a required credential — see workers[].credentialAvailability in this result (env var names, when listed, in workers[].missingCredentialEnvNames)`
+        // 瘦身：workers[] 不在缺省出参里——指路 detail=inventory（env 名，绝不带值）。
+        : `${missing.length} worker(s) are missing a required credential — pass detail=inventory for workers[].credentialAvailability / missingCredentialEnvNames (env var names only, never values)`);
+    }
+    // 瘦身：缺省调用出参不带 workers[]——补一条有界摘要行（总数 + 席位 id 全列），
+    // 让 Lead 不发第二次调用也能看到有哪些席位；全量条目经 detail=inventory 取。
+    if (!includeInventory && workers.length > 0) {
+      observations.push(workerIdSummaryLine(workers));
     }
     observations.push(
       "live provider authentication, entitlement, quota, and rate limits were not checked; " +
@@ -953,7 +988,8 @@ export async function aggregateLeadPreflight({
 
   // --- Section 5c: Lead open items (0113; advisory, read-only, independent) ---
   // 待 Lead 收口事项的事实行（`open item: ` 开头）：等裁定的交付、终态未收口
-  // 的运行、留待回收的分支与运行树、同项目时的收件箱未处理条数。facts only
+  // 的运行、仍在仓库的已收口分支与运行树（能否回收以回收计划为准）、同项目时
+  // 的收件箱未处理条数。facts only
   // ——不进 checkStatus、不影响 complete、不动手；只读收集在 leadOpenItems.js
   // （其内部按来源独立结算），这里的 catch 只兜意外。与车道画像同一判法：
   // 仅在工作区已绑定且不在 worker 上下文时调用（WAO 不向 worker 投影）。
@@ -1113,14 +1149,18 @@ export async function aggregateLeadPreflight({
   ];
 
   return {
-    lanes,
+    // 瘦身批次：lanes 首键只在 detail=inventory 的出参里成立——缺省调用两键整个
+    // 缺席（absent = 未请求；请求了而读不出 = null，诚实口径与 recentRuns 相同）。
+    // 名册/车道表在两种模式下都照常读取与观测（checkStatus、registryIssues、
+    // lanePlan、observations 一字不变）。
+    ...(includeInventory ? { lanes } : {}),
     // 152 批：北京"此刻"标签（与 lanes 同一次时钟读数；lanes 不可用=null）。
     now,
     // 344 批：派工路线（与 wao lanes --json 的 lanePlan 同源同计算；worker 上下文、
     // 路线表没写或读不出=null——null 是闭集内的"不在场"，不是失败）。
     lanePlan,
     workspace,
-    workers,
+    ...(includeInventory ? { workers } : {}),
     // M12-25: bounded safe per-entry issues from the partial inventory (empty when
     // observed-clean or unknown). Non-empty ⇒ checkStatus.workers="warning".
     registryIssues,

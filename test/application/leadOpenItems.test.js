@@ -90,11 +90,12 @@ function makeLinkedWorktree(root, dir) {
 const BASE = "b".repeat(40);
 const DELIVERED = "d".repeat(40);
 const CROSS_TREE_HINT = "some runs were dispatched from another worktree: pass that worktree's root as expectedWorkspaceRoot (or run the CLI there) first";
-// b78：留待回收行的固定尾巴——"能否回收以回收计划为准 + 空计划可能正常"；分钟数
-// 从 worktreeReclaim 的 RECENT_BOUND_EVENT_MS 派生（改常量时文案跟着变，不抄数字）。
-const RECLAIM_TAIL = " left for reclaim (`wao worktree reclaim --out <plan.json>` plans it; read-only; "
-  + `the plan decides what is reclaimable — an empty plan can be normal, `
-  + `runs with worker or WAO activity in the last ${Math.round(RECENT_BOUND_EVENT_MS / 60_000)} minutes are kept; `
+// b78：已收口分支行的固定尾巴——"仍在仓库；能否回收以回收计划为准 + 空计划可能
+// 正常"；分钟数从 worktreeReclaim 的 RECENT_BOUND_EVENT_MS 派生（改常量时文案跟着
+// 变，不抄数字）。瘦身批次：不再承诺"left for reclaim"—— undecided dirty 树、
+// 共享/占用树与最近活跃运行都会被保留，回收权威是 worktreeReclaim。
+const RECLAIM_TAIL = " still present in the repo (`wao worktree reclaim --out <plan.json>` plans what is actually reclaimable — an empty plan can be normal; "
+  + `runs with worker or WAO activity in the last ${Math.round(RECENT_BOUND_EVENT_MS / 60_000)} minutes, undecided dirty trees, or shared/in-use trees are kept; `
   + `Lead decisions, lineage closes and collect records do not reset the window)`;
 const MISSING_LINE = (n) => `open item: ${n} wao/run_* branch(es) without a usable transcript fact `
   + "(not found, unreadable, conflicting copies, or a broken recorded project fact; "
@@ -346,7 +347,7 @@ test("OI-A1: 等裁定 / 终态未收口 / 留待回收（已采纳+已拒收+�
       "open item: 1 terminal run(s) not settled (verification/reverify without a result; "
       + "run_delivery or `wao runs wait <runId> --until-settled`): run_a2");
     assert.equal(lines[2],
-      "open item: 3 decided / superseded / lineage-closed / no-delivery wao/run_* branch(es)" + RECLAIM_TAIL);
+      "open item: 3 closed/settled wao/run_* branch(es)" + RECLAIM_TAIL);
     for (const line of lines) {
       assert.ok(!line.includes(CROSS_TREE_HINT), `同根派发不出跨工作树提示: ${line}`);
     }
@@ -499,8 +500,8 @@ test("OI-A1d: 终态 failed + 重打包 + 验证 pending——已拒收的不进
       + "run_delivery or `wao runs wait <runId> --until-settled`): run_d1",
       "未裁定的仍在终态未收口行；已拒收的不在（run_d2 未被点名）");
     assert.equal(lines[1],
-      "open item: 1 decided / superseded / lineage-closed / no-delivery wao/run_* branch(es)" + RECLAIM_TAIL,
-      "已拒收的计入留待回收");
+      "open item: 1 closed/settled wao/run_* branch(es)" + RECLAIM_TAIL,
+      "已拒收的计入已收口行");
   } finally { cleanupDir(root); }
 });
 
@@ -541,7 +542,7 @@ test("OI-A3: 线系已显式关闭（第 120 批）——不再进等裁定行�
       eventsByRun: { run_c3: closedLineage },
     });
     assert.equal(lines.length, 1, `关闭的线系只出回收一行: ${JSON.stringify(lines)}`);
-    assert.ok(lines[0].startsWith("open item: 1 decided / superseded / lineage-closed / no-delivery"),
+    assert.ok(lines[0].startsWith("open item: 1 closed/settled"),
       `计入留待回收: ${lines[0]}`);
     assert.ok(!lines[0].includes("await a Lead decision"), "关闭的谱系不再催裁决（第 120 批修的旧行为）");
     assert.ok(!lines[0].includes("continuable"), "无 continuable 计数");
@@ -586,7 +587,7 @@ test("OI-A3b: 链 A→B→C 采纳 C（第 120 批派生）——A、B 被取代
     });
     assertLineShape(lines);
     assert.equal(lines.length, 1, `三运行一行（无等裁决行）: ${JSON.stringify(lines)}`);
-    assert.ok(lines[0].startsWith("open item: 3 decided / superseded / lineage-closed / no-delivery"),
+    assert.ok(lines[0].startsWith("open item: 3 closed/settled"),
       `A、B 被取代，C 已裁决 → 三条都留待回收: ${lines[0]}`);
     assert.ok(!lines[0].includes("await a Lead decision"), "被取代的祖先不再催裁决");
     assert.ok(!lines[0].includes("continuable"), "被取代的运行不计入可续计数");
@@ -714,7 +715,7 @@ test("OI-A12: 派发自已删除工作树的运行——首事件记着与绑定
     assert.ok(lines[0].includes("): run_g1"), "runId 点名");
     assert.ok(lines[0].includes(CROSS_TREE_HINT),
       "cwd 指向另一棵（已删的）工作树 → 提示按 cwd 与绑定根比较、照常给出");
-    assert.ok(lines[1].startsWith("open item: 1 decided / superseded / lineage-closed / no-delivery"), `回收行计入: ${lines[1]}`);
+    assert.ok(lines[1].startsWith("open item: 1 closed/settled"), `回收行计入: ${lines[1]}`);
     assertLineShape(lines);
   } finally { cleanupDir(root); }
 });
@@ -775,14 +776,14 @@ test("OI-A6 (147): 超过旧查看帽——全部 55 条都读、都参与归类
     assert.equal(readCalls.length, total, `全部分支都读转录（旧口径只读 50）: ${readCalls.length}`);
     assertLineShape(lines);
     const awaiting = lines.find((l) => l.includes("await a Lead decision"));
-    const reclaim = lines.find((l) => l.includes("left for reclaim"));
+    const reclaim = lines.find((l) => l.includes("still present in the repo"));
     assert.ok(awaiting, `最旧 5 条等裁决必须出现（旧 50 帽之外）: ${JSON.stringify(lines)}`);
     assert.ok(awaiting.includes("5 settled delivery run(s) await a Lead decision"), `计数是全量: ${awaiting}`);
     for (let i = 0; i < 5; i += 1) {
       assert.ok(awaiting.includes(`run_b${String(i).padStart(2, "0")}`), `旧 50 帽之外的 run_b0${i} 被点名: ${awaiting}`);
     }
-    assert.ok(reclaim, "其余 50 条落留待回收");
-    assert.ok(reclaim.includes("50 decided / superseded / lineage-closed / no-delivery"), `回收计数是全量: ${reclaim}`);
+    assert.ok(reclaim, "其余 50 条落已收口行");
+    assert.ok(reclaim.includes("50 closed/settled"), `回收计数是全量: ${reclaim}`);
     assert.ok(!reclaim.includes("exceed the cap of"), `55 ≤ 帽（${BRANCH_CAP}）→ 不写帽注记: ${reclaim}`);
     assert.ok(!lines.some((l) => l.includes("counts cover the")), `旧截断后缀已删: ${JSON.stringify(lines)}`);
   } finally { cleanupDir(root); }
@@ -886,7 +887,7 @@ test("OI-A17 (147): 全量读转录有界并发——最多 8 份同时在途（
     assert.equal(readPaths.length, total, "全部分支都读");
     assert.ok(maxInFlight <= 8, `有界并发：同时在途 ${maxInFlight} ≤ 8`);
     assert.ok(maxInFlight > 1, `确实并发（不是串行）: ${maxInFlight}`);
-    assert.ok(lines[0].startsWith(`open item: ${total} decided / superseded / lineage-closed / no-delivery`), lines[0]);
+    assert.ok(lines[0].startsWith(`open item: ${total} closed/settled`), lines[0]);
   } finally { cleanupDir(root); }
 });
 
@@ -963,7 +964,7 @@ test("OI-A18 (147-1): 超帽按全部 wao/run_* 分支名计数（与派发提�
       worktrees: [],
       eventsByRun: { run_ok: noDeliveryTerminal("run_ok", root) },
     });
-    const reclaimLine = mixed.lines.find((l) => l.includes("left for reclaim"));
+    const reclaimLine = mixed.lines.find((l) => l.includes("still present in the repo"));
     const capLine = mixed.lines.find((l) => l.includes("exceed the cap of"));
     assert.ok(reclaimLine, `回收行在场: ${JSON.stringify(mixed.lines)}`);
     assert.ok(capLine, `超帽行在场: ${JSON.stringify(mixed.lines)}`);
@@ -1072,7 +1073,7 @@ test("OI-A8: 运行树按全仓口径数——路径以 .wao-worktrees/<合法 r
     });
     assert.equal(lines.length, 1);
     assert.equal(lines[0],
-      "open item: 1 decided / superseded / lineage-closed / no-delivery wao/run_* branch(es) + 2 run worktree(s) under .wao-worktrees/" + RECLAIM_TAIL);
+      "open item: 1 closed/settled wao/run_* branch(es) + 2 run worktree(s) under .wao-worktrees/" + RECLAIM_TAIL);
   } finally { cleanupDir(root); }
 });
 
@@ -1087,7 +1088,7 @@ test("OI-A9: 0 分支但残留运行树 → 仍出留待回收行；worktree lis
     });
     assert.equal(withTrees.lines.length, 1, "0 分支 + 1 棵运行树 → 仍一行");
     assert.equal(withTrees.lines[0],
-      "open item: 0 decided / superseded / lineage-closed / no-delivery wao/run_* branch(es) + 1 run worktree(s) under .wao-worktrees/" + RECLAIM_TAIL);
+      "open item: 0 closed/settled wao/run_* branch(es) + 1 run worktree(s) under .wao-worktrees/" + RECLAIM_TAIL);
     // worktree list 失败 → 只有分支数，无运行树数。
     const git = fakeGit({ refs: ["wao/run_w2"] });
     const baseFn = git.fn;
@@ -1308,7 +1309,7 @@ test("OI-B4: 复数条目用 entries；A 的行在前、收件箱行在后", asy
       ]),
     });
     assert.equal(lines.length, 2);
-    assert.ok(lines[0].startsWith("open item: 1 decided / superseded / lineage-closed / no-delivery"), "A 行在前");
+    assert.ok(lines[0].startsWith("open item: 1 closed/settled"), "A 行在前");
     assert.equal(lines[1], "open item: 2 unprocessed feedback entries in the WAO inbox (`wao feedback list`)");
     assertLineShape(lines);
   } finally { cleanupDir(root); }
@@ -1639,20 +1640,20 @@ test("第 270a 批：已了结的失败分支仍计入留待回收；仍在未�
     // 清单里只有 OPEN：DONE 已由事实了结 → 只数 DONE。
     const listed = await collect({ openFailureRunIds: new Set([OPEN]) });
     assertLineShape(listed.lines);
-    const reclaim = listed.lines.find((line) => line.includes("left for reclaim"));
+    const reclaim = listed.lines.find((line) => line.includes("still present in the repo"));
     assert.ok(reclaim !== undefined, `有留待回收一行: ${JSON.stringify(listed.lines)}`);
-    assert.ok(reclaim.includes("1 decided / superseded / lineage-closed / no-delivery wao/run_*"), reclaim);
+    assert.ok(reclaim.includes("1 closed/settled wao/run_*"), reclaim);
     assert.ok(!reclaim.includes("failed"), "标签不再写 failed（失败行已搬走）");
 
     // 清单读不出（null，缺省）：两条失败分支都不计入。
     const unknown = await collect({});
     assertLineShape(unknown.lines);
-    assert.ok(!unknown.lines.some((line) => line.includes("left for reclaim")),
+    assert.ok(!unknown.lines.some((line) => line.includes("still present in the repo")),
       `清单读不出时失败分支一律不计入: ${JSON.stringify(unknown.lines)}`);
 
     // 空清单（读得全、没有未收尾）：两条都算留待回收。
     const empty = await collect({ openFailureRunIds: new Set() });
-    const emptyReclaim = empty.lines.find((line) => line.includes("left for reclaim"));
-    assert.ok(emptyReclaim !== undefined && emptyReclaim.includes("2 decided / superseded / lineage-closed / no-delivery"), `${JSON.stringify(empty.lines)}`);
+    const emptyReclaim = empty.lines.find((line) => line.includes("still present in the repo"));
+    assert.ok(emptyReclaim !== undefined && emptyReclaim.includes("2 closed/settled"), `${JSON.stringify(empty.lines)}`);
   } finally { cleanupDir(root); }
 });

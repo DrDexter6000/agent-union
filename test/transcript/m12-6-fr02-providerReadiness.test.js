@@ -249,6 +249,7 @@ test("M12-6-FR02-C2: lead_preflight omits the canonical no-probe providerReadine
     getRegistryInventoryFn: async () => [
       { id: "w", backend: "claude-code", model: "m", certification: null, credentialAvailability: "available", cwd: "/A", missingCredentialEnvNames: [] },
     ],
+    includeInventory: true, // 断言 workers[] → 显式请求清单（瘦身批次：缺省调用两键缺席）
   });
   assert.equal(result.workers.length, 1);
   // 208 批：预检不做实时探测——规范值（unknown/unknown/not_checked）不再逐 worker
@@ -274,6 +275,7 @@ test("M12-6-FR02-C3: lead_preflight omits a service-provided canonical providerR
     getRegistryInventoryFn: async () => [
       { id: "w", backend: "claude-code", model: "m", certification: null, credentialAvailability: "not_required", providerReadiness: provided, cwd: "/A", missingCredentialEnvNames: [] },
     ],
+    includeInventory: true, // 断言 workers[] → 显式请求清单
   });
   assert.equal("providerReadiness" in result.workers[0], false,
     "三个状态都是规范未探测值 → 省略（同一事实不在顶层重复）");
@@ -294,6 +296,7 @@ test("M12-6-FR02-C4: a non-canonical providerReadiness shape is still carried ve
     getRegistryInventoryFn: async () => [
       { id: "w", backend: "claude-code", model: "m", certification: null, credentialAvailability: "not_required", providerReadiness: provided, cwd: "/A", missingCredentialEnvNames: [] },
     ],
+    includeInventory: true, // 断言 workers[] → 显式请求清单
   });
   assert.deepEqual(result.workers[0].providerReadiness, provided, "非规范形状照旧原样带出");
 });
@@ -468,7 +471,7 @@ test("M12-6-FR02-D8: lead_preflight inventory WITHOUT providerReadiness stays ac
   });
   const client = await buildInMemoryClient(server);
   try {
-    const res = await client.callTool({ name: "lead_preflight", arguments: {} });
+    const res = await client.callTool({ name: "lead_preflight", arguments: { detail: "inventory" } });
     assert.equal(res.isError, undefined, "legacy service shape is accepted (fallback derived)");
     const parsed = JSON.parse(res.content.find((b) => b.type === "text").text);
     assert.equal(parsed.workers[0].id, "coder_low");
@@ -497,7 +500,7 @@ test("M12-6-FR02-D9: lead_preflight workers omit the canonical no-probe provider
   });
   const client = await buildInMemoryClient(server);
   try {
-    const res = await client.callTool({ name: "lead_preflight", arguments: {} });
+    const res = await client.callTool({ name: "lead_preflight", arguments: { detail: "inventory" } });
     assert.equal(res.isError, undefined);
     assert.equal("providerReadiness" in res.structuredContent.workers[0], false,
       "structuredContent omits the canonical no-probe object");

@@ -22,7 +22,14 @@ import { tmpdir } from "node:os";
 import { join, basename } from "node:path";
 import { execFileSync } from "node:child_process";
 
-import { aggregateLeadPreflight, UNRESOLVED_RUNNER_GONE_CANDIDATES_CAP } from "../../src/application/leadPreflight.js";
+import {
+  aggregateLeadPreflight as aggregateLeadPreflightRaw,
+  UNRESOLVED_RUNNER_GONE_CANDIDATES_CAP,
+} from "../../src/application/leadPreflight.js";
+// 瘦身批次：聚合器缺省（includeInventory:false）出参省略 lanes/workers 两键。
+// 本文件的历史单测绝大多数断言全量清单——统一经此包装显式请求清单（显式
+// 传参可覆盖）；个别钉缺省口径的新测试直接调 aggregateLeadPreflightRaw。
+const aggregateLeadPreflight = (args) => aggregateLeadPreflightRaw({ includeInventory: true, ...args });
 // 第 270 批：未收尾失败清单（preflight 的 5b 节与失败会审明细都读它；测试注入夹具或真实取数器）。
 import { createProjectOpenFailures } from "../../src/application/openFailures.js";
 import { createOwnerReadModel } from "../../src/application/ownerReadModel.js";
@@ -506,9 +513,10 @@ test("M11-8-FE1: MCP handler reads registry exactly ONCE on failure (real transp
     });
     const client = await buildClient(server);
     try {
-      const res = await client.callTool({ name: "lead_preflight", arguments: { expectedWorkspaceRoot: ws } });
+      const res = await client.callTool({ name: "lead_preflight", arguments: { expectedWorkspaceRoot: ws, detail: "inventory" } });
       const parsed = JSON.parse(res.content.find((b) => b.type === "text").text);
       assert.equal(readCount, 1, "registry read exactly once via real MCP handler");
+      // 瘦身批次：workers 请求了（detail=inventory）而读不出 → null（缺席=未请求）。
       assert.equal(parsed.workers, null, "failed read → null via MCP");
       assert.equal(parsed.checkStatus.workers, "unknown");
       assert.equal(parsed.complete, false);
@@ -555,7 +563,7 @@ test("M11-8-FE5: real MCP lead_preflight returns EVERY valid worker (no 64 cap o
     const server = createWaoMcpServer({ registryPath: reg, runDir: join(dir, "runs"), userEnvReader: noopReader });
     const client = await buildClient(server);
     try {
-      const res = await client.callTool({ name: "lead_preflight", arguments: { expectedWorkspaceRoot: dir } });
+      const res = await client.callTool({ name: "lead_preflight", arguments: { expectedWorkspaceRoot: dir, detail: "inventory" } });
       const parsed = JSON.parse(res.content.find((b) => b.type === "text").text);
       assert.equal(parsed.workers.length, 70, "every valid worker is returned over the wire");
       assert.equal(parsed.warnings.some((w) => /truncated/i.test(w)), false, "no truncation warning");
@@ -877,7 +885,7 @@ test("M12-25-PRE-4: real MCP lead_preflight with a real malformed registry → w
     const server = createWaoMcpServer({ registryPath: reg, runDir: join(dir, "runs"), userEnvReader: noopReader });
     const client = await buildClient(server);
     try {
-      const res = await client.callTool({ name: "lead_preflight", arguments: { expectedWorkspaceRoot: ws } });
+      const res = await client.callTool({ name: "lead_preflight", arguments: { expectedWorkspaceRoot: ws, detail: "inventory" } });
       assert.equal(res.isError, undefined, "partial inventory is a normal result");
       const parsed = JSON.parse(res.content.find((b) => b.type === "text").text);
       assert.equal(parsed.checkStatus.workers, "warning", "warning because one entry is malformed");
@@ -1790,8 +1798,9 @@ test("307/347 键序：回包序列化文本以 {\"lanes\":{\"rows\": 开头（M
     });
     const client = await buildClient(server);
     try {
-      const res = await client.callTool({ name: "lead_preflight", arguments: {} });
+      const res = await client.callTool({ name: "lead_preflight", arguments: { detail: "inventory" } });
       const text = res.content.find((b) => b.type === "text").text;
+      // 瘦身批次：lanes 首键的键序在 detail=inventory 的回包里钉住（缺省调用两键缺席）。
       assert.ok(text.startsWith('{"lanes":{"rows":'), "MCP 回包 lanes 在最前、rows 在 lanes 最前");
       // lanes 内部键序：rows → quotaPoolNote → detail。
       const lanesKeys = Object.keys(JSON.parse(text).lanes);
@@ -1870,7 +1879,7 @@ test("字节上限：14 车道满额画像夹具的 lead_preflight 回包 ≤ 12
     });
     const client = await buildClient(server);
     try {
-      const res = await client.callTool({ name: "lead_preflight", arguments: {} });
+      const res = await client.callTool({ name: "lead_preflight", arguments: { detail: "inventory" } });
       const text = res.content.find((b) => b.type === "text").text;
       const bytes = Buffer.byteLength(text, "utf8");
       assert.ok(!res.isError, "满额夹具回包合法");
@@ -1909,7 +1918,7 @@ for (const [label, workerContextFn, observed] of [
     });
     const client = await buildClient(server);
     try {
-      const res = await client.callTool({ name: "lead_preflight", arguments: {} });
+      const res = await client.callTool({ name: "lead_preflight", arguments: { detail: "inventory" } });
       assert.ok(!res.isError, "回包合法");
       const text = res.content.find((b) => b.type === "text").text;
       const parsed = JSON.parse(text);
@@ -2234,5 +2243,134 @@ test("344 续修二 MCP 入口：lanePlan 校验失败 → 置 null + 一条观�
     assert.ok(parsed.observations.includes("lane plan failed output validation — use wao lanes"), "一条观察说明降级");
     // 反证：畸形对象确实过不了校验（钉住子校验不是摆设）。
     assert.equal(LANE_PLAN_OUTPUT.safeParse({ purposes: { worker: { pick: 42 } }, notes: [], issues: [] }).success, false);
+  } finally { cleanupDir(dir); }
+});
+
+// ===== 瘦身批次：缺省出参省略 lanes/workers（detail:"inventory" 按需带回） =====
+//
+// 缺省调用：名册/车道表照常读取与观测（checkStatus、registryIssues、lanePlan、
+// observations 全部不变），出参只是 lanes/workers 两键缺席（absent = 未请求）
+// + 一条有界席位摘要行。detail:"inventory"：lanes（回包第一键）与 workers[]
+// 全量回归（决定 0129 的能力一个不减）；请求了而读不出 → null（与缺席可区分）。
+
+test("瘦身：缺省调用省略 lanes/workers，观测照旧 + 席位摘要行", async () => {
+  const result = await aggregateLeadPreflightRaw({
+    workspaceBinding: { bound: true, source: "call_target", root: "/A", gitHead: "a".repeat(40), dirty: false },
+    registryPath: "/r.json", runDir: "/runs",
+    getRegistryInventoryFn: async () => [
+      { id: "glm-flash", backend: "claude-code", model: "m", certification: null, credentialAvailability: "available", cwd: "/A", missingCredentialEnvNames: [] },
+      { id: "kimi", backend: "claude-code", model: "m", certification: null, credentialAvailability: "missing", missingCredentialEnvNames: ["KIMI_API_KEY"] },
+    ],
+    listRunsFn: async () => ({ runs: [], matchedCount: 0, unresolvedCount: 0 }),
+    workerContextFn: () => null,
+    laneProfilesFn: async () => ({ rows: [], omittedLaneIds: [], notices: [], now: { beijing: "周四 15:00", holidaysRecognized: false } }),
+  });
+  // 两键整个缺席——absent（未请求）≠ null（请求了读不出）。
+  assert.equal("lanes" in result, false, "缺省出参不带 lanes 键");
+  assert.equal("workers" in result, false, "缺省出参不带 workers 键");
+  // 观测照旧：checkStatus / lanePlan / workspace / activeRuns / now 全在场。
+  assert.deepEqual(result.checkStatus, { workspace: "observed", workers: "observed", activeRuns: "observed" },
+    "名册/车道表照常读取与观测");
+  assert.ok("lanePlan" in result, "lanePlan 不受瘦身影响（键在场）");
+  assert.ok(result.workspace != null && result.workspace.bound === true, "workspace 照常");
+  assert.deepEqual(result.activeRuns, [], "activeRuns 照常");
+  assert.deepEqual(result.now, { beijing: "周四 15:00", holidaysRecognized: false }, "now 照旧（与画像同一时钟读数）");
+  assert.deepEqual(result.registryIssues, [], "registryIssues 照常透传");
+  assert.equal(result.complete, true);
+  // 缺凭据观察指向 detail=inventory（workers[] 不在缺省出参里）。
+  assert.ok(result.observations.some((o) => o.includes("1 worker(s) are missing a required credential — pass detail=inventory")),
+    `缺凭据观察指路 inventory: ${JSON.stringify(result.observations)}`);
+  // 席位摘要一行：总数 + 全部席位 id；有界。
+  const summary = result.observations.find((o) => o.startsWith("2 worker(s) observed ("));
+  assert.ok(summary, `席位摘要在场: ${JSON.stringify(result.observations)}`);
+  assert.ok(summary.includes("glm-flash, kimi"), "摘要列全部席位 id");
+  assert.ok(summary.endsWith("pass detail=inventory for full workers/lanes"), `摘要指路 inventory: ${summary}`);
+  assert.ok(summary.length <= 512, "摘要有界（构造侧保证，不靠 wire 兜底）");
+});
+
+test("瘦身：席位摘要超长按序收缩并标剩余数，恒 ≤512", async () => {
+  const many = Array.from({ length: 40 }, (_, i) => ({
+    id: `worker-with-a-very-long-seat-id-${String(i).padStart(2, "0")}`,
+    backend: "claude-code", model: "m", certification: null,
+    credentialAvailability: "not_required", cwd: "/A", missingCredentialEnvNames: [],
+  }));
+  const result = await aggregateLeadPreflightRaw({
+    workspaceBinding: { bound: true, source: "call_target", root: "/A", gitHead: "a".repeat(40), dirty: false },
+    registryPath: "/r.json", runDir: "/runs",
+    getRegistryInventoryFn: async () => many,
+    listRunsFn: async () => ({ runs: [], matchedCount: 0, unresolvedCount: 0 }),
+    workerContextFn: () => null,
+  });
+  const summary = result.observations.find((o) => o.startsWith("40 worker(s) observed ("));
+  assert.ok(summary, "摘要在场");
+  assert.ok(summary.length <= 512, `恒 ≤512（实际 ${summary.length}）`);
+  assert.ok(/\(\+\d+ more\)/.test(summary), "收缩后标剩余数");
+});
+
+test("瘦身：detail=inventory 带回全量 lanes（第一键）与 workers[]；缺省回包显著更小", async () => {
+  const { createWaoMcpServer } = await import("../../src/mcp/server.js");
+  const dir = mkdtempSync(join(tmpdir(), "wao-m118-inventory-"));
+  makeGitRepo(dir); // expectedWorkspaceRoot 证明需要 canonical Git 顶层
+  try {
+    const reg = makeRegistry(dir, { w: { backend: "claude-code", cwd: dir } });
+    const server = createWaoMcpServer({
+      registryPath: reg, runDir: join(dir, "runs"), userEnvReader: noopReader,
+      workerContextFn: () => null,
+    });
+    const client = await buildClient(server);
+    try {
+      const res = await client.callTool({ name: "lead_preflight", arguments: { expectedWorkspaceRoot: dir, detail: "inventory" } });
+      assert.equal(res.isError, undefined);
+      const text = res.content.find((b) => b.type === "text").text;
+      const parsed = JSON.parse(text);
+      assert.ok(text.startsWith('{"lanes":{"rows":'), "inventory 回包 lanes 第一键、rows 第一");
+      assert.ok(Array.isArray(parsed.lanes.rows), "全量 lanes 在场");
+      assert.ok(Array.isArray(parsed.workers) && parsed.workers.length === 1, "全量 workers 在场");
+      // AGENT_ENTRY 同形：事实键在场（决定 0129 能力一个不减）。
+      for (const key of ["id", "backend", "model", "certification", "credentialAvailability"]) {
+        assert.ok(key in parsed.workers[0], `workers entry carries ${key}`);
+      }
+      // 同一服务器缺省调用：两键缺席 + 席位摘要行，且字节显著更小（瘦身目标）。
+      const plain = await client.callTool({ name: "lead_preflight", arguments: { expectedWorkspaceRoot: dir } });
+      const plainText = plain.content.find((b) => b.type === "text").text;
+      const plainParsed = JSON.parse(plainText);
+      assert.equal("lanes" in plainParsed, false, "缺省回包无 lanes 键");
+      assert.equal("workers" in plainParsed, false, "缺省回包无 workers 键");
+      assert.equal(plainParsed.checkStatus.workers, "observed", "缺省调用名册照常观测");
+      const summary = plainParsed.observations.find((o) => o.startsWith("1 worker(s) observed ("));
+      assert.ok(summary && summary.includes("(w)"), "缺省回包带席位摘要行");
+      assert.ok(
+        Buffer.byteLength(plainText) < Buffer.byteLength(text) / 2,
+        `缺省回包不足 inventory 一半: ${Buffer.byteLength(plainText)} vs ${Buffer.byteLength(text)}`,
+      );
+    } finally { await client.close(); await server.close(); }
+  } finally { cleanupDir(dir); }
+});
+
+test("瘦身：inventory 请求而注册表读不出 → workers:null（与缺席可区分）；lanes 投影失败 → lanes:null", async () => {
+  const { createWaoMcpServer } = await import("../../src/mcp/server.js");
+  const dir = mkdtempSync(join(tmpdir(), "wao-m118-inv-null-"));
+  makeGitRepo(dir); // expectedWorkspaceRoot 证明需要 canonical Git 顶层
+  try {
+    const reg = makeRegistry(dir, { w: { backend: "claude-code", cwd: dir } });
+    const server = createWaoMcpServer({
+      registryPath: reg, runDir: join(dir, "runs"), userEnvReader: noopReader,
+      workerContextFn: () => null,
+      getRegistryInventoryFn: async () => { throw new Error("snapshot failed"); },
+    });
+    const client = await buildClient(server);
+    try {
+      // 缺省调用 + 名册读不出：两键缺席（absent = 未请求），checkStatus 照实 unknown。
+      const plain = await client.callTool({ name: "lead_preflight", arguments: { expectedWorkspaceRoot: dir } });
+      const plainParsed = JSON.parse(plain.content.find((b) => b.type === "text").text);
+      assert.equal("workers" in plainParsed, false, "缺省调用 workers 键缺席（absent ≠ unknown）");
+      assert.equal(plainParsed.checkStatus.workers, "unknown", "读不出照实 unknown");
+      // inventory 请求 + 名册读不出：workers:null（请求了而读不出）。
+      const inv = await client.callTool({ name: "lead_preflight", arguments: { expectedWorkspaceRoot: dir, detail: "inventory" } });
+      const invParsed = JSON.parse(inv.content.find((b) => b.type === "text").text);
+      assert.equal(invParsed.workers, null, "请求了 inventory 读不出 → workers:null");
+      assert.equal(invParsed.checkStatus.workers, "unknown");
+      assert.ok("lanes" in invParsed, "inventory 请求 lanes 键在场（此夹具投影成功非 null）");
+    } finally { await client.close(); await server.close(); }
   } finally { cleanupDir(dir); }
 });
