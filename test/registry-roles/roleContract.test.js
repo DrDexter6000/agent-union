@@ -661,6 +661,8 @@ test("第 149 批: 真实组装的交付/只读合同（身份头 + WQ 纪律 + 
 // 口径原文（+738 字节 / +240 字符进命令行）后 14 条样本（pad 0 都放不下）再次整体越界，
 // 同一重冻做法：条数降为 11（12 条两种身份头 pad 0 都放不下），重钉余量见下一条。
 // 第 355 批：共享合同加 node 运行条款后 11 条的 lane/role 样本越界，同法降为 10 条。
+// 2026-12-26 复审返工：写入边界行的 scratch 说明收紧为 "(keep the dir)"（+17 字符，
+// 预建/忽略由控制面负责），10 条样本恢复容量。
 test("第 149 批: codex .cmd 带 10 条授权路径的紧样本在预算内", async () => {
   const { composeDeliveryExecutionContract, composeRoleContractWithIdentity, loadRoleContract } =
     await import("../../src/application/roleContract.js");
@@ -705,6 +707,9 @@ test("第 149 批: codex .cmd 带 10 条授权路径的紧样本在预算内", a
 // 启动时才算数；平常 WAO 直接用 node 跑 codex.js。正文再要加长，先看这里。
 // 第 355 批：共享合同加 node 运行条款后改测 10 条，英文条款实测余量 48 / 21，
 // 基线重钉为 44 / 17（同留 4 字符余量）。
+// 2026-12-26：写入边界行的 scratch 说明曾用长句（+101 字符）把 10 条挤爆、降为 9 条；
+// 复审返工收紧为 "(keep the dir)"（净 +17 字符）后恢复 10 条，实测余量 33 / 6，
+// 基线重钉为 29 / 2（同留 4 字符余量）。
 test("第 155 批 + b194: auditor.md 以重钉后的基线余量，在更接近真实安装路径的 codex .cmd 下仍能启动", async () => {
   const { composeDeliveryExecutionContract, composeRoleContractWithIdentity, loadRoleContract } =
     await import("../../src/application/roleContract.js");
@@ -728,8 +733,8 @@ test("第 155 批 + b194: auditor.md 以重钉后的基线余量，在更接近�
   process.env.ComSpec = "C:\\Windows\\System32\\cmd.exe";
   try {
     for (const [label, identity, baselineMargin] of [
-      ["agentId", undefined, 44],
-      ["lane/role", { laneId: "coder_hq", roleId: longest.id }, 17],
+      ["agentId", undefined, 29],
+      ["lane/role", { laneId: "coder_hq", roleId: longest.id }, 2],
     ]) {
       for (const pad of [0, baselineMargin]) {
         const role = composeRoleContractWithIdentity({
@@ -805,8 +810,8 @@ test("交付合同补齐：新写入边界行与 git 行扩展在场，共用条
   const base = composeDeliveryExecutionContract();
   const lines = base.split("\n");
   // 新增行（逐字在场）
-  assert.ok(lines.some((l) => l === "- Every file you create or modify with your tools, including temporary files, probes and scratch, must be inside it; put scratch under .wao/runs/. A tool write or write intent outside it ends the run as failed (workdir_escape). This check is not an OS sandbox: do not write outside this directory by any other means either, except throwaway repositories and files your test commands create under the system temporary directory."),
-    "写入边界新行逐字在场");
+  assert.ok(lines.some((l) => l === "- Every file you create or modify with your tools, including temporary files, probes and scratch, must be inside it; put scratch under .wao/runs/ (keep the dir). A tool write or write intent outside it ends the run as failed (workdir_escape). This check is not an OS sandbox: do not write outside this directory by any other means either, except throwaway repositories and files your test commands create under the system temporary directory."),
+    "写入边界新行逐字在场（scratch 放 .wao/runs/，保留目录本身——预建与忽略由控制面负责，不占命令行预算）");
   // git 行扩展（逐字在场）
   assert.ok(lines.some((l) => l === "- Do NOT run git add, git commit, git reset, git checkout, git switch, git rebase, git merge, or git tag. This applies to this workspace and every other existing checkout, not to throwaway repositories your test commands create under the system temporary directory."),
     "git 禁令行的跨检出/一次性仓库扩展逐字在场");

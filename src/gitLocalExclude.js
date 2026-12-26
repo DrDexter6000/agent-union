@@ -4,7 +4,9 @@
 //
 // `ensureWaoWorktreeExclude` is a SHORT transaction that ensures the
 // repository-local .git/info/exclude contains exactly one effective root rule
-// `/.wao-worktrees/`. The cross-process lock covers ONLY the exclude
+// `/.wao-worktrees/`. `ensureWaoScratchExclude` ensures the sibling scratch
+// rule `/.wao/runs/` with the same transaction (one shared implementation, one
+// per-repository exclude lock). The cross-process lock covers ONLY the exclude
 // read/normalize/write/read-back verify. After the lock is released, the
 // caller (src/isolation.js) runs `git worktree add` WITHOUT holding the lock.
 //
@@ -45,9 +47,14 @@ import {
 import { join, resolve, isAbsolute, dirname } from "node:path";
 import { atomicWriteFileSync, removeFileSync } from "./atomicWriteSync.js";
 import { ExclusiveLockTimeoutError, acquireExclusiveLock, exclusiveLockName } from "./exclusiveLock.js";
+import { gitProbeEnv } from "./delivery.js";
 
 /** The single exact root rule WAO owns in .git/info/exclude. */
 export const WAO_WORKTREE_EXCLUDE_RULE = "/.wao-worktrees/";
+
+/** 交付 scratch 根规则：worker 的 scratch 目录 `<worktree>/.wao/runs/`（RunManager
+ * 在交付 worktree 就绪后预建该目录，并经 ensureWaoScratchExclude 写入本规则）。 */
+export const WAO_SCRATCH_EXCLUDE_RULE = "/.wao/runs/";
 
 const LOCK_TIMEOUT_MS = 10000;   // how long to wait to acquire the lock
 // 命名管道独占锁的用途前缀 + 锁键（排除文件的仓库内相对路径；Windows 按文件名
@@ -104,7 +111,9 @@ export function countExactRule(content, rule = WAO_WORKTREE_EXCLUDE_RULE) {
 }
 
 function defaultGitExec(args, opts) {
-  return execFileSync("git", args, { stdio: ["pipe", "pipe", "pipe"], windowsHide: true, ...opts });
+  // gitProbeEnv 去掉继承来的 GIT_DIR/GIT_WORK_TREE 等定位变量：resolveCommonGitDir
+  // 回答的是"这个目录自己的公共 git 目录"，不能被环境劫持到别处的仓库。
+  return execFileSync("git", args, { stdio: ["pipe", "pipe", "pipe"], windowsHide: true, ...opts, env: gitProbeEnv(opts?.env) });
 }
 
 function defaultWriteExclude(excludeFilePath, content) {
@@ -119,16 +128,16 @@ function defaultReadExclude(filePath) {
 }
 
 /**
- * Compute new exclude content that converges the WAO rule to exactly one
- * occurrence while preserving every non-WAO line byte-for-byte (BOM, CRLF/LF,
+ * Compute new exclude content that converges `rule` to exactly one
+ * occurrence while preserving every other line byte-for-byte (BOM, CRLF/LF,
  * user rules, comment lines). Keeps the first exact-rule occurrence; drops
  * subsequent duplicate exact-rule lines. Appends one rule if none exists.
  *
  * @param {string} content - current exclude content (may be null/empty)
+ * @param {string} rule - the exact root rule to converge
  * @returns {{ content: string, mutated: boolean }}
  */
-function prepareExcludedContent(content) {
-  const rule = WAO_WORKTREE_EXCLUDE_RULE;
+function prepareExcludedContent(content, rule) {
   const hadContent = content && content.length > 0;
 
   if (!hadContent) {
@@ -213,8 +222,8 @@ async function acquireExcludeLock({ commonGitDir, excludeFile }) {
 // ── Public API ───────────────────────────────────────────────────────────────
 
 /**
- * Ensure the repository-local exclude contains exactly one WAO worktree rule.
- * SHORT transaction: acquires the cross-process lock, reads the current
+ * Ensure the repository-local exclude contains exactly one occurrence of
+ * `rule`. SHORT transaction: acquires the cross-process lock, reads the current
  * exclude, normalizes it (exact-one convergence), writes atomically, read-back
  * verifies, releases the lock. On any read/write/verify failure, restores the
  * locked-time bytes/absence and surfaces the error (original + cleanup if
@@ -225,13 +234,15 @@ async function acquireExcludeLock({ commonGitDir, excludeFile }) {
  * `git worktree add` does NOT roll it back.
  *
  * @param {string} sourceCwd
+ * @param {string} rule - the exact root rule to converge (one of the exported
+ *   WAO_*_EXCLUDE_RULE constants)
  * @param {object} [opts]
  * @param {Function} [opts.gitExec]
  * @param {Function} [opts.writeExclude] - (filePath, content) => void
  * @param {Function} [opts.readExclude] - (filePath) => string|null
  * @returns {Promise<{added: boolean, repaired: boolean, alreadyPresent: boolean}>}
  */
-export async function ensureWaoWorktreeExclude(sourceCwd, opts = {}) {
+async function ensureExcludeRule(sourceCwd, rule, opts = {}) {
   const {
     gitExec,
     writeExclude = defaultWriteExclude,
@@ -248,8 +259,8 @@ export async function ensureWaoWorktreeExclude(sourceCwd, opts = {}) {
     const snapBytes = snapExists ? readFileSync(excludeFile) : null;
     const currentContent = snapExists ? snapBytes.toString("utf8") : "";
 
-    const wasPresent = countExactRule(currentContent) >= 1;
-    const prepared = prepareExcludedContent(currentContent);
+    const wasPresent = countExactRule(currentContent, rule) >= 1;
+    const prepared = prepareExcludedContent(currentContent, rule);
 
     if (prepared.mutated) {
       try {
@@ -275,7 +286,7 @@ export async function ensureWaoWorktreeExclude(sourceCwd, opts = {}) {
         }
         throw new Error(`exclude read-back failure: ${readErr.message}`);
       }
-      if (verifyContent === null || countExactRule(verifyContent) !== 1) {
+      if (verifyContent === null || countExactRule(verifyContent, rule) !== 1) {
         const restoreErr = tryRestore(excludeFile, snapExists, snapBytes, writeExclude);
         if (restoreErr) {
           throw new Error(
@@ -294,4 +305,40 @@ export async function ensureWaoWorktreeExclude(sourceCwd, opts = {}) {
   } finally {
     await release();
   }
+}
+
+/**
+ * Ensure the repository-local exclude contains exactly one WAO worktree rule
+ * (`WAO_WORKTREE_EXCLUDE_RULE`). Same transaction contract as
+ * ensureWaoScratchExclude below; both share ONE implementation and ONE
+ * per-repository exclude lock (the lock guards the exclude file itself).
+ *
+ * @param {string} sourceCwd
+ * @param {object} [opts]
+ * @param {Function} [opts.gitExec]
+ * @param {Function} [opts.writeExclude] - (filePath, content) => void
+ * @param {Function} [opts.readExclude] - (filePath) => string|null
+ * @returns {Promise<{added: boolean, repaired: boolean, alreadyPresent: boolean}>}
+ */
+export async function ensureWaoWorktreeExclude(sourceCwd, opts = {}) {
+  return ensureExcludeRule(sourceCwd, WAO_WORKTREE_EXCLUDE_RULE, opts);
+}
+
+/**
+ * Ensure the repository-local exclude contains exactly one scratch rule
+ * (`WAO_SCRATCH_EXCLUDE_RULE` = `/.wao/runs/`), so a worker's scratch
+ * directory `<worktree>/.wao/runs/` never dirties delivery packaging. Same
+ * exact-one convergence / BOM & CRLF preservation / atomic write / read-back
+ * verify / rollback transaction and same named-pipe exclude lock as
+ * ensureWaoWorktreeExclude.
+ *
+ * @param {string} sourceCwd
+ * @param {object} [opts]
+ * @param {Function} [opts.gitExec]
+ * @param {Function} [opts.writeExclude] - (filePath, content) => void
+ * @param {Function} [opts.readExclude] - (filePath) => string|null
+ * @returns {Promise<{added: boolean, repaired: boolean, alreadyPresent: boolean}>}
+ */
+export async function ensureWaoScratchExclude(sourceCwd, opts = {}) {
+  return ensureExcludeRule(sourceCwd, WAO_SCRATCH_EXCLUDE_RULE, opts);
 }

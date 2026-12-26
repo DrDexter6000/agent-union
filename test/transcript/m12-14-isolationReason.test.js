@@ -43,7 +43,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { execSync } from "node:child_process";
@@ -964,6 +964,28 @@ test("TD-372-A: honest in-worktree write then delete, with an inside intent, is 
   }
 });
 
+test("TD-497-SCRATCH: 控制面预建的 .wao/runs/ 内，id-less 临时文件写后即删 → 放行打包（目录本体保留）", async () => {
+  const fixture = await makeFixture({ runId: "run_td497_scratch" });
+  // 控制面生命周期：RunManager 在 spawn 前已预建 .wao/runs/（真实目录）。
+  await mkdir(join(fixture.effectiveCwd, ".wao", "runs"), { recursive: true });
+  const relPath = join(".wao", "runs", "worker-scratch.mjs");
+  const absolute = join(fixture.effectiveCwd, relPath);
+  fixture.setEvents(async function* events() {
+    await createFile(absolute);
+    await rm(absolute, { force: true }); // worker 只删 scratch 文件，目录本体还在
+    yield { kind: "file_written", path: relPath }; // id-less（incident backend 形状）
+    yield { kind: "done", reason: "completed" };
+  });
+  try {
+    const output = await finishFixture(fixture);
+    assert.equal(fixture.getPackageCount(), 1, "预建 scratch 目录内的写后即删经 TD-497 放行");
+    assert.ok(existsSync(join(fixture.effectiveCwd, ".wao", "runs")), ".wao/runs/ 本体仍在");
+    assert.ok(!output.events.some((event) => event.type === "run.isolation_violation"));
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
 // The workspace WAO holds is a link; a worker process sees (and reports) the
 // expanded real path, sometimes next to the original spelling for one file.
 test("链接写法的工作区：worker 按真实路径上报的写入一路走到打包，写后即删仍认得是同一个文件", async (t) => {
@@ -1762,6 +1784,310 @@ test("TD-372-R7: prefixes and a non-target ENOENT fail the pure predicate", () =
     for (const good of ["src/x.js", ".", "..", "dir/./x.js", "C:\\work\\src\\x.js"]) {
       assert.equal(hasNonCanonicalWindowsSegment(good), false, good);
     }
+  }
+});
+
+// =====================================================================
+// Section TD-372 canonical targets — the intent and its confirmation must
+// resolve to ONE canonical target under the worktree (a backend reporting the
+// intent relative and the confirmation absolute — or with `.` segments or the
+// other separator — matches; different files never do), and the target must
+// still be genuinely missing by lstat when the confirmation is judged (a
+// dangling link swapped in at the target stays blocked).
+// =====================================================================
+
+test("TD-372-CANON: 相对意图 + 绝对确认（写后即删）按规范路径比对放行，走到打包", async () => {
+  const fixture = await makeFixture({ runId: "run_td372_canon" });
+  const rel = join("src", "canonical-td372.js");
+  const absolute = join(fixture.effectiveCwd, rel);
+  const scratchRel = join(".wao", "runs", "probe-td372.mjs");
+  const scratchAbs = join(fixture.effectiveCwd, scratchRel);
+  fixture.setEvents(async function* events() {
+    // 相对意图、绝对确认；两段拼写经 worktree 内规范路径比对是同一个文件。
+    yield { kind: "write_intent", path: rel, toolCallId: "td372_canon", correlationStatus: "tracked" };
+    await mkdir(dirname(absolute), { recursive: true });
+    await createFile(absolute);
+    await rm(absolute, { force: true });
+    yield { kind: "file_written", path: absolute, toolCallId: "td372_canon" };
+    // scratch 形状（本仓库交付合同的真实用例）：`.wao/runs/` 相对意图 + 绝对确认。
+    yield { kind: "write_intent", path: scratchRel, toolCallId: "td372_canon_scratch", correlationStatus: "tracked" };
+    await mkdir(dirname(scratchAbs), { recursive: true });
+    await createFile(scratchAbs);
+    await rm(scratchAbs, { force: true });
+    yield { kind: "file_written", path: scratchAbs, toolCallId: "td372_canon_scratch" };
+    yield { kind: "done", reason: "completed" };
+  });
+  try {
+    const output = await finishFixture(fixture);
+    assert.equal(fixture.getPackageCount(), 1, "两个写后即删的确认都按规范路径比对放行，走到打包");
+    assert.ok(!output.events.some((event) => event.type === "run.isolation_violation"));
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("TD-372-CANON-DIFF: 规范路径不同的两个文件永不放行", async () => {
+  const fixture = await makeFixture({ runId: "run_td372_canon_diff" });
+  const rel = join("src", "intent-canonical.js");
+  await mkdir(join(fixture.effectiveCwd, "src"), { recursive: true });
+  fixture.setEvents(async function* events() {
+    yield { kind: "write_intent", path: rel, toolCallId: "td372_canon_diff", correlationStatus: "tracked" };
+    // 绝对拼写的另一个文件：规范路径比对后不同 → 不放行。
+    yield {
+      kind: "file_written",
+      path: join(fixture.effectiveCwd, "src", "other-canonical.js"),
+      toolCallId: "td372_canon_diff",
+    };
+    yield { kind: "done", reason: "completed" };
+  });
+  try {
+    const output = await finishFixture(fixture);
+    assert.equal(fixture.getPackageCount(), 0);
+    assertViolationFact(output.events, {
+      eventKind: "file_written",
+      reason: "file_written_physical_unresolved",
+      errorCode: "ENOENT",
+      path: "src/other-canonical.js",
+    });
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("TD-372-CANON-DANGLE: 意图与确认之间目标被换成悬空链接 → 不放行（lstat 在场即非真缺失）", async (t) => {
+  const fixture = await makeFixture({ runId: "run_td372_canon_dangle" });
+  const rel = join("src", "dangle-canonical.js");
+  const absolute = join(fixture.effectiveCwd, rel);
+  await mkdir(dirname(absolute), { recursive: true });
+  fixture.setEvents(async function* events() {
+    yield { kind: "write_intent", path: rel, toolCallId: "td372_dangle", correlationStatus: "tracked" };
+    // 写入与确认之间：目标位置被换成指向不存在目标的悬空链接（lstat 在场、realpath ENOENT）。
+    if (!(await createJunctionOrSkip(t, join(fixture.root, "swapped-away-target"), absolute))) return;
+    yield { kind: "file_written", path: absolute, toolCallId: "td372_dangle" };
+    yield { kind: "done", reason: "completed" };
+  });
+  try {
+    const output = await finishFixture(fixture);
+    assert.equal(fixture.getPackageCount(), 0, "悬空链接不是写后已删，TD-372 不放行");
+    assertViolationFact(output.events, {
+      eventKind: "file_written",
+      reason: "file_written_physical_unresolved",
+      errorCode: "ENOENT",
+      path: rel.split(sep).join("/"),
+    });
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("TD-372-R8: pure predicate — trailing slash/dot segment, drive-relative and a probe-consulted dangling target fail closed", async () => {
+  const base = {
+    verdict: "physical_unresolved",
+    errorCode: "ENOENT",
+    unresolvedAt: "target",
+    intentPath: "x.js",
+    fileWrittenPath: "x.js",
+  };
+  // 形状闭集（与 effectiveCwd 无关）：尾随分隔符、尾随 `.` 段、`..`。
+  for (const bad of ["src/x.js/", "src/.", "src/..", "src//", "", "  "]) {
+    assert.equal(isTd372RelaxableConfirmation({ ...base, intentPath: bad, fileWrittenPath: bad }), false, JSON.stringify(bad));
+  }
+  if (WIN32) {
+    for (const bad of ["C:foo", "C:relative.js"]) {
+      assert.equal(isTd372RelaxableConfirmation({ ...base, intentPath: bad, fileWrittenPath: bad }), false, bad);
+    }
+  }
+  // 带 workspace：确认侧目标此刻必须 lstat 真缺失——注入 lstat 让目标“在场”
+  // （悬空链接形状）即拒绝；真缺失才放行。
+  const dir = mkdtempSync(join(tmpdir(), "wao-td372-r8-"));
+  try {
+    const relaxed = {
+      ...base,
+      intentPath: "src/r8.js",
+      fileWrittenPath: join(dir, "src", "r8.js"),
+      effectiveCwd: dir,
+    };
+    assert.equal(isTd372RelaxableConfirmation(relaxed), true, "相对意图 + 绝对确认 + 目标真缺失 → 放行");
+    assert.equal(isTd372RelaxableConfirmation({ ...relaxed, lstat: () => ({}) }), false,
+      "lstat 在场（悬空链接形状）→ 拒绝，探针真的被咨询");
+    assert.equal(isTd372RelaxableConfirmation({ ...relaxed, lstat: () => { throw fsError("EACCES"); } }), false,
+      "lstat 非 ENOENT 失败 → 拒绝（证明不了按关死）");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("TD-372-CASE: 盘符大小写差（相对意图 vs 小写盘符绝对确认；绝对大小写对）→ 放行打包", async (t) => {
+  if (!WIN32) { t.skip("win32 drive-letter spelling"); return; }
+  const fixture = await makeFixture({ runId: "run_td372_case" });
+  const rel = join("src", "case-td372.js");
+  const absolute = join(fixture.effectiveCwd, rel);
+  const lowerDrive = absolute.charAt(0).toLowerCase() + absolute.slice(1);
+  fixture.setEvents(async function* events() {
+    // 相对意图 vs 小写盘符绝对确认
+    yield { kind: "write_intent", path: rel, toolCallId: "td372_case_rel", correlationStatus: "tracked" };
+    await createFile(absolute);
+    await rm(absolute, { force: true });
+    yield { kind: "file_written", path: lowerDrive, toolCallId: "td372_case_rel" };
+    // 绝对（原盘符大小写）意图 vs 小写盘符绝对确认
+    yield { kind: "write_intent", path: absolute, toolCallId: "td372_case_abs", correlationStatus: "tracked" };
+    await createFile(absolute);
+    await rm(absolute, { force: true });
+    yield { kind: "file_written", path: lowerDrive, toolCallId: "td372_case_abs" };
+    yield { kind: "done", reason: "completed" };
+  });
+  try {
+    const output = await finishFixture(fixture);
+    assert.equal(fixture.getPackageCount(), 1, "盘符拼法差不再吃掉放行资格（规范路径比对大小写折叠盘符）");
+    assert.ok(!output.events.some((event) => event.type === "run.isolation_violation"));
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("TD-372-ANC-JUNCTION: 意图后祖先目录被换成仓外 junction → 不放行（最近现存祖先在树外）", async (t) => {
+  const fixture = await makeFixture({ runId: "run_td372_anc_out" });
+  const rel = join("src", "leaf-anc.js");
+  const srcDir = join(fixture.effectiveCwd, "src");
+  const outside = join(fixture.root, "outside-anc-target");
+  await mkdir(outside, { recursive: true });
+  await mkdir(srcDir, { recursive: true });
+  fixture.setEvents(async function* events() {
+    yield { kind: "write_intent", path: rel, toolCallId: "td372_anc_out", correlationStatus: "tracked" };
+    await createFile(join(srcDir, "leaf-anc.js"));
+    await rm(join(srcDir, "leaf-anc.js"), { force: true });
+    // 真目录 src 换成指向仓外现存目录的 junction；叶子此刻真缺失。
+    await rm(srcDir, { recursive: true, force: true });
+    if (!(await createJunctionOrSkip(t, outside, srcDir))) return;
+    yield { kind: "file_written", path: rel, toolCallId: "td372_anc_out" };
+    yield { kind: "done", reason: "completed" };
+  });
+  try {
+    const output = await finishFixture(fixture);
+    assert.equal(fixture.getPackageCount(), 0, "祖先在树外 → TD-372 不放行");
+    assertViolationFact(output.events, {
+      eventKind: "file_written",
+      reason: "file_written_physical_unresolved",
+      errorCode: "ENOENT",
+      path: "src/leaf-anc.js",
+    });
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("TD-372-ANC-DANGLE: 意图后祖先目录被换成悬空链接 → 不放行（fail closed）", async (t) => {
+  const fixture = await makeFixture({ runId: "run_td372_anc_dangle" });
+  const rel = join("src", "leaf-anc-dangle.js");
+  const srcDir = join(fixture.effectiveCwd, "src");
+  await mkdir(srcDir, { recursive: true });
+  fixture.setEvents(async function* events() {
+    yield { kind: "write_intent", path: rel, toolCallId: "td372_anc_dangle", correlationStatus: "tracked" };
+    await createFile(join(srcDir, "leaf-anc-dangle.js"));
+    await rm(join(srcDir, "leaf-anc-dangle.js"), { force: true });
+    // src 换成指向不存在目标的 junction：realpath ENOENT、lstat 在场 → unresolved。
+    await rm(srcDir, { recursive: true, force: true });
+    if (!(await createJunctionOrSkip(t, join(fixture.root, "gone-anc-target"), srcDir))) return;
+    yield { kind: "file_written", path: rel, toolCallId: "td372_anc_dangle" };
+    yield { kind: "done", reason: "completed" };
+  });
+  try {
+    const output = await finishFixture(fixture);
+    assert.equal(fixture.getPackageCount(), 0, "悬空祖先 → TD-372 不放行");
+    assertViolationFact(output.events, {
+      eventKind: "file_written",
+      reason: "file_written_physical_unresolved",
+      errorCode: "ENOENT",
+      path: "src/leaf-anc-dangle.js",
+    });
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("TD-372-ANC-DELETED: 祖先目录在树内真被删掉（无链接替换）→ 照常放行打包", async () => {
+  const fixture = await makeFixture({ runId: "run_td372_anc_deleted" });
+  const rel = join("src", "deleted-sub", "leaf.js");
+  const subDir = dirname(join(fixture.effectiveCwd, rel));
+  fixture.setEvents(async function* events() {
+    yield { kind: "write_intent", path: rel, toolCallId: "td372_anc_del", correlationStatus: "tracked" };
+    await createFile(join(fixture.effectiveCwd, rel));
+    await rm(join(fixture.effectiveCwd, rel), { force: true });
+    // 真删整棵子目录（不换成链接）：最近现存祖先 src 仍在树内 → 放行。
+    await rm(subDir, { recursive: true, force: true });
+    yield { kind: "file_written", path: rel, toolCallId: "td372_anc_del" };
+    yield { kind: "done", reason: "completed" };
+  });
+  try {
+    const output = await finishFixture(fixture);
+    assert.equal(fixture.getPackageCount(), 1, "树内真删的子目录不误伤放行");
+    assert.ok(!output.events.some((event) => event.type === "run.isolation_violation"));
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("TD-372-R9: 尾随分隔符形状按宿主分隔符判——POSIX 字面反斜杠文件名不误伤", () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-td372-r9-"));
+  try {
+    const shape = {
+      verdict: "physical_unresolved",
+      errorCode: "ENOENT",
+      unresolvedAt: "target",
+      intentPath: "x.js\\",
+      fileWrittenPath: "x.js\\",
+      effectiveCwd: dir,
+    };
+    // win32: "x.js\" 是尾随分隔符 → 拒；POSIX: 合法文件名以字面反斜杠结尾 → 放行
+    //（目标真缺失，lstat 探针在真实盘上走 ENOENT）。
+    assert.equal(isTd372RelaxableConfirmation(shape), !WIN32);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// =====================================================================
+// Section TD-372 eviction — the one-shot intent qualification map is bounded
+// (oldest evicted first). An evicted id must fail closed and NEVER fall
+// through to the TD-497 direct-parent fallback (that one is id-less only).
+// =====================================================================
+
+test("TD-372-EVICT: 被 257 个意图挤出资格映射的 id 决不落到 TD-497", async () => {
+  const fixture = await makeFixture({ runId: "run_td372_evict" });
+  await mkdir(join(fixture.effectiveCwd, "src"), { recursive: true });
+  const evictedRel = join("src", "evict-000.js");
+  fixture.setEvents(async function* events() {
+    for (let i = 0; i < 256; i += 1) {
+      yield {
+        kind: "write_intent",
+        path: join("src", `evict-${String(i).padStart(3, "0")}.js`),
+        toolCallId: `evict_${i}`,
+        correlationStatus: "tracked",
+      };
+    }
+    // 出错 tool_result 只释放 pending 占用（资格映射不动），给第 257 个意图腾位。
+    yield { kind: "tool_result", tool: "evict_0", isError: true };
+    yield {
+      kind: "write_intent",
+      path: join("src", "evict-newest.js"),
+      toolCallId: "evict_256",
+      correlationStatus: "tracked",
+    };
+    // id evict_0 的资格已被驱逐：file_written 决不享受 TD-372，也决不落到 TD-497。
+    yield { kind: "file_written", path: evictedRel, toolCallId: "evict_0" };
+    yield { kind: "done", reason: "completed" };
+  });
+  try {
+    const output = await finishFixture(fixture);
+    assert.equal(fixture.getPackageCount(), 0);
+    assertViolationFact(output.events, {
+      eventKind: "file_written",
+      reason: "file_written_physical_unresolved",
+      errorCode: "ENOENT",
+      path: "src/evict-000.js",
+    });
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
   }
 });
 

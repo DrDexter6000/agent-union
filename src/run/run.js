@@ -568,6 +568,7 @@ export class Run {
             fileWrittenPath: rawEvent.path,
             effectiveCwd: this.effectiveCwd,
             realpath: this.containmentDeps?.realpath,
+            lstat: this.containmentDeps?.lstat,
           });
         if (relaxedByInsideIntent) return null;
         if (!isConfirmableToolCallId(rawEvent.toolCallId)

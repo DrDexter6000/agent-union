@@ -17,16 +17,17 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync, readdirSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync, existsSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { execSync, spawn } from "node:child_process";
 
-import { ensureWaoWorktreeExclude, excludeLockName, resolveCommonGitDir } from "../../src/gitLocalExclude.js";
+import { ensureWaoWorktreeExclude, ensureWaoScratchExclude, WAO_SCRATCH_EXCLUDE_RULE, excludeLockName, resolveCommonGitDir } from "../../src/gitLocalExclude.js";
 import { acquireExclusiveLock, probeExclusiveLock } from "../../src/exclusiveLock.js";
 
 const WAO_RULE = "/.wao-worktrees/";
+const SCRATCH_RULE = "/.wao/runs/";
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
 /** Windows 上把路径整体翻转大小写（大小写不敏感 ⇒ 同一份路径）；其它平台原样。 */
@@ -414,6 +415,111 @@ test("HYGIENE-BOUNDARY: src/gitLocalExclude.js imports no commands/mcp/SDK/Zod/a
   // No shell-built git command: must use execFileSync with structured args,
   // never execSync with a command string for git.
   assert.ok(!/execSync\s*\(\s*["'`]git /.test(src), "no shell-built git command string");
+});
+
+// ===== SCRATCH: ensureWaoScratchExclude (/.wao/runs/) ========================
+//
+// 交付 scratch 生命周期的一半：RunManager 在交付 worktree 就绪后调用
+// ensureWaoScratchExclude，让 `<worktree>/.wao/runs/`（worker scratch 目录，
+// 交付执行合同指定）永不弄脏打包。与 ensureWaoWorktreeExclude 共享同一事务与
+// 同一把 exclude 锁，两条规则互不干扰、各自恰一条。
+
+test("SCRATCH-1: ensureWaoScratchExclude adds /.wao/runs/ once, preserves pre bytes and the worktree rule", async () => {
+  const repo = makeTempRepo();
+  try {
+    const pre = "user-rule-1\n*.log\n";
+    writeExclude(repo, pre);
+    const result = await ensureWaoScratchExclude(repo);
+    assert.equal(result.added, true, "scratch rule was added");
+    const after = readExclude(repo);
+    assert.ok(after.startsWith(pre), "pre-existing bytes preserved as exact prefix");
+    assert.equal(countExactRules(after, SCRATCH_RULE), 1, "exactly one scratch rule");
+    assert.equal(countExactRules(after, WAO_RULE), 0, "the worktree rule is untouched (not yet ensured)");
+    assert.equal(WAO_SCRATCH_EXCLUDE_RULE, SCRATCH_RULE, "exported constant is the exact rule");
+  } finally { rmSync(repo, { recursive: true, force: true }); }
+});
+
+test("SCRATCH-2: idempotent and deduplicates; BOM/CRLF preserved", async () => {
+  const repo = makeTempRepo();
+  try {
+    writeExclude(repo, "\uFEFFuser-bom\r\n");
+    const r1 = await ensureWaoScratchExclude(repo);
+    assert.equal(r1.added, true);
+    const r2 = await ensureWaoScratchExclude(repo);
+    assert.equal(r2.added, false, "second call reports not-added");
+    assert.equal(r2.alreadyPresent, true);
+    const after = readExclude(repo);
+    assert.ok(after.startsWith("\uFEFF"), "BOM preserved");
+    assert.ok(after.includes("\r\n" + SCRATCH_RULE + "\r\n") || after.endsWith("\r\n" + SCRATCH_RULE + "\r\n"),
+      "appended rule uses the file's CRLF convention");
+    assert.equal(countExactRules(after, SCRATCH_RULE), 1);
+    // Duplicate exact rules converge back to exactly one.
+    writeExclude(repo, after + SCRATCH_RULE + "\r\n");
+    const r3 = await ensureWaoScratchExclude(repo);
+    assert.equal(r3.repaired, true, "a duplicate exact rule is repaired");
+    assert.equal(countExactRules(readExclude(repo), SCRATCH_RULE), 1);
+  } finally { rmSync(repo, { recursive: true, force: true }); }
+});
+
+test("SCRATCH-3: similar patterns do not count as the exact scratch rule", async () => {
+  const repo = makeTempRepo();
+  try {
+    const fakes = [".wao/runs/", "# /.wao/runs/", "/.wao/runs", "/.wao/runs-old/", ".wao-worktrees/"];
+    for (const fake of fakes) {
+      writeExclude(repo, fake + "\n");
+      const r = await ensureWaoScratchExclude(repo);
+      assert.equal(r.added, true, `fake '${fake}' must not count as the exact scratch rule`);
+      assert.equal(countExactRules(readExclude(repo), SCRATCH_RULE), 1);
+    }
+  } finally { rmSync(repo, { recursive: true, force: true }); }
+});
+
+test("SCRATCH-4: both rules coexist exactly once each; worktree ensure is unaffected by the scratch rule", async () => {
+  const repo = makeTempRepo();
+  try {
+    writeExclude(repo, "user\n");
+    await ensureWaoWorktreeExclude(repo);
+    await ensureWaoScratchExclude(repo);
+    const after = readExclude(repo);
+    assert.equal(countExactRules(after, WAO_RULE), 1);
+    assert.equal(countExactRules(after, SCRATCH_RULE), 1);
+    // Idempotent in both directions; bytes stable.
+    const before = readExclude(repo);
+    await ensureWaoWorktreeExclude(repo);
+    await ensureWaoScratchExclude(repo);
+    assert.equal(readExclude(repo), before, "no byte changes when both rules are already exactly one");
+    // A scratch write failure rolls back only the scratch transaction (the file
+    // is first stripped of the scratch rule so the transaction must mutate).
+    writeExclude(repo, "user\n" + WAO_RULE + "\n");
+    await assert.rejects(
+      () => ensureWaoScratchExclude(repo, { writeExclude: () => { throw new Error("injected write failure"); } }),
+      /write failure|exclude/i,
+    );
+    assert.equal(readExclude(repo), "user\n" + WAO_RULE + "\n", "locked-time bytes restored after scratch write failure");
+  } finally { rmSync(repo, { recursive: true, force: true }); }
+});
+
+test("SCRATCH-5: scratch file in a linked worktree stays invisible to git status with the rule in place (end-to-end)", async () => {
+  const repo = makeTempRepo();
+  const linkedDir = mkdtempSync(join(tmpdir(), "wao-exc-scratch-"));
+  try {
+    execSync(`git worktree add "${linkedDir}" -b linked-scratch`, { cwd: repo, stdio: "ignore" });
+    // Production order: ensure the scratch rule against the SOURCE cwd, then
+    // drop a worker scratch file inside the LINKED worktree's .wao/runs/.
+    await ensureWaoScratchExclude(repo);
+    mkdirSync(join(linkedDir, ".wao", "runs"), { recursive: true });
+    writeFileSync(join(linkedDir, ".wao", "runs", "probe.mjs"), "export {};\n", "utf8");
+    const status = execSync("git status --porcelain", { cwd: linkedDir, encoding: "utf8" });
+    assert.equal(status, "", "the excluded scratch file does not dirty the worktree");
+    // And deleting it (the incident shape) also leaves the tree clean.
+    rmSync(join(linkedDir, ".wao"), { recursive: true, force: true });
+    assert.equal(execSync("git status --porcelain", { cwd: linkedDir, encoding: "utf8" }), "",
+      "worktree stays clean after the scratch tree is removed");
+  } finally {
+    try { execSync("git worktree remove --force " + JSON.stringify(linkedDir), { cwd: repo, stdio: "ignore" }); } catch {}
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(linkedDir, { recursive: true, force: true });
+  }
 });
 
 // ===== HYGIENE-01: clean source git status --porcelain byte-identical after real worktree =====

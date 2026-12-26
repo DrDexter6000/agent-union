@@ -90,7 +90,7 @@ import { proveWorkspaceRoot } from "./workspaceBinding.js";
 import { resolveCommonGitDir } from "../gitLocalExclude.js";
 // 第 265 批：只读续谱线的执行树是只读轮的私有克隆（决定 0102）。续接时按根转录
 // 记录的基点把同一路径的克隆对准/重建——用共享的克隆原语，不另写一套。
-import { WORKTREES_DIR, removeReadOnlyClone, sameRealPathIdentity } from "../isolation.js";
+import { WORKTREES_DIR, removeReadOnlyClone, sameRealPathIdentity, prepareDeliveryWorktreeScratch } from "../isolation.js";
 import { validatePersistedDispatchInputs, copyDispatchInputsIntoClone } from "../run/dispatchInputs.js";
 import { ensureCloneRootDirectory, ensurePrivateClone, provePrivateClone } from "./privateClone.js";
 import { requireRegistryHandle, lanesMergeSpecOf, modelPolicyEqual } from "../registry.js";
@@ -2132,6 +2132,16 @@ async function performContinue({
       }
     }
   } else {
+    // 交付续接：在动父树的分支之前（prepareContinuationWorktreeFn 把保留树转钉
+    // 到 wao/<childRunId>），先按 start/resume 同一份 SSOT 预建并核验 scratch
+    // 生命周期。失败撤回本轮续接占用并按既有闭集拒绝（worktree_drift）——绝不
+    // 把父树留在一个未提交的子分支上。
+    try {
+      await prepareDeliveryWorktreeScratch(worktreePath);
+    } catch {
+      await releaseLineageContinuationTurn({ runDir: resolvedRunDir, claim });
+      return refuse("worktree_drift");
+    }
     try {
       prepareContinuationWorktreeFn(worktreePath, {
         parentRunId,

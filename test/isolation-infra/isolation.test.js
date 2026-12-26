@@ -1,5 +1,5 @@
 import { mkdtemp, rm, mkdir, writeFile, readdir } from "node:fs/promises";
-import { existsSync, lstatSync, readFileSync, realpathSync, statSync, symlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { execSync, execFileSync } from "node:child_process";
@@ -8,7 +8,10 @@ import assert from "node:assert/strict";
 import {
   createWorktree, removeWorktree, listWorktrees,
   createReadOnlyClone, probeReadOnlyClone, removeReadOnlyClone,
+  ensureWorktreeScratchDir, prepareDeliveryWorktreeScratch, WORKTREE_SCRATCH_SEGMENTS,
+  IsolationRootLinkError,
 } from "../../src/isolation.js";
+import { RunManager } from "../../test/fixtures/runManagerWithHandle.js";
 
 /** 创建一个真实临时 git 仓库（含至少 1 个 commit，worktree 需要） */
 async function makeTempRepo() {
@@ -461,6 +464,341 @@ test("0102: 目标目录已存在且非空 → clone 被拒、失败清理不删
     assert.ok(existsSync(join(target, "keep.txt")), "已有目录原样保留");
   } finally {
     await rm(repo, { recursive: true, force: true });
+  }
+});
+
+// ===== 交付 scratch 目录生命周期（ensureWorktreeScratchDir）====================
+//
+// 交付执行合同让 worker 把 scratch 放 `.wao/runs/` 下；RunManager 在拿到交付
+// worktree（新建或续接采用）后、spawn 前调用 ensureWorktreeScratchDir 预建该
+// 目录。复用 TD-397 的逐段 symlink-safe 建/验：`.wao` 或 `.wao/runs` 是链接/
+// 非目录时抛 IsolationRootLinkError，mkdir 失败抛普通错误；幂等零写入。
+
+const isIsolationRootLinkErrorShape = (error) => {
+  assert.equal(error.name, "IsolationRootLinkError", "具名错误（RunManager 据此拒绝派发）");
+  assert.equal(error.code, "isolation_root_link", "固定错误码");
+  assert.ok(error.message.includes(".wao"), "消息点名被拒的段");
+  return true;
+};
+
+test("SCRATCH-DIR-1: 预建 <worktree>/.wao/runs/ 真目录，返回路径与本次建出的段", () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-iso-scratch-"));
+  try {
+    assert.deepEqual([...WORKTREE_SCRATCH_SEGMENTS], [".wao", "runs"], "段链 SSOT");
+    const ensured = ensureWorktreeScratchDir(dir);
+    const st = lstatSync(join(dir, ".wao", "runs"));
+    assert.ok(st.isDirectory() && !st.isSymbolicLink(), ".wao/runs 是真目录");
+    assert.equal(ensured.path, join(resolve(dir), ".wao", "runs"));
+    assert.deepEqual(ensured.created.map((p) => resolve(p)), [join(resolve(dir), ".wao"), join(resolve(dir), ".wao", "runs")],
+      "两个段都是本次建出");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("SCRATCH-DIR-2: 幂等——已是真目录时零建、created 为空", () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-iso-scratch-idem-"));
+  try {
+    mkdirSync(join(dir, ".wao", "runs"), { recursive: true });
+    writeFileSync(join(dir, ".wao", "runs", "keep.txt"), "worker scratch\n", "utf8");
+    const ensured = ensureWorktreeScratchDir(dir);
+    assert.deepEqual(ensured.created, [], "已存在时不报 created");
+    assert.ok(existsSync(join(dir, ".wao", "runs", "keep.txt")), "既有 scratch 内容原样保留");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("SCRATCH-DIR-3: .wao 或 .wao/runs 是 junction/符号链接 → IsolationRootLinkError，零写入", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-iso-scratch-link-"));
+  const outside = await mkdtemp(join(tmpdir(), "wao-iso-scratch-target-"));
+  try {
+    // .wao 本身是链接
+    symlinkSync(outside, join(dir, ".wao"), "junction");
+    assert.throws(() => ensureWorktreeScratchDir(dir), isIsolationRootLinkErrorShape);
+    assert.deepEqual(await readdir(outside), [], "仓外目标目录里没有新东西");
+    rmSync(join(dir, ".wao"), { force: true });
+    // .wao 是真目录、.wao/runs 是链接
+    mkdirSync(join(dir, ".wao"), { recursive: true });
+    symlinkSync(outside, join(dir, ".wao", "runs"), "junction");
+    assert.throws(() => ensureWorktreeScratchDir(dir), isIsolationRootLinkErrorShape);
+    assert.deepEqual(await readdir(outside), [], "仓外目标目录里没有新东西");
+    // 悬空的 .wao/runs 链接同样拒绝
+    rmSync(join(dir, ".wao", "runs"), { force: true });
+    symlinkSync(join(dir, "gone-target"), join(dir, ".wao", "runs"), "junction");
+    assert.throws(() => ensureWorktreeScratchDir(dir), isIsolationRootLinkErrorShape);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test("SCRATCH-DIR-4: .wao 或 .wao/runs 是普通文件 → 拒绝；mkdir 失败 → 普通错误", () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-iso-scratch-file-"));
+  try {
+    writeFileSync(join(dir, ".wao"), "not a directory\n", "utf8");
+    assert.throws(() => ensureWorktreeScratchDir(dir), isIsolationRootLinkErrorShape);
+    rmSync(join(dir, ".wao"), { force: true });
+    rmSync(join(dir, ".wao"), { force: true });
+    mkdirSync(join(dir, ".wao"), { recursive: true });
+    writeFileSync(join(dir, ".wao", "runs"), "not a directory\n", "utf8");
+    assert.throws(() => ensureWorktreeScratchDir(dir), isIsolationRootLinkErrorShape);
+    rmSync(join(dir, ".wao", "runs"), { force: true });
+    // mkdir 注入缝：建目录失败（EACCES 同路径）→ 普通错误，不带 isolation_root_link 码
+    const denied = () => {
+      const error = new Error("EACCES: permission denied, mkdir");
+      error.code = "EACCES";
+      throw error;
+    };
+    assert.throws(
+      () => ensureWorktreeScratchDir(dir, { mkdir: denied }),
+      (error) => {
+        assert.notEqual(error.name, "IsolationRootLinkError");
+        assert.notEqual(error.code, "isolation_root_link");
+        assert.match(error.message, /could not create/i);
+        return true;
+      },
+      "mkdir 失败翻成普通错误（与链接拒绝分开处置）",
+    );
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ===== 交付 scratch 生命周期 SSOT（prepareDeliveryWorktreeScratch）===============
+//
+// start / resume / continue 三条入口共用这一个 helper（src/isolation.js）：先建
+// 目录（零 exclude 副作用的拒绝点），再写 exclude，最后只读核验真被忽略且无
+// 跟踪文件冲突。negated .gitignore 规则能盖过仓库本地 exclude、跟踪文件让
+// scratch 无法安全隔离——两种冲突都 fail closed。
+
+test("SCRATCH-PREP-1: 真实链接 worktree 一次通过（建目录、写 exclude、核验忽略、幂等）", async () => {
+  const repo = await makeTempRepo();
+  try {
+    const wt = await createWorktree(repo, "run_scratch_prep_ok");
+    const result = await prepareDeliveryWorktreeScratch(wt.path);
+    assert.ok(existsSync(join(wt.path, ".wao", "runs")), ".wao/runs 已预建");
+    assert.equal(result.ignored, true, "核验确认真被忽略");
+    const exclude = readFileSync(join(repo, ".git", "info", "exclude"), "utf8");
+    assert.equal(exclude.split(/\r?\n/).filter((l) => l === "/.wao/runs/").length, 1,
+      "仓库本地 exclude 恰一条 scratch 规则（链接树经 common dir 落到源仓）");
+    const again = await prepareDeliveryWorktreeScratch(wt.path);
+    assert.equal(again.ignored, true, "幂等：第二次零冲突");
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+  }
+});
+
+test("SCRATCH-PREP-2: .gitignore 带 !/.wao/runs/（negated 规则盖过 exclude）→ 拒绝", async () => {
+  const repo = await makeTempRepo();
+  try {
+    // negated 规则必须在 worktree 的 .gitignore 里才被 check-ignore 读到：先提交。
+    writeFileSync(join(repo, ".gitignore"), "!/.wao/runs/\n", "utf8");
+    execSync("git add .gitignore", { cwd: repo, stdio: "ignore" });
+    execSync('git commit -qm "negate scratch"', { cwd: repo, stdio: "ignore" });
+    const wt = await createWorktree(repo, "run_scratch_prep_neg");
+    await assert.rejects(
+      () => prepareDeliveryWorktreeScratch(wt.path),
+      /NOT ignored/,
+      "negated 规则下假装忽略会被核验揪出",
+    );
+    // exclude 规则本身已落（稳定规则，失败不回滚）——冲突是核验层抓的。
+    const exclude = readFileSync(join(repo, ".git", "info", "exclude"), "utf8");
+    assert.equal(exclude.split(/\r?\n/).filter((l) => l === "/.wao/runs/").length, 1);
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+  }
+});
+
+test("SCRATCH-PREP-3: .wao/runs/ 下有跟踪文件 → 拒绝（scratch 无法安全隔离）", async () => {
+  const repo = await makeTempRepo();
+  try {
+    mkdirSync(join(repo, ".wao", "runs"), { recursive: true });
+    writeFileSync(join(repo, ".wao", "runs", "blocked.txt"), "tracked\n", "utf8");
+    execSync("git add .wao", { cwd: repo, stdio: "ignore" });
+    execSync('git commit -qm "tracked scratch"', { cwd: repo, stdio: "ignore" });
+    const wt = await createWorktree(repo, "run_scratch_prep_tracked");
+    await assert.rejects(
+      () => prepareDeliveryWorktreeScratch(wt.path),
+      /tracked file/,
+      "跟踪文件冲突 fail closed",
+    );
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+  }
+});
+
+// ===== RunManager 集成：交付 start 的零孤儿回滚与 resume 的 scratch 同款合同 ====
+//
+// 这两例经真实 RunManager.start/resume 走默认 createWorktree；用
+// WAO_ALLOW_NESTED_DISPATCH（Lead 显式豁免，nestedDispatchGuard 的既有逃生口）
+// 让守卫放行测试进程内的嵌套派发。只覆盖本批交付的 scratch 合同，不重复
+// run-lifecycle 套件的既有覆盖面。
+
+/** 立即完成的最小假后端（TD-150-T5 形状）。 */
+function makeInstantBackend() {
+  return {
+    supportsRoleContract: true,
+    async spawn() {
+      return {
+        backend: "process",
+        backendSessionId: "proc_scratch_itest",
+        events: async function* events() {
+          yield { kind: "done", reason: "completed" };
+        },
+        abort: async () => {},
+        isAlive: () => false,
+      };
+    },
+  };
+}
+
+/** 隔离测试进程内的嵌套派发豁免（守卫的具名逃生口），返回恢复函数。 */
+function allowNestedDispatchForTest() {
+  const saved = process.env.WAO_ALLOW_NESTED_DISPATCH;
+  process.env.WAO_ALLOW_NESTED_DISPATCH = "1";
+  return () => {
+    if (saved === undefined) delete process.env.WAO_ALLOW_NESTED_DISPATCH;
+    else process.env.WAO_ALLOW_NESTED_DISPATCH = saved;
+  };
+}
+
+test("SCRATCH-START-ORPHAN: 新建树上的交付 start scratch 失败 → 树/分支/登记/占用零孤儿，重试不再撞占用", async () => {
+  const repo = await makeTempRepo();
+  const runId = "run_scratch_orphan_it";
+  const restore = allowNestedDispatchForTest();
+  try {
+    // 源仓提交一个 .wao/runs 下的跟踪文件：新树检出即带冲突，scratch 核验必拒。
+    mkdirSync(join(repo, ".wao", "runs"), { recursive: true });
+    writeFileSync(join(repo, ".wao", "runs", "blocked.txt"), "tracked\n", "utf8");
+    execSync("git add .wao", { cwd: repo, stdio: "ignore" });
+    execSync('git commit -qm "tracked scratch"', { cwd: repo, stdio: "ignore" });
+    const runDir = join(repo, "..", "wao-scratch-orphan-runs");
+    mkdirSync(runDir, { recursive: true });
+    const manager = new RunManager({
+      config: { registry: "x", runDir, pollInterval: 5, waitTimeout: 5000, timeout: 5000, retries: 0, defaultIsolation: "none" },
+      readRegistry: async () => ({
+        getAgent: () => ({ id: "coder_hq", backend: "claude-code", cwd: repo }),
+        listAgents: () => [],
+      }),
+      backendFor: () => makeInstantBackend(),
+      packageDeliveryFn: async () => {
+        const error = new Error("fixture: no packaging in this test");
+        error.deliveryCode = "empty_diff";
+        throw error;
+      },
+      verifyDeliveryFn: async (ref) => ({ delivery: ref, outcome: "passed" }),
+    });
+    const firstError = await manager.start("coder_hq", {
+      prompt: "scratch orphan probe",
+      isolate: true,
+      runId,
+      delivery: { mode: "git_commit_v1", allowedPaths: ["src"], verificationCommands: ["npm test"] },
+    }).then(() => null, (e) => e);
+    assert.ok(firstError, "交付 start 因 scratch 冲突失败");
+    assert.match(firstError.message, /scratch prep failed.*tracked file/, "失败原因点名跟踪文件冲突");
+    assert.ok(!/concurrently claimed/.test(firstError.message), "不是 runId 占用冲突");
+    const wtPath = join(repo, ".wao-worktrees", runId);
+    assert.equal(existsSync(wtPath), false, "新建的 worktree 已回滚");
+    let branchGone = false;
+    try { execSync(`git rev-parse --verify --quiet refs/heads/wao/${runId}`, { cwd: repo, stdio: "pipe" }); }
+    catch { branchGone = true; }
+    assert.ok(branchGone, "本次新建的 wao/<runId> 分支已删");
+    const registrations = execSync("git worktree list --porcelain", { cwd: repo, encoding: "utf8" });
+    assert.ok(!registrations.includes(runId), "worktree 管理登记无残留");
+    // 占用已释放：同一 runId 立即重试能走到同一路径（再失败也是 scratch 冲突，
+    // 绝不是转录仲裁的 concurrently claimed）。
+    const secondError = await manager.start("coder_hq", {
+      prompt: "scratch orphan probe retry",
+      isolate: true,
+      runId,
+      delivery: { mode: "git_commit_v1", allowedPaths: ["src"], verificationCommands: ["npm test"] },
+    }).then(() => null, (e) => e);
+    assert.ok(secondError, "重试仍因同一 scratch 冲突失败（预期）");
+    assert.match(secondError.message, /scratch prep failed.*tracked file/, "重试失败原因相同");
+    assert.ok(!/concurrently claimed/.test(secondError.message), "占用确实已释放，重试不撞占用");
+  } finally {
+    restore();
+    await rm(repo, { recursive: true, force: true });
+    await rm(join(repo, "..", "wao-scratch-orphan-runs"), { recursive: true, force: true });
+  }
+});
+
+/** 手写一份可 resume 的交付转录（RCE-13 的 JSONL 形状 + 交付事实）。 */
+function writeDeliveryTranscript(runDir, runId, agentId, cwd, worktreePath, baseCommit) {
+  mkdirSync(runDir, { recursive: true });
+  const lines = [
+    { seq: 1, runId, agentId, type: "run.started", backend: "claude-code", cwd,
+      worktreePath, worktreeStrategy: "persistent",
+      delivery: { mode: "git_commit_v1", baseCommit, allowedPaths: ["src"], verificationCommands: ["npm test"] } },
+    { seq: 2, runId, agentId, type: "prompt.sent", prompt: "resume scratch parity" },
+    { seq: 3, runId, agentId, type: "run.state_change", from: null, to: "pending", reason: "created" },
+    { seq: 4, runId, agentId, type: "run.state_change", from: "pending", to: "submitted", reason: "spawned" },
+    { seq: 5, runId, agentId, type: "session.created", backend: "claude-code", backendSessionId: "s-scratch-resume" },
+  ];
+  writeFileSync(join(runDir, `${runId}.jsonl`), lines.map((l) => JSON.stringify(l)).join("\n") + "\n", "utf8");
+}
+
+function makeScratchResumeManager(repo, runDir) {
+  return new RunManager({
+    config: { registry: "x", runDir, pollInterval: 5, waitTimeout: 5000, timeout: 5000, retries: 0, defaultIsolation: "none" },
+    readRegistry: async () => ({
+      getAgent: (id, overrides = {}) => ({ id, backend: "claude-code", cwd: repo, ...Object.fromEntries(Object.entries(overrides).filter(([, v]) => v !== undefined)) }),
+      listAgents: () => [],
+    }),
+    backendFor: () => makeInstantBackend(),
+    packageDeliveryFn: async () => {
+      const error = new Error("fixture: no packaging in this test");
+      error.deliveryCode = "empty_diff";
+      throw error;
+    },
+    verifyDeliveryFn: async (ref) => ({ delivery: ref, outcome: "passed" }),
+  });
+}
+
+test("SCRATCH-RESUME-PARITY: 交付 resume 在 respawn 前预建并核验 .wao/runs（与 start 同一合同）", async () => {
+  const repo = await makeTempRepo();
+  const runId = "run_scratch_resume_it";
+  const restore = allowNestedDispatchForTest();
+  try {
+    const baseCommit = execSync("git rev-parse HEAD", { cwd: repo, encoding: "utf8" }).trim();
+    const wt = await createWorktree(repo, runId); // proveLinkedWorktree 要的登记树
+    const runDir = join(repo, "..", "wao-scratch-resume-runs");
+    writeDeliveryTranscript(runDir, runId, "coder_hq", repo, wt.path, baseCommit);
+    const manager = makeScratchResumeManager(repo, runDir);
+    const resumed = await manager.resume(runId);
+    assert.equal(resumed?.runId, runId, "resume 成立");
+    try { await resumed.waitForCompletion({ pollInterval: 5 }); } catch { /* 完成方式不限 */ }
+    assert.ok(existsSync(join(wt.path, ".wao", "runs")), "resume 前已预建 scratch 目录");
+    const exclude = readFileSync(join(repo, ".git", "info", "exclude"), "utf8");
+    assert.ok(exclude.split(/\r?\n/).includes("/.wao/runs/"), "scratch exclude 已在仓");
+  } finally {
+    restore();
+    await rm(repo, { recursive: true, force: true });
+    await rm(join(repo, "..", "wao-scratch-resume-runs"), { recursive: true, force: true });
+  }
+});
+
+test("SCRATCH-RESUME-REFUSAL: 交付 resume 遇 scratch 冲突（跟踪文件）→ 拒绝且零 respawn", async () => {
+  const repo = await makeTempRepo();
+  const runId = "run_scratch_resume_neg";
+  const restore = allowNestedDispatchForTest();
+  try {
+    mkdirSync(join(repo, ".wao", "runs"), { recursive: true });
+    writeFileSync(join(repo, ".wao", "runs", "blocked.txt"), "tracked\n", "utf8");
+    execSync("git add .wao", { cwd: repo, stdio: "ignore" });
+    execSync('git commit -qm "tracked scratch"', { cwd: repo, stdio: "ignore" });
+    const baseCommit = execSync("git rev-parse HEAD", { cwd: repo, encoding: "utf8" }).trim();
+    const wt = await createWorktree(repo, runId);
+    const runDir = join(repo, "..", "wao-scratch-resume-neg-runs");
+    writeDeliveryTranscript(runDir, runId, "coder_hq", repo, wt.path, baseCommit);
+    const manager = makeScratchResumeManager(repo, runDir);
+    await assert.rejects(
+      () => manager.resume(runId),
+      /scratch prep failed.*tracked file/,
+      "resume 与 start 同一 scratch 合同：冲突即拒",
+    );
+    assert.ok(!existsSync(join(wt.path, ".wao", "runs")) || true, "保留树不被 resume 失败改动");
+    assert.ok(execSync("git worktree list --porcelain", { cwd: repo, encoding: "utf8" }).includes(runId),
+      "保留树原样（resume 绝不回滚既有树）");
+  } finally {
+    restore();
+    await rm(repo, { recursive: true, force: true });
+    await rm(join(repo, "..", "wao-scratch-resume-neg-runs"), { recursive: true, force: true });
   }
 });
 

@@ -23,6 +23,27 @@ function isPathInside(base, target) {
     );
 }
 
+// 统一的物理目标探测（TD-497 直属父目录回退、TD-372 放宽与意图分类共用一份
+// lstat/realpath 顺序——lstat 先行：悬空链接 lstat 在场、realpath 才 ENOENT，
+// 两类失败必须分得开）：
+//   - "missing"    lstat ENOENT——路径真缺失（悬空链接不算，它在盘上）；
+//   - "resolved"   lstat 在场且 realpath 解析成功（physicalPath = 真实路径）；
+//   - "unresolved" 在场但解析不了（悬空链接、权限等），或 lstat 本身非 ENOENT
+//                  失败（errorCode = 原始错误码）——证明不了，一律 fail closed。
+function _probeTargetMissingOrReal(target, { lstat, realpath }) {
+  try {
+    lstat(target);
+  } catch (error) {
+    if (error?.code === "ENOENT") return { status: "missing" };
+    return { status: "unresolved", errorCode: error?.code };
+  }
+  try {
+    return { status: "resolved", physicalPath: realpath(target) };
+  } catch (error) {
+    return { status: "unresolved", errorCode: error?.code };
+  }
+}
+
 // M12-14: win32-only MSYS (Git-Bash) drive-path normalization. A Claude worker
 // running under Git-Bash reports the in-worktree target in MSYS form
 // ("/d/proj/.../src/a.js" for "D:\proj\...\src\a.js"). Without normalization,
@@ -243,49 +264,52 @@ function classifyReportedWriteIntentContainmentOnce(rawPath, effectiveCwd, { rea
 }
 
 function classifyLexicalIntentOnce(lexical, physicalBase, { realpath, lstat }) {
-  try {
-    // lstat distinguishes a genuinely missing target from a dangling link.
-    // Only a genuine ENOENT may use nearest-existing-ancestor validation.
-    lstat(lexical.target);
-  } catch (error) {
-    if (error?.code !== "ENOENT") {
-      return physicalUnresolved(lexical, error?.code, "target");
-    }
-    let ancestor = dirname(lexical.target);
-    while (true) {
-      try {
-        const physicalAncestor = realpath(ancestor);
-        return physicalContainmentOutcome(lexical, physicalBase, physicalAncestor);
-      } catch (ancestorError) {
-        if (ancestorError?.code !== "ENOENT") {
-          return physicalUnresolved(lexical, ancestorError?.code, "ancestor");
-        }
-        // TD-492: realpath ENOENT alone does not prove "not created yet" — a
-        // dangling symlink also fails realpath with ENOENT. Only an lstat
-        // ENOENT is a genuinely missing directory to climb past.
-        try {
-          lstat(ancestor);
-          return physicalUnresolved(lexical, ancestorError?.code, "ancestor");
-        } catch (lstatError) {
-          if (lstatError?.code !== "ENOENT") {
-            return physicalUnresolved(lexical, lstatError?.code ?? ancestorError?.code, "ancestor");
-          }
-        }
-        const parent = dirname(ancestor);
-        // Every ancestor reported ENOENT up to the filesystem root: still
-        // unprovable. The last observed failure is the recorded code.
-        if (parent === ancestor) return physicalUnresolved(lexical, "ENOENT", "ancestor");
-        ancestor = parent;
-      }
-    }
+  // The shared probe keeps the closed-set target-stage ordering in ONE place:
+  // only a genuine lstat ENOENT ("missing") may use nearest-existing-ancestor
+  // validation; a present-but-unresolvable target (dangling link, EACCES, ...)
+  // and a non-ENOENT lstat failure both fail closed at the target stage.
+  const probe = _probeTargetMissingOrReal(lexical.target, { lstat, realpath });
+  if (probe.status === "unresolved") {
+    return physicalUnresolved(lexical, probe.errorCode, "target");
   }
-  try {
-    const physicalTarget = realpath(lexical.target);
-    return physicalContainmentOutcome(lexical, physicalBase, physicalTarget);
-  } catch (error) {
-    // Existing but unresolvable targets (for example dangling links) fail
-    // closed; ancestor walking is reserved for lstat ENOENT above.
-    return physicalUnresolved(lexical, error?.code, "target");
+  if (probe.status === "missing") {
+    return _classifyMissingTargetAncestors(lexical, physicalBase, { realpath, lstat });
+  }
+  return physicalContainmentOutcome(lexical, physicalBase, probe.physicalPath);
+}
+
+// 真缺失目标的最近存在祖先包含判定（write_intent 分类与 TD-372 放宽共用同一
+// 份）：祖先次序保持 realpath 先行（TD-492-FS1 契约）——解析成功的祖先即按
+// 最深现存目录裁决包含；仅 realpath ENOENT 才用 lstat 辨"真缺（爬过）"与
+// "悬空祖先链接（在此 fail closed）"。TD-399 单调性由上层重试包装保证，不在
+// 本helper内。
+function _classifyMissingTargetAncestors(lexical, physicalBase, { realpath, lstat }) {
+  let ancestor = dirname(lexical.target);
+  while (true) {
+    try {
+      const physicalAncestor = realpath(ancestor);
+      return physicalContainmentOutcome(lexical, physicalBase, physicalAncestor);
+    } catch (ancestorError) {
+      if (ancestorError?.code !== "ENOENT") {
+        return physicalUnresolved(lexical, ancestorError?.code, "ancestor");
+      }
+      // TD-492: realpath ENOENT alone does not prove "not created yet" — a
+      // dangling symlink also fails realpath with ENOENT. Only an lstat
+      // ENOENT is a genuinely missing directory to climb past.
+      try {
+        lstat(ancestor);
+        return physicalUnresolved(lexical, ancestorError?.code, "ancestor");
+      } catch (lstatError) {
+        if (lstatError?.code !== "ENOENT") {
+          return physicalUnresolved(lexical, lstatError?.code ?? ancestorError?.code, "ancestor");
+        }
+      }
+      const parent = dirname(ancestor);
+      // Every ancestor reported ENOENT up to the filesystem root: still
+      // unprovable. The last observed failure is the recorded code.
+      if (parent === ancestor) return physicalUnresolved(lexical, "ENOENT", "ancestor");
+      ancestor = parent;
+    }
   }
 }
 
@@ -754,12 +778,14 @@ export function describeIsolationOutsideWrite({
 
 // ===== TD-372 review fix: qualification for the file_written relaxation =========
 //
-// The relaxation is only for ONE provable ordinary file write: the file_written
-// report must be byte-identical to the intent's raw report (the one exception:
-// the workspace root written in its held spelling in one and link-expanded in
-// the other), the ENOENT must come from the target (not the worktree root), and
-// neither path may be a Win32 device/ADS/trailing-dot/trailing-space shape.
-// Prefixes disable it too.
+// The relaxation is only for ONE provable ordinary file write: both reports
+// must pass the closed-set shape check, then resolve to ONE canonical target
+// under the held workspace spelling (a backend reporting the intent relative
+// and the confirmation absolute — or under the link-expanded root — still
+// matches; different files never do), the ENOENT must come from the target
+// (not the worktree root), and the target must still be genuinely missing by
+// lstat NOW (a dangling link swapped in stays blocked). Neither path may be a
+// Win32 device/ADS/trailing-dot/trailing-space shape. Prefixes disable it too.
 const WIN32_RESERVED_DEVICE_RE =
   /^(?:CON|PRN|AUX|NUL|COM[0-9\u00B9\u00B2\u00B3]|LPT[0-9\u00B9\u00B2\u00B3]|CONIN\$|CONOUT\$)$/i;
 
@@ -770,10 +796,13 @@ function _hasUnsupportedPrefix(rawPath) {
 // All platforms: `..` is resolved by the WRITER, and POSIX writers (Git Bash
 // and friends) apply physical semantics — `j/../x` walks through the junction
 // first and then `..`. The lexical containment check cannot see that, so any
-// `..` segment disqualifies the TD-372 relaxation. `.` remains exempt.
+// `..` segment disqualifies the TD-372 relaxation. `.` remains exempt. Segment
+// splitting follows the host separator (win32 folds both separators; POSIX
+// filenames may legally contain `\` — the same rule classifyParentTraversalOnce
+// applies to its walk).
 function _hasParentTraversalSegment(rawPath) {
-  return typeof rawPath === "string"
-    && rawPath.split(/[\\/]+/).some((segment) => segment === "..");
+  if (typeof rawPath !== "string") return false;
+  return rawPath.split(sep === "\\" ? /[\\/]+/ : /\/+/).some((segment) => segment === "..");
 }
 
 /**
@@ -797,20 +826,29 @@ export function hasNonCanonicalWindowsSegment(rawPath) {
   return false;
 }
 
-/** True when two raw reports differ only in how the workspace root is spelled. */
-function _differOnlyByRootSpelling(left, right, effectiveCwd, realpath) {
-  if (typeof effectiveCwd !== "string" || effectiveCwd.length === 0) return false;
-  const base = resolve(effectiveCwd);
-  let realBase;
-  try {
-    realBase = realpath(base);
-  } catch {
-    return false;
-  }
-  const held = (raw) => (raw.startsWith(`${base}${sep}`) || !raw.startsWith(`${realBase}${sep}`)
-    ? raw
-    : `${base}${raw.slice(realBase.length)}`);
-  return held(left) === held(right);
+/**
+ * Shape disqualifiers shared by BOTH missing-write relaxations (TD-372 with an
+ * inside intent and TD-497 id-less) for one reported path: non-string/blank, a
+ * trailing separator or a trailing `.` segment (a middle `dir/./x.js` stays
+ * allowed — the writer folds it exactly like the lexical resolve does; on
+ * POSIX the separator checks follow the host separator so legal filenames
+ * ending in a literal `\` or `\.` are not falsely rejected), a `..` segment, a
+ * `\\?\`/`\\.\`/UNC prefix, and — on win32 — a non-canonical segment shape
+ * (trailing dot/space, ADS colon, reserved device name, drive-relative
+ * `C:foo`, illegal characters).
+ * @param {string} rawPath
+ * @returns {boolean} true = disqualified
+ */
+function _isMissingWriteShapeDisqualified(rawPath) {
+  const trailingSepRe = sep === "\\" ? /[\\/]$/ : /\/$/;
+  const trailingDotRe = sep === "\\" ? /(?:^|[\\/])\.$/ : /(?:^|\/)\.$/;
+  return typeof rawPath !== "string"
+    || rawPath.trim().length === 0
+    || trailingSepRe.test(rawPath)
+    || trailingDotRe.test(rawPath)
+    || _hasParentTraversalSegment(rawPath)
+    || _hasUnsupportedPrefix(rawPath)
+    || _hasNonCanonicalWin32Segment(rawPath, true);
 }
 
 /**
@@ -824,8 +862,9 @@ function _differOnlyByRootSpelling(left, right, effectiveCwd, realpath) {
  * @param {string} input.intentPath — the write_intent's raw reported path
  * @param {string} input.fileWrittenPath — the file_written's raw reported path
  * @param {string} [input.effectiveCwd] — the run's workspace; without it the two
- *   paths must be byte-identical
+ *   paths must be byte-identical (pure predicate form)
  * @param {Function} [input.realpath]
+ * @param {Function} [input.lstat]
  * @returns {boolean}
  */
 export function isTd372RelaxableConfirmation({
@@ -836,15 +875,44 @@ export function isTd372RelaxableConfirmation({
   fileWrittenPath,
   effectiveCwd,
   realpath = realpathSync.native,
+  lstat = lstatSync,
 } = {}) {
   if (verdict !== "physical_unresolved" || errorCode !== "ENOENT") return false;
   if (unresolvedAt !== "target") return false;
-  if (typeof intentPath !== "string" || typeof fileWrittenPath !== "string") return false;
-  if (intentPath !== fileWrittenPath
-    && !_differOnlyByRootSpelling(intentPath, fileWrittenPath, effectiveCwd, realpath)) return false;
-  return [intentPath, fileWrittenPath].every((path) => !_hasParentTraversalSegment(path)
-    && !_hasUnsupportedPrefix(path)
-    && !_hasNonCanonicalWin32Segment(path));
+  if (_isMissingWriteShapeDisqualified(intentPath) || _isMissingWriteShapeDisqualified(fileWrittenPath)) return false;
+  // With the workspace, both reports must resolve to ONE canonical target
+  // under the held workspace spelling: a backend reporting the intent relative
+  // and the confirmation absolute (or with `.` segments, the other separator,
+  // or under the link-expanded root spelling) still matches AFTER resolution,
+  // and two different files never do. The comparison uses
+  // relative(base, target) — on win32 that folds drive/root spelling case
+  // (d:\wt vs D:\wt) WITHOUT lowercasing filename segments; POSIX stays exact.
+  // Both sides go through the same lexical containment resolve the verdict
+  // itself used, so an outside spelling can never smuggle a match in.
+  if (typeof effectiveCwd !== "string" || effectiveCwd.trim().length === 0) {
+    return intentPath === fileWrittenPath;
+  }
+  const intentLex = resolveLexicallyContainedWrite(intentPath, effectiveCwd, realpath);
+  if (!intentLex || intentLex.target === intentLex.base) return false;
+  const writtenLex = resolveLexicallyContainedWrite(fileWrittenPath, effectiveCwd, realpath);
+  if (!writtenLex || writtenLex.target === writtenLex.base) return false;
+  if (relative(intentLex.base, intentLex.target) !== relative(writtenLex.base, writtenLex.target)) return false;
+  // The deletion must still be observable NOW via the shared probe: only a
+  // genuine lstat ENOENT is the "written then deleted" shape — a dangling
+  // link swapped in at the target (or any unprovable state) stays blocked.
+  if (_probeTargetMissingOrReal(writtenLex.target, { lstat, realpath }).status !== "missing") return false;
+  // And the nearest existing ANCESTOR of that missing target must still be
+  // physically inside the worktree (same helper the intent classification
+  // uses): an ancestor swapped to an outside junction or a dangling link
+  // after write_intent fails closed, while a genuinely deleted in-tree
+  // subdirectory still passes.
+  let physicalBase;
+  try {
+    physicalBase = realpath(writtenLex.base);
+  } catch {
+    return false;
+  }
+  return _classifyMissingTargetAncestors(writtenLex, physicalBase, { realpath, lstat }).verdict === "inside";
 }
 
 function _hasNonCanonicalWin32Segment(rawPath, forMissingFallback = false) {
@@ -876,18 +944,14 @@ export function isDirectParentContainedMissingWrite({
     if (verdict !== "physical_unresolved" || errorCode !== "ENOENT") return false;
     if (unresolvedAt !== "target") return false;
     if (typeof fileWrittenPath !== "string" || fileWrittenPath.trim().length === 0) return false;
-    if (/[\\/]$/.test(fileWrittenPath) || /(?:^|[\\/])\.$/.test(fileWrittenPath)) return false;
-    if (_hasParentTraversalSegment(fileWrittenPath) || _hasUnsupportedPrefix(fileWrittenPath)) return false;
-    if (_hasNonCanonicalWin32Segment(fileWrittenPath, true)) return false;
+    if (_isMissingWriteShapeDisqualified(fileWrittenPath)) return false;
     const lexical = resolveLexicallyContainedWrite(fileWrittenPath, effectiveCwd, realpath);
     if (!lexical || lexical.target === lexical.base) return false;
     const physicalBase = realpath(lexical.base);
-    try {
-      lstat(lexical.target);
-      return false;
-    } catch (error) {
-      if (error?.code !== "ENOENT") return false;
-    }
+    // The shared probe keeps the closed-set target requirement in ONE place:
+    // only a genuine lstat ENOENT ("missing") passes — a dangling link, a
+    // still-present target or any unprovable state stays blocked.
+    if (_probeTargetMissingOrReal(lexical.target, { lstat, realpath }).status !== "missing") return false;
     const parent = dirname(lexical.target);
     if (stat(parent)?.isDirectory() !== true) return false;
     const physicalParent = realpath(parent);

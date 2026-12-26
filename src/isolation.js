@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync, unlinkSync } from "node:fs";
 import { isValidRunId, gitChildEnv, gitProbeEnv, isCanonicalCommitId } from "./delivery.js";
-import { ensureWaoWorktreeExclude } from "./gitLocalExclude.js";
+import { ensureWaoWorktreeExclude, ensureWaoScratchExclude } from "./gitLocalExclude.js";
 import { fileNameKey, sameDirectory } from "./platform/sameDirectory.js";
 
 /**
@@ -159,6 +159,35 @@ function removeEmptyLeafDir(leafPath) {
   try {
     if (readdirSync(leafPath).length === 0) rmdirSync(leafPath);
   } catch { /* 尽力：非空、已被别人动过、读不出都不删 */ }
+}
+
+// ===== 交付 worker 的 scratch 目录生命周期 ===================================
+//
+// 交付执行合同让 worker 把 scratch 放在 `.wao/runs/` 下。控制面必须在 worker
+// 起跑前就把这段生命周期建好，否则 worker 自己建/删 `.wao/` 会撞上 TD-497 的
+// 直属父目录包含检查（.wao/runs/ 本身没了 → fail closed）。
+
+/** worktree 内 scratch 目录的段链（`.wao` → `runs`），逐段建/验。 */
+export const WORKTREE_SCRATCH_SEGMENTS = Object.freeze([".wao", "runs"]);
+
+/**
+ * 逐段保证 `<worktreePath>/.wao/runs/` 是真目录（symlink-safe，同
+ * ensureRealDirectorySegments：在盘上就必须是真目录，绝不顺着链接建到别处）。
+ * `.wao` 或 `.wao/runs` 是符号链接/junction 时抛 IsolationRootLinkError，
+ * mkdir 失败（EACCES 等）抛普通错误——调用方（RunManager）在 run.started 前
+ * 按既有交付失败路径处置。幂等：已是真目录时零写入。
+ *
+ * createWorktree 保持纯 git worktree 原语不动；本函数由 RunManager 在拿到
+ * worktree（新建或 reuseWorktree 续接）之后、spawn 之前调用。
+ *
+ * @param {string} worktreePath 交付 worktree 的路径
+ * @param {{mkdir?: Function}} [opts] mkdir 测试缝（缺省 mkdirSync）
+ * @returns {{path: string, created: string[]}} created = 本次调用建出的段目录
+ */
+export function ensureWorktreeScratchDir(worktreePath, { mkdir } = {}) {
+  const ensured = ensureRealDirectorySegments(worktreePath, WORKTREE_SCRATCH_SEGMENTS, { mkdir });
+  if (!ensured.ok) throwIsolationRootFailure(ensured);
+  return { path: ensured.path, created: ensured.created };
 }
 
 /**
@@ -1408,11 +1437,19 @@ function parseWorktreeList(porcelain) {
   return entries;
 }
 
-function isGitRepo(cwd) {
+/**
+ * cwd 是否一个可用的 git 仓库（`git rev-parse --git-dir` 成功）。createWorktree /
+ * createReadOnlyClone 的入口守卫；prepareDeliveryWorktreeScratch 也用它决定是否
+ * 写 scratch exclude。探测用 gitProbeEnv：继承来的 GIT_DIR/GIT_WORK_TREE 等定位
+ * 变量不能劫持"这个目录自己是不是仓库"的回答。
+ * @param {string} cwd
+ * @returns {boolean}
+ */
+export function isGitRepo(cwd) {
   try {
     execFileSync("git", ["rev-parse", "--git-dir"], {
       cwd,
-      env: gitChildEnv(),
+      env: gitProbeEnv(),
       stdio: "pipe",
       windowsHide: true,
     });
@@ -1420,4 +1457,65 @@ function isGitRepo(cwd) {
   } catch {
     return false;
   }
+}
+
+// ===== 交付 scratch 生命周期的唯一入口（start / resume / continue 共用）========
+//
+// 交付执行合同让 worker 把 scratch 放 `<worktree>/.wao/runs/` 下。本helper在
+// worker 起跑/重跑/续接前把这段生命周期一次建好并核验，调用方（RunManager 的
+// start/resume、runContinue 的交付续接）不再各拼一份：
+//   1. 先逐段建/验 `.wao/runs` 真目录（链接/非目录在动 exclude 之前就具名拒绝
+//      ——失败时零 exclude 副作用）；
+//   2. worktree 自己是 git 仓库时（链接工作树经 --git-common-dir 落到同一份
+//      仓库级 exclude，agent.cwd 在不在都正确）：写 `/.wao/runs/` 稳定规则；
+//   3. 只读核验 scratch 真被忽略且没有跟踪文件冲突——negated .gitignore 规则
+//      （如 `!/.wao/runs/`）能盖过仓库本地 exclude，跟踪文件让 scratch 无法
+//      安全隔离；两种冲突都 fail closed 抛错，绝不假装忽略。
+/**
+ * @param {string} worktreePath 交付 worktree 的路径（anchor 一律是它自己）
+ * @param {{mkdir?: Function}} [opts] mkdir 测试缝（透传 ensureWorktreeScratchDir）
+ * @returns {Promise<{path: string, created: string[], ignored: boolean}>}
+ */
+export async function prepareDeliveryWorktreeScratch(worktreePath, { mkdir } = {}) {
+  const ensured = ensureWorktreeScratchDir(worktreePath, { mkdir });
+  if (!isGitRepo(worktreePath)) {
+    return { path: ensured.path, created: ensured.created, ignored: false };
+  }
+  await ensureWaoScratchExclude(worktreePath);
+  let trackedScratch;
+  try {
+    trackedScratch = execFileSync("git", ["--no-optional-locks", "ls-files", "--", ".wao/runs"], {
+      cwd: worktreePath,
+      env: gitProbeEnv(),
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      windowsHide: true,
+    }).trim();
+  } catch (error) {
+    throw new Error(`scratch prep failed: git ls-files under .wao/runs/ is unreadable: ${error?.message ?? error}`);
+  }
+  if (trackedScratch.length > 0) {
+    throw new Error(
+      `scratch prep failed: .wao/runs/ contains ${trackedScratch.split(/\r?\n/).filter((l) => l.length > 0).length} `
+        + "tracked file(s) — worker scratch cannot be isolated safely; untrack or remove them before dispatching",
+    );
+  }
+  let ignored = true;
+  try {
+    execFileSync("git", ["check-ignore", "-q", "--", ".wao/runs/.wao-scratch-probe"], {
+      cwd: worktreePath,
+      env: gitProbeEnv(),
+      stdio: ["ignore", "ignore", "ignore"],
+      windowsHide: true,
+    });
+  } catch {
+    ignored = false;
+  }
+  if (!ignored) {
+    throw new Error(
+      "scratch prep failed: .wao/runs/ is NOT ignored (a negated rule such as !/.wao/runs/ in .gitignore may "
+        + "override the repository-local exclude) — refusing to dispatch delivery scratch onto a tracked surface",
+    );
+  }
+  return { path: ensured.path, created: ensured.created, ignored: true };
 }

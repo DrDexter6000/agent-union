@@ -8,6 +8,7 @@ import { projectFactFromCwd, identifyProjectFromCwd, productionProjectIo } from 
 import { resolveRunDirForWrite, readFirstProjectFact, resolveTranscriptPath, claimRunIdForWrite, releaseRunIdClaim, claimAgeMs, projectFactForWrite, TranscriptResolutionError } from "./projectBuckets.js";
 import {
   createWorktree, createReadOnlyClone, removeWorktree, removeReadOnlyClone,
+  prepareDeliveryWorktreeScratch,
   ISOLATION_ROOT_LINK_CODE,
   LEAD_WORKSPACE_CLONE_NAME_RE, LEAD_WORKSPACE_STORE_DIR, leadWorkspaceCloneRootPath,
   proveCloneLeafIdentity, sameRealPathIdentity, provePrivateClone,
@@ -1180,6 +1181,43 @@ export class RunManager {
       }
     }
 
+    // 交付 scratch 生命周期（SSOT：isolation.prepareDeliveryWorktreeScratch，与
+    // resume/runContinue 同一份）：交付执行合同让 worker 把 scratch 放在
+    // `.wao/runs/` 下，spawn 前预建目录、写 exclude 并只读核验真被忽略。失败
+    // 发生在 run.started 之前：
+    //   - 新建树（!reuseWorktree）：只回滚本次刚建的东西——removeWorktree（含
+    //     本树管理条目，不做仓库级 prune）+ 只删本次新建的 wao/<runId> 分支，
+    //     清理自身的失败并入报错（绝不静默吞掉），然后释放中心 runId 占用；
+    //   - reuseWorktree 续接：树与分支都是既有的，绝不回滚，只释放占用后抛出。
+    // 清理完成后按 dispatchInputs 同款纪律执行。
+    if (delivery && worktreeInfo) {
+      try {
+        await prepareDeliveryWorktreeScratch(effectiveCwd);
+      } catch (error) {
+        let cleanupNote = "";
+        if (!reuseWorktree) {
+          try {
+            await removeWorktree(worktreeInfo.path);
+            execFileSync("git", ["branch", "-D", "--", worktreeInfo.branch], {
+              cwd: agent.cwd,
+              env: gitChildEnv(),
+              stdio: "pipe",
+              windowsHide: true,
+            });
+          } catch (cleanupError) {
+            cleanupNote = ` (scratch rollback also failed: ${cleanupError.message})`;
+          }
+        }
+        if (claimedSelfRun) releaseRunIdClaim(dir, finalRunId, { nonce: claimNonceSelf });
+        const wrapped = new Error(
+          `delivery worktree scratch preparation failed: ${error.message}${cleanupNote}`,
+          { cause: error },
+        );
+        if (error?.code) wrapped.code = error.code;
+        throw wrapped;
+      }
+    }
+
     // 派发输入：私有克隆建好（或采用）之后，把参考文件拷进克隆的 .wao-inputs/ 并写克隆自己的
     // exclude。失败（文件在派发到起跑之间变了、克隆里写不进）= 零转录的拒绝：新建的克隆
     // 当场删掉，中心 runId 占用释放，worker 不会在缺参考图的情况下起跑。
@@ -1771,6 +1809,11 @@ export class RunManager {
         // Validation failed — do not spawn/attach
         return null;
       }
+      // 交付 resume 与新建 start 的 scratch 合同同款（SSOT 同一 helper）：树已证明，
+      // 在回到 submitted / respawn 之前预建并核验 `.wao/runs` 生命周期；失败抛出
+      // 即拒绝 resume（fail closed，零转录写入、零 spawn），与上方 ephemeral/只读
+      // 树缺失的具名拒绝同方向。
+      await prepareDeliveryWorktreeScratch(deliveryContext.worktreePath);
     }
 
     // TD-103 audit: for delivery runs, the agent cwd must be the worktree path,
