@@ -1787,6 +1787,64 @@ test("TD-494: formatScopedHelp——归一/最长前缀/回退（精确匹配）
   assert.equal(scoped(["frobnicate"]), HELP_TEXT);
 });
 
+test("批1: formatScopedHelp——命名空间行与裸命令行双兼容（行形调整不静默退整页）", () => {
+  // 批 2 会调整 HELP_TEXT 的行形（命名空间行 ↔ 裸命令行）。本用例用 helpText
+  // 注入缝钉住：wao 命名空间子命令在两种行形下都能精准命中，且用户写法优先——
+  // 局部帮助不得静默退回整页。
+  const scoped = (argv, text = HELP_TEXT) => formatScopedHelp(argv, WAO_SUBCOMMANDS, text);
+  const FOOTER = "\n\n完整帮助：wao --help\n";
+
+  // ① 裸命令行形（批 2 的目标形态）：裸输入与命名空间输入都命中裸行。
+  const bareHelp = [
+    "Agent Union (au)",
+    "",
+    "Commands:",
+    "  doctor [--cwd DIR] [--registry FILE] [--format json]   # 环境体检",
+    "  init [--cwd DIR]",
+    "  decision add --title T [--body B | --body-file F] [--cwd DIR]",
+    "  decision list [--format json] [--cwd DIR]",
+    "",
+    "Notes:",
+    "  - full help: au --help",
+  ].join("\n");
+  assert.equal(
+    scoped(["doctor"], bareHelp),
+    `  doctor [--cwd DIR] [--registry FILE] [--format json]   # 环境体检${FOOTER}`,
+    "裸输入命中裸行",
+  );
+  assert.equal(
+    scoped(["wao", "doctor"], bareHelp),
+    scoped(["doctor"], bareHelp),
+    "命名空间输入没有命名空间行时落回裸行（同一页）",
+  );
+  const decisionBare = scoped(["wao", "decision"], bareHelp);
+  assert.equal(decisionBare.includes("  decision add --title T"), true);
+  assert.equal(decisionBare.includes("  decision list"), true);
+  assert.ok(!decisionBare.includes("  doctor"), "decision 族不带入 doctor 行");
+  // 命名空间重复写法收拢照旧在裸行形下生效。
+  assert.equal(scoped(["wao", "wao", "init"], bareHelp).includes("  init [--cwd DIR]"), true);
+
+  // ② 两种行形并存：用户写法优先——裸输入取裸行，命名空间输入取命名空间行。
+  const bothHelp = [
+    "Commands:",
+    "  doctor [--cwd DIR]   # bare",
+    "  wao doctor [--cwd DIR]   # namespaced",
+  ].join("\n");
+  assert.match(scoped(["doctor"], bothHelp), /# bare/, "裸输入优先取裸行");
+  assert.match(scoped(["wao", "doctor"], bothHelp), /# namespaced/, "命名空间输入优先取命名空间行");
+
+  // ③ 真实 HELP_TEXT（今天的命名空间行形）：裸输入先查裸行、没命中再查命名
+  //    空间行——行为与旧归一等价（wao doctor --help 与 doctor --help 同页）。
+  const realDoctor = scoped(["doctor"]);
+  assert.equal(realDoctor.includes("  wao doctor [--cwd DIR]"), true);
+  assert.equal(realDoctor.endsWith(FOOTER), true, "匹配行 + 提示行收尾");
+  assert.equal(scoped(["wao", "doctor"]), realDoctor, "真实帮助页两种写法同页");
+  // 非命名空间命令不受双写法影响（只有一种行形）。
+  assert.equal(scoped(["runs", "settle"], HELP_TEXT).includes("  runs settle [--run-dir DIR]"), true);
+  // 未知命令回退注入的完整帮助文本。
+  assert.equal(scoped(["frobnicate"], bareHelp), bareHelp);
+});
+
 test("TD-494: 子进程冒烟——init 四种写法带 --help/-h 一律 exit 0 打印帮助且零写入", () => {
   const cases = [
     ["wao", "init", "--help"],

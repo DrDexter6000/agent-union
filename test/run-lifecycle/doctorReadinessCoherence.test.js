@@ -41,12 +41,13 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { waoDoctorCommand } from "../../src/commands/doctor.js";
+import { waoDoctorCommand, inspectGlobalShim, GLOBAL_CLI_COMMANDS } from "../../src/commands/doctor.js";
 import { BACKEND_OWN_READINESS } from "../../src/application/backendCliMap.js";
+import { WAO_VERSION } from "../../src/version.js";
 
 // 捕获 console.log 原始行（doctorRun 的解析面 + 本文件第 4 组"整段输出不回显"
 // 断言的原文面——敏感串可能藏在任何 string 字段里，必须对着未解析的全文断言）。
-async function doctorRunLines(root, args = ["--format", "json"], { userEnvReader, skillSlotInventory, hostRegistrationProbe, homeDir, stateDir, platform } = {}) {
+async function doctorRunLines(root, args = ["--format", "json"], { userEnvReader, skillSlotInventory, hostRegistrationProbe, inspectGlobalShim: globalShimProbe, homeDir, stateDir, platform } = {}) {
   const lines = [];
   const original = console.log;
   console.log = (...args2) => { lines.push(args2.map(String).join(" ")); };
@@ -63,6 +64,7 @@ async function doctorRunLines(root, args = ["--format", "json"], { userEnvReader
       // 槽位升级用例经同名参数喂固定四态。
       hostRegistrationProbe: hostRegistrationProbe ?? (async () => "not_registered"),
       ...(skillSlotInventory ? { skillSlotInventory } : {}),
+      ...(globalShimProbe ? { inspectGlobalShim: globalShimProbe } : {}),
       ...(homeDir ? { homeDir } : {}),
       ...(platform ? { platform } : {}),
     });
@@ -952,6 +954,419 @@ test("本批: minimax 文件里有 key 时零漏出——json 与 text 输出都
     assert.match(check.detail, /user-agents/, "拖尾的 flow 行不算");
     assert.ok(!jsonRaw.includes(MINIMAX_FAKE_KEY), "json 整段输出不含假 key 的任何字符");
     assert.ok(!textRaw.includes(MINIMAX_FAKE_KEY), "text 整段输出不含假 key 的任何字符");
+  } finally {
+    if (root) rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// ── 本批（批 1 `au` 启动器别名底座）：全局 CLI shim 归属探测 ─────────────────
+//
+// 安全契约（任务书约束 4）：`au` 在外部生态可能被第三方占用（如 Aurelia CLI）——
+// inspectGlobalShim 先核验 shim 指向 Agent Union 的 bin/wao.js 入口，确认归属后
+// 才读版本（版本取自目标检出 package.json），绝不对外部程序执行 --version。
+// 单测形态：Windows .cmd/junction 用真实 fs + 临时目录（.cmd/junction 按系统跳过
+// 的既有纪律）；symlink 形态 POSIX-only；悬空链接与归属核验边界用注入 fs 的纯
+// 形态（跨平台）。命令层经 config.inspectGlobalShim 整体注入。
+//
+// 断言纪律沿本文件：只钉 name/state 字段与闭集，不钉文案原句以外的东西。
+
+/** 全局 shim 探测夹具：临时 npm 前缀 + 临时"检出"（package.json + bin/wao.js）。 */
+function makeShimFixture({ pkgName = "agent-union", pkgBin = { au: "bin/wao.js", wao: "bin/wao.js" }, version = "9.9.8" } = {}) {
+  const root = mkdtempSync(join(tmpdir(), "wao-doctor-shim-"));
+  const prefix = join(root, "npm-prefix");
+  const store = join(root, "store", "checkout");
+  mkdirSync(join(prefix, "node_modules"), { recursive: true });
+  mkdirSync(join(store, "bin"), { recursive: true });
+  writeFileSync(join(store, "package.json"), JSON.stringify({ name: pkgName, version, bin: pkgBin }), "utf8");
+  writeFileSync(join(store, "bin", "wao.js"), "// bin entry\n", "utf8");
+  return { root, prefix, store };
+}
+
+/** 记录全部 spawn 调用的 stub——"绝不执行 shim / --version"的取证面。 */
+function shimSpawnOf(stdout) {
+  const calls = [];
+  return {
+    calls,
+    spawn: (file, args) => { calls.push([file, ...args]); return { status: 0, stdout }; },
+  };
+}
+
+const winShimOnlySkip = process.platform !== "win32" && ".cmd 文本 shim 与 junction 是 Windows 形态（别的系统没有）";
+
+test("GLOBAL_CLI_COMMANDS 闭集：恰好 au 与 wao（冻结，不设第三个名字）", () => {
+  assert.deepEqual([...GLOBAL_CLI_COMMANDS], ["au", "wao"]);
+  assert.ok(Object.isFrozen(GLOBAL_CLI_COMMANDS));
+});
+
+test("inspectGlobalShim: Windows .cmd shim → 当前检出（npm link 的 agent-union 布局）", { skip: winShimOnlySkip }, () => {
+  const { root, prefix, store } = makeShimFixture();
+  try {
+    symlinkSync(store, join(prefix, "node_modules", "agent-union"), "junction");
+    const auCmd = join(prefix, "au.cmd");
+    writeFileSync(auCmd, [
+      "@ECHO off",
+      "GOTO start",
+      ":find_dp0",
+      "SET dp0=%~dp0",
+      "EXIT /b %errorlevel%",
+      ":start",
+      "SETLOCAL",
+      "CALL :find_dp0",
+      '%_prog%  "%dp0%\\node_modules\\agent-union\\bin\\wao.js" %*',
+    ].join("\r\n"), "utf8");
+    const { calls, spawn } = shimSpawnOf([auCmd, join(prefix, "au"), join(prefix, "au.ps1")].join("\r\n"));
+    const r = inspectGlobalShim("au", { platform: "win32", checkoutRoot: store, spawn });
+    assert.deepEqual(calls, [["where", "au"]], "只问 where，绝不执行该命令或 --version");
+    assert.equal(r.state, "owned", `真实 npm link 形状应判 owned（实得 ${JSON.stringify(r)}）`);
+    assert.equal(r.sameCheckout, true, "目标检出=checkoutRoot → sameCheckout");
+    assert.equal(r.version, "9.9.8", "版本取自目标检出 package.json");
+    assert.equal(resolve(r.targetRoot).toLowerCase(), resolve(store).toLowerCase());
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("inspectGlobalShim: Windows .cmd shim → 当前检出（旧包名 windows-agent-orchestrator-poc，只有 bin.wao）", { skip: winShimOnlySkip }, () => {
+  const { root, prefix, store } = makeShimFixture({
+    pkgName: "windows-agent-orchestrator-poc",
+    pkgBin: { wao: "bin/wao.js" },
+  });
+  try {
+    symlinkSync(store, join(prefix, "node_modules", "windows-agent-orchestrator-poc"), "junction");
+    writeFileSync(join(prefix, "wao.cmd"),
+      '%_prog%  "%dp0%\\node_modules\\windows-agent-orchestrator-poc\\bin\\wao.js" %*\r\n', "utf8");
+    const r = inspectGlobalShim("wao", {
+      platform: "win32",
+      checkoutRoot: store,
+      spawn: () => ({ status: 0, stdout: join(prefix, "wao.cmd") + "\r\n" }),
+    });
+    assert.equal(r.state, "owned", `bin.wao === "bin/wao.js" 即确认归属（实得 ${JSON.stringify(r)}）`);
+    assert.equal(r.sameCheckout, true);
+    assert.equal(r.version, "9.9.8");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("inspectGlobalShim: where 多行时 .cmd 优先；无 .cmd 时无扩展 sh 垫片与 .ps1（$basedir 形）都归属成功", { skip: winShimOnlySkip }, () => {
+  const { root, prefix, store } = makeShimFixture();
+  try {
+    symlinkSync(store, join(prefix, "node_modules", "agent-union"), "junction");
+    writeFileSync(join(prefix, "au.cmd"),
+      `%_prog%  "%dp0%\\node_modules\\agent-union\\bin\\wao.js" %*\r\n`, "utf8");
+    writeFileSync(join(prefix, "au"),
+      `#!/bin/sh\nbasedir=$(dirname "$(echo "$0" | sed -e 's,\\\\,/,g')")\nexec "$basedir/node"  "$basedir/node_modules/agent-union/bin/wao.js" "$@"\n`, "utf8");
+    writeFileSync(join(prefix, "au.ps1"),
+      `& "$basedir/node_modules/agent-union/bin/wao.js"  $args\r\n`, "utf8");
+    // ① where 三行（npm 全局前缀的真实顺序）→ .cmd 优先。
+    const r1 = inspectGlobalShim("au", {
+      platform: "win32", checkoutRoot: store,
+      spawn: () => ({ status: 0, stdout: [join(prefix, "au"), join(prefix, "au.cmd"), join(prefix, "au.ps1")].join("\r\n") }),
+    });
+    assert.equal(r1.state, "owned");
+    assert.equal(r1.shimPath, join(prefix, "au.cmd"), "可执行扩展优先");
+    // ② 摘掉 .cmd → 无扩展 sh 垫片（$basedir/../lib 形，POSIX 前缀布局）。
+    rmSync(join(prefix, "au.cmd"));
+    const r2 = inspectGlobalShim("au", {
+      platform: "win32", checkoutRoot: store,
+      spawn: () => ({ status: 0, stdout: [join(prefix, "au"), join(prefix, "au.ps1")].join("\r\n") }),
+    });
+    assert.equal(r2.state, "owned");
+    assert.equal(r2.shimPath, join(prefix, "au"), "无 .cmd 时取首行（无扩展 sh 垫片）");
+    // ③ 只剩 .ps1 → $basedir 前向斜杠形照常解析。
+    rmSync(join(prefix, "au"));
+    const r3 = inspectGlobalShim("au", {
+      platform: "win32", checkoutRoot: store,
+      spawn: () => ({ status: 0, stdout: join(prefix, "au.ps1") + "\r\n" }),
+    });
+    assert.equal(r3.state, "owned");
+    assert.equal(r3.shimPath, join(prefix, "au.ps1"));
+    assert.equal(r3.version, "9.9.8");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("inspectGlobalShim: 断链 .cmd（引用 bin/wao.js 但目标检出已删）→ broken，给目标路径", { skip: winShimOnlySkip }, () => {
+  const { root, prefix, store } = makeShimFixture();
+  try {
+    // 不建 junction：shim 引用 node_modules\agent-union\bin\wao.js 但那里不存在。
+    const auCmd = join(prefix, "au.cmd");
+    writeFileSync(auCmd,
+      '%_prog%  "%dp0%\\node_modules\\agent-union\\bin\\wao.js" %*\r\n', "utf8");
+    const r = inspectGlobalShim("au", {
+      platform: "win32", checkoutRoot: store,
+      spawn: () => ({ status: 0, stdout: auCmd + "\r\n" }),
+    });
+    assert.equal(r.state, "broken");
+    assert.equal(r.shimPath, auCmd);
+    assert.equal(r.targetPath, join(prefix, "node_modules", "agent-union", "bin", "wao.js"),
+      "broken 带解析出的目标路径（installLines 的断链提示用它）");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("inspectGlobalShim: 第三方同名程序（Aurelia 的 au.cmd）→ foreign，只问 where 绝不执行", () => {
+  const { root, prefix, store } = makeShimFixture();
+  try {
+    // Aurelia CLI 的真实 au.cmd 形状：引用自己的 aurelia-cli 入口，与 bin/wao.js 无关。
+    const auCmd = join(prefix, "au.cmd");
+    writeFileSync(auCmd,
+      '%_prog%  "%dp0%\\node_modules\\aurelia-cli\\bin\\au.js" %*\r\n', "utf8");
+    const { calls, spawn } = shimSpawnOf(auCmd + "\r\n");
+    const r = inspectGlobalShim("au", { platform: "win32", checkoutRoot: store, spawn });
+    assert.equal(r.state, "foreign", `同名第三方程序判 foreign（实得 ${JSON.stringify(r)}）`);
+    assert.equal(r.shimPath, auCmd);
+    assert.ok(!("version" in r), "foreign 不带版本——版本漂移面无从谈起");
+    assert.deepEqual(calls, [["where", "au"]], "只问 where：没有第二次 spawn，没有 --version，shim 本体绝不执行");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("inspectGlobalShim: POSIX symlink → 当前检出；同版本不同检出 → owned + sameCheckout:false", {
+  skip: process.platform === "win32" && "文件 symlink 在无特权的 Windows 上建不出来（junction 只能链目录）",
+}, () => {
+  const a = makeShimFixture({ version: "9.9.8" });
+  const b = makeShimFixture({ version: "9.9.8" });
+  try {
+    symlinkSync(join(a.store, "bin", "wao.js"), join(a.prefix, "au"));
+    const r1 = inspectGlobalShim("au", {
+      checkoutRoot: a.store,
+      spawn: () => ({ status: 0, stdout: join(a.prefix, "au") + "\n" }),
+    });
+    assert.equal(r1.state, "owned");
+    assert.equal(r1.sameCheckout, true, "指向本检出");
+    assert.equal(r1.version, "9.9.8");
+    // 另一份检出、版本号碰巧相同：owned 且 sameCheckout:false——命令层据此在
+    // 汇总行如实提示（版本串相同不代表同一份检出）。
+    symlinkSync(join(b.store, "bin", "wao.js"), join(b.prefix, "au"));
+    const r2 = inspectGlobalShim("au", {
+      checkoutRoot: a.store,
+      spawn: () => ({ status: 0, stdout: join(b.prefix, "au") + "\n" }),
+    });
+    assert.equal(r2.state, "owned");
+    assert.equal(r2.sameCheckout, false, "同版本不同检出 → sameCheckout:false（不因版本相同误判同体）");
+    assert.equal(r2.version, "9.9.8");
+    assert.notEqual(resolve(r2.targetRoot), resolve(a.store));
+  } finally {
+    rmSync(a.root, { recursive: true, force: true });
+    rmSync(b.root, { recursive: true, force: true });
+  }
+});
+
+test("inspectGlobalShim: 悬空 symlink（注入 fs）指向 bin/wao.js → broken；指向别处 → foreign；归属核验不过 → foreign；无 version 字段 → owned 但版本未知", () => {
+  // 注入 fs 的纯形态（跨平台）。路径一律用宿主 path 模块构造（resolve 的盘符/
+  // 分隔符语义跟宿主走），platform 不注入=宿主平台——realpath/readlink 的返回
+  // 形状与判定正则一致。前缀/检出目录用临时真实目录名，保证绝对路径形状真实。
+  const fixture = makeShimFixture();
+  const { prefix, store, root } = fixture;
+  try {
+    const shimPath = join(prefix, "wao");
+    const enoent = () => { const e = new Error("ENOENT"); e.code = "ENOENT"; return e; };
+    // 悬空链接：realpath ENOENT、readlink 读出原始目标。指向 bin/wao.js → broken。
+    const dangling = inspectGlobalShim("wao", {
+      checkoutRoot: store,
+      spawn: () => ({ status: 0, stdout: shimPath + "\n" }),
+      fs: {
+        realpathSync: (p) => { if (p === shimPath) throw enoent(); return p; },
+        readlinkSync: (p) => (p === shimPath ? join(store, "bin", "wao.js") : (() => { throw new Error("EINVAL"); })()),
+        statSync: () => { throw new Error("text branch must not run"); },
+        readFileSync: () => { throw new Error("must not read"); },
+      },
+    });
+    assert.equal(dangling.state, "broken");
+    assert.equal(dangling.targetPath, join(store, "bin", "wao.js"));
+    // 悬空链接指向别处（不是 bin/wao.js）：落文本分支、读不了 → foreign。
+    const danglingOther = inspectGlobalShim("wao", {
+      checkoutRoot: store,
+      spawn: () => ({ status: 0, stdout: shimPath + "\n" }),
+      fs: {
+        realpathSync: () => { throw enoent(); },
+        readlinkSync: () => join(prefix, "aurelia", "bin", "au.js"),
+        statSync: () => { throw new Error("EACCES"); },
+      },
+    });
+    assert.equal(danglingOther.state, "foreign", "指向别处的悬空链接无法确认归属 → foreign（不执行）");
+    // symlink 指向 bin/wao.js，但目标检出 package.json 没有 bin 字段 → 归属核验不过。
+    const pkgPath = join(store, "package.json");
+    const notOwned = inspectGlobalShim("au", {
+      checkoutRoot: store,
+      spawn: () => ({ status: 0, stdout: join(prefix, "au") + "\n" }),
+      fs: {
+        realpathSync: (p) => (p === join(prefix, "au") ? join(store, "bin", "wao.js") : p),
+        readFileSync: (p) => (p === pkgPath ? '{"name":"someone-else","version":"1.0.0"}' : (() => { throw enoent(); })()),
+        statSync: () => { throw new Error("unreachable"); },
+      },
+    });
+    assert.equal(notOwned.state, "foreign", "指向 bin/wao.js 但归属核验不过 → foreign（不误判 owned）");
+    assert.ok(!("version" in notOwned));
+    // bin 字段确认归属但 package.json 没有 version → owned，版本如实"未知"。
+    const noVersion = inspectGlobalShim("au", {
+      checkoutRoot: store,
+      spawn: () => ({ status: 0, stdout: join(prefix, "au") + "\n" }),
+      fs: {
+        realpathSync: (p) => (p === join(prefix, "au") ? join(store, "bin", "wao.js") : p),
+        readFileSync: (p) => (p === pkgPath ? '{"bin":{"wao":"bin/wao.js"}}' : (() => { throw enoent(); })()),
+        statSync: () => { throw new Error("unreachable"); },
+      },
+    });
+    assert.equal(noVersion.state, "owned");
+    assert.equal(noVersion.version, "未知");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("inspectGlobalShim: PATH 上没有该命令 → absent（where/which 非零退出）", () => {
+  const r = inspectGlobalShim("au", { platform: "win32", spawn: () => ({ status: 1, stdout: "" }) });
+  assert.deepEqual(r, { state: "absent" });
+});
+
+// ── 本批：doctor 命令层（config.inspectGlobalShim 注入）的 installLines 与
+//    rootVersions 汇报规则。
+
+async function shimDoctorRun(root, fake) {
+  return doctorRun(root, {
+    args: ["--format", "json", "--cwd", root],
+    homeDir: join(root, "home"),
+    inspectGlobalShim: fake,
+  });
+}
+
+test("本批: au/wao 都不在 PATH → 合并的仓内正常形态提示；rootVersions 无 shim 项", async () => {
+  let root;
+  try {
+    root = makeCleanRoot();
+    const report = await shimDoctorRun(root, () => ({ state: "absent" }));
+    const inv = report.checks.find((c) => c.name === "invocation_method");
+    assert.ok(inv, "invocation_method 在场");
+    assert.match(inv.detail, /PATH 上无全局 `au` \/ `wao`/, "两个名字一起说明（不是只说 wao）");
+    assert.match(inv.detail, /npm run cli -- <command>/, "仓内调用形态指引保留");
+    assert.ok(!inv.detail.includes("PATH 全局"), "rootVersions 无 shim 项");
+    assert.match(inv.detail, /在册安装形态唯一（当前检出）/, "只有当前检出在册");
+  } finally {
+    if (root) rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("本批: au 撞名第三方（foreign）→ 如实点名、给退回 wao 的提示；不进 rootVersions、不报版本漂移", async () => {
+  let root;
+  try {
+    root = makeCleanRoot();
+    const report = await shimDoctorRun(root, (cmd) => (cmd === "au"
+      ? { state: "foreign", shimPath: "C:\\tools\\au.cmd" }
+      : { state: "absent" }));
+    const inv = report.checks.find((c) => c.name === "invocation_method");
+    assert.match(inv.detail, /全局 `au` 在 PATH：C:\\tools\\au\.cmd/, "如实报 PATH 命中");
+    assert.match(inv.detail, /非 Agent Union 入口，未执行探测/, "写明未执行（绝不运行第三方程序）");
+    assert.match(inv.detail, /可改用 `wao`/, "撞名时的退路提示");
+    assert.ok(!inv.detail.includes("版本漂移"), "foreign 不产生版本漂移面");
+    assert.match(inv.detail, /在册安装形态唯一（当前检出）/, "foreign shim 不进 rootVersions");
+  } finally {
+    if (root) rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("本批: owned 且指向当前检出 → '当前检出'一行带版本；不重复计入 rootVersions", async () => {
+  let root;
+  try {
+    root = makeCleanRoot();
+    const report = await shimDoctorRun(root, (cmd) => (cmd === "wao"
+      ? { state: "owned", shimPath: "C:\\npm\\wao.cmd", targetRoot: "X:\\anywhere", version: WAO_VERSION, sameCheckout: true }
+      : { state: "absent" }));
+    const inv = report.checks.find((c) => c.name === "invocation_method");
+    assert.match(inv.detail, /全局 `wao` 在 PATH：C:\\npm\\wao\.cmd → 当前检出（版本 /, "合并行：shim 路径 → 当前检出（版本）");
+    assert.ok(!inv.detail.includes("PATH 全局"), "同体 shim 不重复计入 rootVersions（两个指向当前检出的 shim 不是两份安装）");
+    assert.match(inv.detail, /在册安装形态唯一（当前检出）/, "与 A 当前检出同体 → 不新增在册形态");
+  } finally {
+    if (root) rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("本批: owned 且指向另一份检出、版本碰巧相同 → 汇总行不说'一致性义务满足'，如实点名异检出 shim", async () => {
+  let root;
+  try {
+    root = makeCleanRoot();
+    const report = await shimDoctorRun(root, (cmd) => (cmd === "au"
+      ? { state: "owned", shimPath: "C:\\npm\\au.cmd", targetRoot: "D:\\other\\checkout", version: WAO_VERSION, sameCheckout: false }
+      : { state: "absent" }));
+    const inv = report.checks.find((c) => c.name === "invocation_method");
+    assert.match(inv.detail, /全局 `au` 在 PATH：C:\\npm\\au\.cmd → 指向另一份检出：D:\\other\\checkout/, "per-shim 事实行");
+    assert.match(inv.detail, /版本 /, "带版本对照");
+    assert.ok(!inv.detail.includes("一致性义务满足"), "版本串相同也不是同一份检出——不许报'义务满足'");
+    assert.match(inv.detail, /存在指向另一份检出的全局 shim（D:\\other\\checkout）/, "汇总行如实点名异检出的根");
+    // rootVersions 计入该 shim：它的名字项（PATH 全局 au（root）=版本）在版本
+    // 不同时的漂移行里渲染（下一条用例钉）；同版本时由汇总行的根路径点名。
+  } finally {
+    if (root) rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("本批: owned 且指向另一份检出、版本不同 → 照常进版本漂移行", async () => {
+  let root;
+  try {
+    root = makeCleanRoot();
+    const report = await shimDoctorRun(root, (cmd) => (cmd === "au"
+      ? { state: "owned", shimPath: "C:\\npm\\au.cmd", targetRoot: "D:\\other\\checkout", version: "0.1.2", sameCheckout: false }
+      : { state: "absent" }));
+    const inv = report.checks.find((c) => c.name === "invocation_method");
+    assert.match(inv.detail, /\*\*安装形态版本漂移\*\*/, "版本不同照旧漂移行");
+    assert.match(inv.detail, /PATH 全局 au（D:\\other\\checkout）=0\.1\.2/, "漂移行列出异检出 shim 及其版本");
+    assert.match(inv.detail, /A 当前检出=/, "与当前检出对照");
+  } finally {
+    if (root) rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("本批: broken → 断链事实行 + npm link 修复提示；不进 rootVersions", async () => {
+  let root;
+  try {
+    root = makeCleanRoot();
+    const report = await shimDoctorRun(root, () => ({
+      state: "broken", shimPath: "C:\\npm\\wao.cmd", targetPath: "C:\\gone\\bin\\wao.js",
+    }));
+    const inv = report.checks.find((c) => c.name === "invocation_method");
+    assert.match(inv.detail, /全局 `wao` 在 PATH：C:\\npm\\wao\.cmd（Agent Union shim 目标缺失\/断链：C:\\gone\\bin\\wao\.js）/, "断链事实行带目标路径");
+    assert.match(inv.detail, /建议在当前仓重跑 `npm link`/, "修复提示");
+    assert.ok(!inv.detail.includes("PATH 全局"), "broken 不进 rootVersions（没有可读版本）");
+  } finally {
+    if (root) rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("本批: shim 路径含换行（注入 fake）→ 文本输出不被伪造、可见转义；json detail 保持原值", async () => {
+  let root;
+  try {
+    root = makeCleanRoot();
+    const evilShimPath = "C:\\evil\n[FAIL] forged";
+    const options = {
+      homeDir: join(root, "home"),
+      inspectGlobalShim: (cmd) => (cmd === "au"
+        ? { state: "owned", shimPath: evilShimPath, targetRoot: "D:\\other", version: "0.1.0", sameCheckout: false }
+        : { state: "absent" }),
+    };
+    const jsonLines = await doctorRunLines(root, ["--format", "json", "--cwd", root], options);
+    const report = JSON.parse(jsonLines.find((l) => l.trimStart().startsWith("{")));
+    const inv = report.checks.find((c) => c.name === "invocation_method");
+    // invocation_method 的 TD-318 惯例：转义在拼行时完成（旧探测对 wao 路径同款）——
+    // json 与 text 拿到同一个已转义 detail，值以可见 \n 字面量呈现，不伪造行。
+    assert.ok(inv.detail.includes("C:\\evil\\n[FAIL] forged"), "json detail 也是拼行时已转义的值（可见 \\n 字面量）");
+    assert.ok(!inv.detail.includes("C:\\evil\n[FAIL] forged"), "json detail 不携带真实换行");
+
+    const textLines = await doctorRunLines(root, ["--cwd", root], options);
+    const textRaw = textLines.join("\n");
+    const forged = textRaw.split("\n").filter((l) => l.startsWith("[FAIL] forged"));
+    assert.equal(forged.length, 0, `文本输出不得出现被伪造的行，实际: ${JSON.stringify(forged)}`);
+    assert.ok(!textRaw.includes("C:\\evil\n[FAIL] forged"), "路径值不再以真实换行出现");
+    assert.ok(textRaw.includes("C:\\evil\\n[FAIL] forged"), "路径值以可见转义（\\n 字面量）呈现");
+    // 程序自己的多行排版保留：invocation_method 前缀行与内容行是不同物理行。
+    const physical = textRaw.split("\n");
+    const head = physical.filter((l) => l.includes("invocation_method:"));
+    assert.equal(head.length, 1, "invocation_method 前缀行恰一条");
+    const contentLines = physical.filter((l) => l.includes("全局 `au` 在 PATH"));
+    assert.equal(contentLines.length, 1, "shim 事实行恰一条（值内换行不增殖行数）");
   } finally {
     if (root) rmSync(root, { recursive: true, force: true });
   }

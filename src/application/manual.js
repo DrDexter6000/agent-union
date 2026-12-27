@@ -318,21 +318,23 @@ export function resolveManualSection(page, query) {
 
 /**
  * 从任意文本（源码、注释、Markdown）里抽出 `wao manual <页> [<节>]` 指针。
+ * 启动器别名（批 1）：`au manual <页> [<节>]` 与 `wao manual` 同受支持，两者都
+ * 在守卫覆盖内。词边界 `\b` 防误匹配（如 `bureau manual` 的 au 不是指针）。
  * 节名两种形状都认：裸引号 `"节名"`（模板串/单引号串/Markdown）与转义引号
  * `\"节名\"`（JS 双引号字符串源码文本）——守卫只核到页名、漏核节名多半就是
  * 转义形状没认出来。返回 [{ page, section }]，section 为 undefined = 只指页。
  */
 export function extractManualPointers(text) {
   const out = [];
-  for (const m of String(text).matchAll(/wao manual ([a-z0-9][a-z0-9-]*)(?:[ \t]+(?:"([^"\\]+)"|\\"([^"\\]+)\\"))?/g)) {
+  for (const m of String(text).matchAll(/\b(?:wao|au) manual ([a-z0-9][a-z0-9-]*)(?:[ \t]+(?:"([^"\\]+)"|\\"([^"\\]+)\\"))?/g)) {
     out.push({ page: m[1], section: m[2] ?? m[3] });
   }
   return out;
 }
 
 /**
- * 指针覆盖互检（docs-consistency 守卫调用）：语法上带节名的 `wao manual` 指针
- * （页名后跟裸引号或转义引号 \"——后者是 JS 双引号串源码文本）出现次数，必须等于
+ * 指针覆盖互检（docs-consistency 守卫调用）：语法上带节名的 `wao manual` / `au manual`
+ * 指针（页名后跟裸引号或转义引号 \"——后者是 JS 双引号串源码文本）出现次数，必须等于
  * extractManualPointers 实际核到节的指针数。数目不一致（如转义/未闭合引号形状没被
  * 抽取器认出）返回 matches:false——这钉住"只核到页名"的漏认形状（转义引号曾漏认
  * 8 处）；删掉互检会让守卫失明，单元测试同时变红。
@@ -340,7 +342,7 @@ export function extractManualPointers(text) {
 export function manualPointerCoverageMatches(text) {
   const source = String(text);
   const found = extractManualPointers(source);
-  const syntactic = [...source.matchAll(/wao manual [a-z0-9][a-z0-9-]*[ \t]+(?:"|\\")/g)].length;
+  const syntactic = [...source.matchAll(/\b(?:wao|au) manual [a-z0-9][a-z0-9-]*[ \t]+(?:"|\\")/g)].length;
   const checked = found.filter((p) => p.section !== undefined).length;
   return { matches: checked === syntactic, syntactic, checked };
 }

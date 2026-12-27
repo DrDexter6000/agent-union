@@ -46,7 +46,7 @@
 // 本模块内部 helper：_doctorParseSmoke、whichCli（均为 doctor 专用，随 doctor
 // 族搬迁）。
 
-import { existsSync, readdirSync, statSync, readFileSync, lstatSync } from "node:fs";
+import { existsSync, readdirSync, statSync, readFileSync, lstatSync, realpathSync, readlinkSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { resolve, join, dirname, sep, isAbsolute, parse } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -228,6 +228,150 @@ function pushCheck(checks, { name, pass = true, level, detail, fix }) {
     check.fix = fix;
   }
   checks.push(check);
+}
+
+// ── 全局 CLI 启动器探测（批 1 `au` 别名底座；TD-72 延伸探测本体重构）──────────
+//
+// 对外品牌 Agent Union：`au` 与 `wao` 是 package.json bin 里共用 bin/wao.js 的
+// 两个启动器名（批 1 只加别名，不加第三个名字）。PATH 上的同名程序在外部生态
+// 可能被第三方占用（如 Aurelia CLI 的 `au`）——安全契约：先核验 shim 指向
+// Agent Union 的 bin/wao.js 入口（symlink realpath 或 Windows 文本 shim 的目标
+// 解析，再核目标检出 package.json 的 bin 字段归属），确认归属后才读版本（版本
+// 从目标检出的 package.json 读）。**绝不对外部程序执行 --version。**
+// 闭集返回：absent（PATH 上没有）/ owned（确认指向某份 Agent Union 检出）/
+// broken（明确引用 bin/wao.js 但目标缺失——断链）/ foreign（同名程序非 Agent
+// Union 入口——如实报告、绝不执行）。
+
+export const GLOBAL_CLI_COMMANDS = Object.freeze(["au", "wao"]);
+
+/** bin/wao.js 结尾判定（win32 大小写不敏感、/ 与 \ 都认；POSIX 只认 /bin/wao.js）。 */
+function endsWithBinWaoJs(p, platform) {
+  return platform === "win32"
+    ? /[\/\\]bin[\/\\]wao\.js$/i.test(p)
+    : /\/bin\/wao\.js$/.test(p);
+}
+
+/**
+ * 从 shim 文本里取指向 bin/wao.js 的原始目标片段（变量前缀原样保留），没有 →
+ * null。npm 三种 shim 的引用行分别形如（自底向上找：exec 行在垫片尾部）：
+ *   %_prog%  "%dp0%\node_modules\agent-union\bin\wao.js" %*
+ *   & "$basedir/node_modules/agent-union/bin/wao.js"  $args
+ *   exec "$basedir/node"  "$basedir/../lib/node_modules/agent-union/bin/wao.js" "$@"
+ * 片段从引用位置向前吃到引号/空白/shell 元字符为止（路径里的空格靠两侧引号兜住）。
+ */
+function shimTargetFragment(text) {
+  for (const line of String(text).split(/\r?\n/).reverse()) {
+    const m = line.match(/bin[\/\\]wao\.js/i);
+    if (!m) continue;
+    let start = m.index;
+    while (start > 0 && !/[\s"'`&|<>]/.test(line[start - 1])) start -= 1;
+    return line.slice(start, m.index + m[0].length);
+  }
+  return null;
+}
+
+/**
+ * shim 目标归属核验：targetRoot/package.json 可读且 bin.wao/bin.au 指向
+ * bin/wao.js → owned（带版本与 sameCheckout——按 realpath/大小写规范化与
+ * checkoutRoot 对比）；否则无法确认是 Agent Union 入口 → foreign（不执行）。
+ */
+function ownershipVerdict(shimPath, targetRoot, { fsOps, platform, checkoutRoot }) {
+  let pkg = null;
+  try { pkg = JSON.parse(fsOps.readFileSync(join(targetRoot, "package.json"), "utf8")); } catch { pkg = null; }
+  const bin = pkg?.bin;
+  if (!bin || (bin.wao !== "bin/wao.js" && bin.au !== "bin/wao.js")) {
+    return { state: "foreign", shimPath };
+  }
+  const canonical = (p) => {
+    let r = p;
+    try { r = fsOps.realpathSync(p); } catch { /* 用原值（targetRoot 已由 realpath 派生） */ }
+    return platform === "win32" ? r.toLowerCase() : r;
+  };
+  const version = typeof pkg.version === "string" && pkg.version.length > 0 ? pkg.version : "未知";
+  return {
+    state: "owned", shimPath, targetRoot, version,
+    sameCheckout: canonical(targetRoot) === canonical(checkoutRoot),
+  };
+}
+
+/**
+ * 探测一个全局启动器名（au / wao）在 PATH 上的 shim 归属（纯辅助：fs 与 spawn
+ * 可注入——单测用真实 fs + 临时目录造 shim 形态，或整体注入 stub）。
+ * 闭集返回：
+ *   { state: "absent" }
+ *   { state: "owned", shimPath, targetRoot, version, sameCheckout }
+ *   { state: "broken", shimPath, targetPath }
+ *   { state: "foreign", shimPath }
+ * deps：platform（缺省 process.platform）、spawn（缺省 node spawnSync，只用于
+ * where/which）、checkoutRoot（缺省本模块所在检出根）、fs（realpathSync/
+ * readlinkSync/statSync/readFileSync 逐项覆盖）。
+ */
+export function inspectGlobalShim(cmd, deps = {}) {
+  const platform = deps.platform ?? process.platform;
+  const spawnFn = deps.spawn ?? spawnSync;
+  const fsOps = { realpathSync, readlinkSync, statSync, readFileSync, ...deps.fs };
+  const checkoutRoot = deps.checkoutRoot
+    ?? resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+
+  // 1) PATH 定位：只问 where/which，绝不执行该命令本身。win32 优先可执行扩展
+  //    （免得无扩展 sh 包装拿不到事实——与旧探测同一优先规则）。
+  let found = null;
+  try {
+    found = spawnFn(platform === "win32" ? "where" : "which", [cmd],
+      { encoding: "utf8", windowsHide: true, timeout: 15000 });
+  } catch { found = null; }
+  const lines = found?.status === 0
+    ? String(found.stdout ?? "").split("\n").map((l) => l.trim()).filter(Boolean)
+    : [];
+  const shimPath = platform === "win32"
+    ? (lines.find((l) => /\.(cmd|exe)$/i.test(l)) ?? lines[0])
+    : lines[0];
+  if (!shimPath) return { state: "absent" };
+
+  // 2) symlink/realpath 形（POSIX npm link；Windows 上普通文件的 realpath=自身，
+  //    自然落进文本 shim 分支）：realpath 以 bin/wao.js 结尾才算指向 Agent Union 入口。
+  let real = null;
+  try { real = fsOps.realpathSync(shimPath); } catch { real = null; }
+  if (real && endsWithBinWaoJs(real, platform)) {
+    return ownershipVerdict(shimPath, resolve(real, "..", ".."), { fsOps, platform, checkoutRoot });
+  }
+  if (!real) {
+    // 悬空链接（realpath ENOENT）：readlink 读原始目标，指向 bin/wao.js → broken
+    //（目标检出已删/已移）。读不出（不是链接或权限）→ 落进文本 shim 分支。
+    try {
+      const linkTarget = resolve(dirname(shimPath), fsOps.readlinkSync(shimPath));
+      if (endsWithBinWaoJs(linkTarget, platform)) {
+        return { state: "broken", shimPath, targetPath: linkTarget };
+      }
+    } catch { /* 继续文本分支 */ }
+  }
+
+  // 3) Windows 文本 shim（.cmd/.ps1/无扩展 sh 垫片）与不可读形态：只读 ≤8192 字节、
+  //    不含 \0 的文本找 bin/wao.js 引用；其余一律 foreign（同名程序、如实报告、
+  //    绝不执行）。
+  try {
+    const st = fsOps.statSync(shimPath);
+    if (!st.isFile() || st.size > 8192) return { state: "foreign", shimPath };
+    const text = fsOps.readFileSync(shimPath, "utf8");
+    if (text.includes("\0")) return { state: "foreign", shimPath };
+    const fragment = shimTargetFragment(text);
+    if (!fragment) return { state: "foreign", shimPath };
+    // %dp0% / %~dp0 / $basedir 替换为 shim 所在目录后 resolve；无已知变量前缀的
+    // 片段（绝对路径或相对引用）resolve 兜底——归属由目标 package.json 把关，
+    // 猜错只会落 foreign/broken，不会误判 owned。
+    const dir = dirname(shimPath);
+    const substituted = /^(?:%~dp0|%dp0%|\$basedir)/i.test(fragment)
+      ? fragment.replace(/^(?:%~dp0|%dp0%|\$basedir)/i, () => dir)
+      : fragment;
+    const targetPath = resolve(dir, substituted);
+    let realTarget = null;
+    try { realTarget = fsOps.realpathSync(targetPath); } catch { realTarget = null; }
+    if (!realTarget) return { state: "broken", shimPath, targetPath };
+    if (!endsWithBinWaoJs(realTarget, platform)) return { state: "foreign", shimPath };
+    return ownershipVerdict(shimPath, resolve(realTarget, "..", ".."), { fsOps, platform, checkoutRoot });
+  } catch {
+    return { state: "foreign", shimPath };
+  }
 }
 
 /**
@@ -1031,48 +1175,46 @@ export async function waoDoctorCommand(args, config) {
   }
 
   // 8. invocation_method / 安装权威探测（TD-72 延伸 → TD-191⑥ 如实化，info 级，
-  //    永不计入 verdict 判定）：旧版自述"WAO 故意不进 PATH"为绝对句——但
-  //    bin/wao.js（npm link）恰是官方全局形态（M12-8F），机器上还可能并存
-  //    陈旧 shim 与技能槽位整仓拷贝（决定 0107 起槽位按宿主表 skillSlot 逐个
-  //    盘点，不再写死 ~/.agents/skills 单槽位）。改为**只报事实不裁决**：PATH 上
-  //    有没有 wao、版本是否漂移、skills 拷贝是否同步、本检出根在哪。三份安装
-  //    权威收敛为一份属 Owner 机器裁定（TD-191⑥ 机器半），doctor 不替 Owner 选。
-  //    TD-318 会审修：installLines 嵌的外部来源值（PATH 上的 wao 路径、
-  //    wao --version 输出、junction 目标、分支名、各安装根 package.json 版本、
+  //    永不计入 verdict 判定）：bin/wao.js（npm link）是官方全局形态（M12-8F），
+  //    批 1 起 `au` 与 `wao` 是共用 bin/wao.js 的两个启动器名。PATH 上的同名程序
+  //    在外部生态可能被第三方占用（如 Aurelia CLI 的 `au`）——探测改为**先核归属
+  //    再报事实**：inspectGlobalShim 逐一探测 GLOBAL_CLI_COMMANDS（闭集
+  //    absent/owned/broken/foreign），确认指向 Agent Union 的 bin/wao.js 才读版本
+  //    （版本取自目标检出 package.json），绝不对外部程序执行 --version。只报事实
+  //    不裁决：谁在 PATH、指向哪份检出、版本是否漂移、skills 拷贝是否同步、本检出
+  //    根在哪。三份安装权威收敛为一份属 Owner 机器裁定（TD-191⑥），doctor 不替
+  //    Owner 选。TD-318 会审修照旧：installLines 嵌的外部来源值（shim 路径、目标
+  //    检出根、版本、断链目标、junction 目标、分支名、各安装根 package.json 版本、
   //    skills 拷贝路径/版本）在拼行时就地 escapeControlChars——值里自带的换行
   //    若留进 detail，渲染端 invocation_method 的 split("\n") 例外会把它当程序
   //    自己的排版换行保留下来，伪造一行检查结果。程序用来排版的换行只来自
   //    join("\n")；探测用的原值（spawn 命令等）不经转义。
+  //    测试注入缝（与 skillSlotInventory/hostRegistrationProbe 同款惯例）：
+  //    config.inspectGlobalShim 整体替换探测，真 doctor 才跑真实 PATH 探测。
   const installLines = [];
-  const whereWao = spawnSync(
-    process.platform === "win32" ? "where" : "which",
-    ["wao"], { encoding: "utf8", windowsHide: true, timeout: 15000 },
-  );
-  const whereLines = whereWao.status === 0 ? (whereWao.stdout ?? "").split("\n").map((l) => l.trim()).filter(Boolean) : [];
-  // Windows 上 where 返回多行（无扩展 sh 包装 / .cmd / .ps1）——优先可执行扩展，
-  // 免得 spawn 无扩展包装拿不到版本、把"未知"误报成漂移。
-  const waoPath = (process.platform === "win32"
-    ? (whereLines.find((l) => /\.(cmd|exe)$/i.test(l)) ?? whereLines[0])
-    : whereLines[0]) ?? null;
-  let shimVersion = null;
-  if (waoPath) {
-    installLines.push(`全局 \`wao\` 在 PATH：${escapeControlChars(waoPath)}`);
-    shimVersion = "未知";
-    try {
-      const v = spawnSync(`"${waoPath}" --version`, { encoding: "utf8", windowsHide: true, timeout: 30000, shell: true });
-      if (v.status === 0) shimVersion = (v.stdout ?? "").trim() || "未知";
-    } catch { /* 探测失败如实报未知 */ }
-    if (shimVersion === "未知") {
-      installLines.push("shim 版本未探测到（无法与当前仓比对——如实报未知，不判漂移）。");
-    } else if (shimVersion === WAO_VERSION) {
-      installLines.push(`版本与当前仓一致（${escapeControlChars(WAO_VERSION)}）。`);
+  const checkoutRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+  const inspectFn = config?.inspectGlobalShim ?? inspectGlobalShim;
+  const shimDeps = { platform: config?.platform, checkoutRoot };
+  const globalShims = GLOBAL_CLI_COMMANDS.map((cmd) => [cmd, inspectFn(cmd, shimDeps)]);
+  const presentShims = globalShims.filter(([, r]) => r.state !== "absent");
+  if (presentShims.length === 0) {
+    installLines.push("PATH 上无全局 `au` / `wao`——用 `npm run cli -- <command>`（经 Node 启动器）调用；这是仓内正常调用形态，不是安装缺失。");
+  }
+  for (const [cmd, r] of presentShims) {
+    if (r.state === "owned" && r.sameCheckout) {
+      installLines.push(`全局 \`${cmd}\` 在 PATH：${escapeControlChars(r.shimPath)} → 当前检出（版本 ${escapeControlChars(r.version)}）。`);
+    } else if (r.state === "owned") {
+      installLines.push(`全局 \`${cmd}\` 在 PATH：${escapeControlChars(r.shimPath)} → 指向另一份检出：${escapeControlChars(r.targetRoot)}（版本 ${escapeControlChars(r.version)} vs 当前仓 ${escapeControlChars(WAO_VERSION)}）——核对 PATH shim 与当前检出。`);
+    } else if (r.state === "broken") {
+      installLines.push(`全局 \`${cmd}\` 在 PATH：${escapeControlChars(r.shimPath)}（Agent Union shim 目标缺失/断链：${escapeControlChars(r.targetPath)}）——建议在当前仓重跑 \`npm link\`。`);
     } else {
-      installLines.push(
-        `版本漂移：PATH shim=${escapeControlChars(shimVersion)} vs 当前仓=${escapeControlChars(WAO_VERSION)}——宿主可能调到旧 WAO 行为；核对 PATH shim、技能链接目标与当前检出。`,
-      );
+      // foreign：同名第三方程序（如 Aurelia CLI 的 au）——绝不执行探测。au 撞名时
+      // 提示可退回 wao 或仓内形态；wao 自己撞名时"改用 wao"无意义，只留仓内形态。
+      const inner = cmd === "wao"
+        ? "仓内 `npm run cli -- <command>` 可用"
+        : "如与其它工具撞名可改用 `wao` 或仓内 `npm run cli -- <command>`";
+      installLines.push(`全局 \`${cmd}\` 在 PATH：${escapeControlChars(r.shimPath)}（非 Agent Union 入口，未执行探测；${inner}）。`);
     }
-  } else {
-    installLines.push("PATH 上无全局 \`wao\`——用 \`npm run cli -- <command>\`（经 Node 启动器）调用；这是仓内正常调用形态，不是安装缺失。");
   }
   // 技能槽位盘点（决定 0107）：按宿主表 skillSlot 逐槽位报告（按槽位路径去重），
   // 替换旧的 ~/.agents/skills 单槽位硬编码探测。槽位态本身仍是机器态、不判坏
@@ -1086,7 +1228,6 @@ export async function waoDoctorCommand(args, config) {
   // 宿主是否真读该目录以宿主表 skillSlot 的核实证据为准。已安装的槽位照旧喂
   // 三根盘点（B 根：junction=同体零漂移；物理拷贝=漂移源，做 SKILL.md 同步检查，
   // TD-191⑥）。
-  const checkoutRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
   // 注入缝（与 userEnvReader/scopedEnvReader 同款惯例）：测试经 config.skillSlotInventory
   // 喂固定槽位事实、经 config.hostRegistrationProbe 喂固定注册状态，真 doctor 才
   // 读真实主目录——测试绝不碰主目录。
@@ -1232,7 +1373,20 @@ export async function waoDoctorCommand(args, config) {
     rootVersions.push(["C installer 根", cv]);
     installLines.push(`installer 根在场：${escapeControlChars(join(doctorHome, "wao"))}（版本 ${escapeControlChars(cv)}）。`);
   }
-  if (shimVersion !== null && shimVersion !== "未知") rootVersions.push(["PATH 全局 shim", shimVersion]);
+  // PATH shim 进 rootVersions 的规则（批 1）：owned 且指向当前检出 = 与"A 当前
+  // 检出"同一物理检出（同体零漂移），不重复计入——两个指向当前检出的 shim 不是
+  // 两份独立安装；owned 且指向另一份检出 → 计入（同一物理检出按路径去重），
+  // 并记住存在异检出 shim：版本串碰巧相同时汇总行不得报"一致性义务满足"。
+  const foreignCheckoutRoots = [];
+  const seenForeignRoots = new Set();
+  for (const [cmd, r] of globalShims) {
+    if (r.state !== "owned" || r.sameCheckout) continue;
+    const rootKey = windows ? r.targetRoot.toLowerCase() : r.targetRoot;
+    if (seenForeignRoots.has(rootKey)) continue;
+    seenForeignRoots.add(rootKey);
+    foreignCheckoutRoots.push(r.targetRoot);
+    rootVersions.push([`PATH 全局 ${cmd}（${escapeControlChars(r.targetRoot)}）`, r.version]);
+  }
   // onboarding 毛刺修：resolve 规范化——字符串拼接会带出 "...\src\commands\..\.."
   // 这样的未解析路径，陌生人对照"当前检出"行判断安装形态时会多一道困惑。
   installLines.push(`当前检出（安装权威候选之一）：${escapeControlChars(resolve(dirname(fileURLToPath(import.meta.url)), "..", ".."))}（版本 ${escapeControlChars(WAO_VERSION)}）`);
@@ -1243,9 +1397,11 @@ export async function waoDoctorCommand(args, config) {
   const present = new Set(rootVersions.map(([, v]) => v));
   if (rootVersions.length >= 2) {
     installLines.push(
-      present.size === 1
-        ? `安装形态 ${rootVersions.length} 份在场、版本一致（${escapeControlChars([...present][0])}）——一致性义务满足。`
-        : `**安装形态版本漂移**：${rootVersions.map(([n, v]) => `${n}=${escapeControlChars(v)}`).join(" / ")}——多份并存时收敛为唯一一份检出，见 AGENT_ONBOARDING §2。`,
+      present.size > 1
+        ? `**安装形态版本漂移**：${rootVersions.map(([n, v]) => `${n}=${escapeControlChars(v)}`).join(" / ")}——多份并存时收敛为唯一一份检出，见 AGENT_ONBOARDING §2。`
+        : foreignCheckoutRoots.length > 0
+          ? `安装形态 ${rootVersions.length} 份在场、版本串一致（${escapeControlChars([...present][0])}），但存在指向另一份检出的全局 shim（${foreignCheckoutRoots.map((root) => escapeControlChars(root)).join("、")}）——版本号相同不代表同一份检出；核对 PATH shim 与当前检出，见 AGENT_ONBOARDING §2。`
+          : `安装形态 ${rootVersions.length} 份在场、版本一致（${escapeControlChars([...present][0])}）——一致性义务满足。`,
     );
   } else {
     installLines.push("在册安装形态唯一（当前检出）——无一致性义务。");

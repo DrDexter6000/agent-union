@@ -137,12 +137,17 @@ const SCOPED_HELP_FOOTER = "完整帮助：wao --help";
 
 /**
  * TD-494：按命令前缀从 HELP_TEXT 提取 scoped 帮助。
- * 归一：裸 wao 命名空间子命令（init → wao init；wao wao init → wao init）；
+ * 归一：wao 命名空间重复写法收拢（wao wao init → wao init）。
  * 匹配：最长前缀优先（runs delivery review 优先于 runs delivery 优先于 runs），
  * 词边界对齐（"  <key> " 起始或整行恰为 "  <key>"）。
- * 回退：没有任何更窄匹配行（未知命令带 --help）→ 完整 HELP_TEXT。
+ * 批 1（`au` 启动器别名底座）：wao 命名空间子命令在 HELP_TEXT 里既可以是命名
+ * 空间行（"  wao doctor ..."）也可以是裸命令行（"  doctor ..."）——候选键按
+ * 用户写法先查，没命中再查另一种写法（批 2 调整 HELP_TEXT 行形时，局部帮助
+ * 不会静默退回整页）。非命名空间命令（runs/dashboard/…）只有一种写法。
+ * 回退：没有任何更窄匹配行（未知命令带 --help）→ 完整帮助文本。
+ * helpText 注入缝：缺省 HELP_TEXT；测试用注入文本钉住裸/命名空间两种行形。
  */
-export function formatScopedHelp(argv, waoSubcommands) {
+export function formatScopedHelp(argv, waoSubcommands, helpText = HELP_TEXT) {
   const words = [];
   for (const token of argv) {
     if (token.startsWith("-")) break;
@@ -151,20 +156,26 @@ export function formatScopedHelp(argv, waoSubcommands) {
   // "wao wao init" 这类名字空间重复写法收拢一个（argv ["wao","wao","init"] 的
   // 首个 wao 是命名空间派遣器，第二个是同一个命名空间词）。
   if (words[0] === "wao" && words[1] === "wao") words.shift();
-  // 裸子命令归一到命名空间形：init --help 与 wao init --help 同页。
-  if (words.length > 0 && words[0] !== "wao" && waoSubcommands.includes(words[0])) {
-    words.unshift("wao");
-  }
   for (let end = words.length; end >= 1; end -= 1) {
     const key = words.slice(0, end).join(" ");
-    const lines = HELP_TEXT.split("\n").filter(
-      (line) => line === `  ${key}` || line.startsWith(`  ${key} `),
-    );
-    if (lines.length > 0) {
-      return `${lines.join("\n")}\n\n${SCOPED_HELP_FOOTER}\n`;
+    // 候选键双写法：用户怎么写就先查哪种行形，没命中再查另一种。
+    const parts = key.split(" ");
+    const variants = [key];
+    if (parts[0] === "wao" && waoSubcommands.includes(parts[1])) {
+      variants.push(parts.slice(1).join(" "));
+    } else if (waoSubcommands.includes(parts[0])) {
+      variants.push(`wao ${key}`);
+    }
+    for (const variant of variants) {
+      const lines = helpText.split("\n").filter(
+        (line) => line === `  ${variant}` || line.startsWith(`  ${variant} `),
+      );
+      if (lines.length > 0) {
+        return `${lines.join("\n")}\n\n${SCOPED_HELP_FOOTER}\n`;
+      }
     }
   }
-  return HELP_TEXT;
+  return helpText;
 }
 
 // A-1（friction 2026-08-15 #1）：run <agentId> 的 agentId 位置误填顶层命令名时

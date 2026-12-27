@@ -29,6 +29,7 @@
     "platform-pending": "node scripts/wao-node.cjs scripts/platform-pending.mjs"
   },
   "bin": {
+    "au": "bin/wao.js",
     "wao": "bin/wao.js"
   },
   "engines": {

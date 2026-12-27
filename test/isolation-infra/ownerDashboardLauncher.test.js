@@ -35,6 +35,16 @@ test("BIN: package.json declares bin.wao → a tracked bin/wao.js", () => {
   assert.ok(existsSync(BIN_WRAPPER), "bin/wao.js exists (tracked wrapper)");
 });
 
+test("BIN: `au` launcher alias shares bin/wao.js; package-lock stays in sync (exactly two names)", () => {
+  const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
+  // 批 1（Agent Union 对外品牌）：`au` 只是 bin/wao.js 的启动器别名——不是第三个
+  // 名字，也没有 `au` 子命令命名空间（src/cli.js 不加分支）。
+  assert.equal(pkg.bin?.au, "bin/wao.js", "bin.au must alias the same bin/wao.js entry");
+  assert.deepEqual(Object.keys(pkg.bin).sort(), ["au", "wao"], "exactly the two launcher names (no third name)");
+  const lock = JSON.parse(readFileSync(join(ROOT, "package-lock.json"), "utf8"));
+  assert.deepEqual(lock.packages?.[""]?.bin, pkg.bin, "package-lock packages[''].bin must match package.json");
+});
+
 test("BIN: wrapper forwards through wao-node.cjs and does NOT duplicate the v22 lookup", () => {
   const src = readFileSync(BIN_WRAPPER, "utf8");
   assert.ok(src.includes("wao-node.cjs"), "wrapper references scripts/wao-node.cjs");

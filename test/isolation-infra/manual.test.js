@@ -343,6 +343,55 @@ test("计数互检：解析不出的节名形状必须报不一致（互检被�
   assert.equal(manualPointerCoverageMatches("没有指针的文本").matches, true);
 });
 
+test("指针抽取：`au manual`（启动器别名）与 `wao manual` 同受支持；词边界防误匹配", () => {
+  // 批 1（Agent Union 对外品牌）：`au` 与 `wao` 共用 bin/wao.js，手册指针两种
+  // 写法都在守卫覆盖内。三种节名形状逐一对 au 复核：
+  assert.deepEqual(
+    extractManualPointers('见 au manual lanes \\"registry 配置详解\\"'),
+    [{ page: "lanes", section: "registry 配置详解" }],
+    "au manual 转义引号形状核到节",
+  );
+  assert.deepEqual(
+    extractManualPointers('run: au manual host "身份头"'),
+    [{ page: "host", section: "身份头" }],
+    "au manual 裸引号形状核到节",
+  );
+  assert.deepEqual(
+    extractManualPointers("authority = au manual supervise"),
+    [{ page: "supervise", section: undefined }],
+    "au manual 只指页的指针 section 为 undefined",
+  );
+  // 词边界：au/wao 不是词中段——bureau 的 au、waoo 的 wao 都不命中。
+  assert.deepEqual(extractManualPointers("bureau manual host"), [],
+    "bureau manual 不得命中（au 前是字母 e，无词边界）");
+  assert.deepEqual(extractManualPointers("waoo manual host"), [],
+    "waoo manual 不得命中（页名前多出的字符不是指针）");
+  // 同一文本里两种写法并存：各自抽出，互不吞并。
+  assert.deepEqual(
+    extractManualPointers('a("wao manual lanes \\"A 节\\""); b(`au manual supervise "等待到收口"`);'),
+    [
+      { page: "lanes", section: "A 节" },
+      { page: "supervise", section: "等待到收口" },
+    ],
+    "wao/au 混排各自抽出",
+  );
+});
+
+test("计数互检：wao/au 混合指针的语法计数与实核计数一致；bureau 不进任何计数", () => {
+  // 批 1：互检语法面与抽取面同步认 `au manual`——两种写法的带节名指针都必须
+  // 数得齐（漏认 au 形状会让守卫失明，与转义引号漏认同款教训）。
+  const mixed = 'a("wao manual lanes \\"A 节\\""); b(`au manual supervise "等待到收口"`); c = au manual host; d = wao manual host';
+  const ok = manualPointerCoverageMatches(mixed);
+  assert.equal(ok.syntactic, 2, "语法计数：恰好两条带节名指针（一 wao 一 au）");
+  assert.equal(ok.checked, 2, "实核计数：两条都核到节");
+  assert.equal(ok.matches, true, "混合写法计数一致");
+  // 负例：bureau manual 带引号也不进语法计数（词边界），互检不因它失衡。
+  const bureau = manualPointerCoverageMatches('bureau manual host "quoted"');
+  assert.equal(bureau.syntactic, 0);
+  assert.equal(bureau.checked, 0);
+  assert.equal(bureau.matches, true, "bureau 不命中 → 0=0 一致");
+});
+
 test("空查询先于一切匹配按零命中处理：即使某节标题去标记后为空也不得命中", () => {
   const root = makeManualRoot();
   try {
