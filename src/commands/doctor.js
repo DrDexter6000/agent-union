@@ -259,13 +259,21 @@ function endsWithBinWaoJs(p, platform) {
  *   exec "$basedir/node"  "$basedir/../lib/node_modules/agent-union/bin/wao.js" "$@"
  * 片段从引用位置向前吃到引号/空白/shell 元字符为止（路径里的空格靠两侧引号兜住）。
  */
+const SHIM_DELIM_RE = new RegExp("[\\s\\x22\\x27\\x60&|<>]");
+
 function shimTargetFragment(text) {
   for (const line of String(text).split(/\r?\n/).reverse()) {
     const m = line.match(/bin[\/\\]wao\.js/i);
     if (!m) continue;
+    const end = m.index + m[0].length;
+    const quote = line[end];
+    if (quote === '"' || quote === "'") {
+      const open = line.lastIndexOf(quote, m.index);
+      if (open !== -1) return line.slice(open + 1, end);
+    }
     let start = m.index;
-    while (start > 0 && !/[\s"'`&|<>]/.test(line[start - 1])) start -= 1;
-    return line.slice(start, m.index + m[0].length);
+    while (start > 0 && !SHIM_DELIM_RE.test(line[start - 1])) start -= 1;
+    return line.slice(start, end);
   }
   return null;
 }

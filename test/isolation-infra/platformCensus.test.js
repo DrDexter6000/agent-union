@@ -136,7 +136,7 @@ const REGISTERED = {
   "src/backends/processJob.js": [1, 1],
   "src/backends/zcode.js": [1, 0],
   "src/commands/dashboard.js": [1, 0],
-  "src/commands/doctor.js": [4, 4],
+  "src/commands/doctor.js": [3, 4],
   "src/commands/key.js": [1, 1],
   "src/commands/observe.js": [1, 0],
   "src/commands/onboarding.js": [1, 2],
