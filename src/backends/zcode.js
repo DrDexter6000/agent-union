@@ -130,10 +130,13 @@
 // parts 的 type 闭集 text|step-finish）——B′ 身份切片后 echo 是 user 消息自己的
 // part，parent 过滤天然排除，回显剔除启发式已退役；本轮发言按 docs/02-architecture.md
 // §2.2 分段各发一个 assistant message 事件（最后一条即回答），全部为空 =
-// 按 failed 收口（N1 教训：传输成功不是可用答案，绝不伪造完成）。tool part 的
+// 按 failed 收口（N1 教训：传输成功不是可用答案，绝不伪造完成）。发言与 reasoning
+// 自本批起在轮询期增量投影（已落 step-finish 且非 error 收尾的步边说边落，
+// kimiWeb 同族；见 projectTurnSpeechAndThinking 注释），不再全部压到收口一刻；
+// tool part 的
 // 形状后经 bundle zod schema 核证（见 zcodeToolIdentityEvents 注释）——
 // completed 轮投影为证据事件（file_written/command/tool_use/tool_result，2026-10-01
-// 补齐，kimi-web F2 同族）；其余 part 类型（reasoning/file/patch/compaction/…）仍
+// 补齐，kimi-web F2 同族）；其余 part 类型（file/patch/compaction/…）仍
 // 未投影、不猜（reportsCommandExitCode=false 同源）。
 //
 // 结构纪律：镜像 deepSeekAcp.js（同为双向 stdio 行协议的进程式 backend）+
@@ -156,12 +159,13 @@ import {
   metricsEvent,
   modelRequestEvent,
   runtimeActivityEvent,
+  thinkingEvent,
   toolResultEvent,
   toolUseEvent,
   writeIntentEvent,
   WRITE_INTENT_CORRELATION_STATUS,
 } from "../runEvent.js";
-import { createSecretRedactor, isSecretEnvName } from "../secretRedaction.js";
+import { boundThinkingText, createSecretRedactor, isSecretEnvName } from "../secretRedaction.js";
 import { buildChildEnv, compileInvocation, isProcessPlaceholderSessionId } from "./processBackend.js";
 import { QUOTA_SOURCE, httpQuotaContext, quotaBrandOfSource, readHttpQuota } from "./httpQuota.js";
 import { performance } from "node:perf_hooks";
@@ -608,6 +612,81 @@ function metricsEventFromSteps(newMsgs, anchorIds) {
     }
   }
   return tokens === null ? null : { ...metricsEvent(tokens), firstRequest };
+}
+
+// ===== 轮询期发言/思考的增量投影（kimiWeb「边说边落」同族）=====
+//
+// 动机（live 形态）：10-40 分钟的运行里 assistant 发言全部压到收口一刻才发射
+// ——中途看板零发言零思考、失败/中止时中途进度全丢、收口时几十条消息一次性
+// 涌入还打破与工具证据的时间线。改法 = 轮询每拍、在该拍 tool 证据投影之后，
+// 把【已落 step-finish 且非 error 收尾的步】的 reasoning（thinking 事件）与
+// text（assistant 消息事件）按快照顺序落转录；收口路径只补未说段。
+//
+// 形状依据：每条 assistant 消息 = 一步（step-start、可选 reasoning、可选 text、
+// 若干 tool、step-finish——test/fixtures/zcode-3.19.1/README.md 实测实录）。
+//
+//   - 「说完」的判据 = 宿主消息已落 step-finish 且 reason !== "error"。流式半截
+//     步（尚无 step-finish）绝不切——上游对生成中的步可能原位刷新，切了会重复/
+//     截断；上游快照的追加语义（B′ 探针实证生成中途连拍 ⊆ 终拍）保证半截步只会
+//     是最后一条。error 收尾的步【任何路径】都不投影（发言与思考一并排除——失败
+//     轮零投影合同；错误明细上游未实证携带，绝不冒充内容）。
+//   - 资格口径中途收口统一：能到达中途发射点的拍只有完成判据未中（finishReason
+//     = null）或 stop 已落但后台活未收（收口宽限）——stop/error 终局与 fast-fail
+//     的拍都已先行 return，不存在「同一 stop 步这拍算数、下拍不算数」的口径翻转
+//     （中途/收口同一谓词），入列序列因此跨拍严格追加（前缀不变式），序号切片
+//     无洞。终局 stop 的最终回答实际只在收口路径首见（完成判据命中的那拍先行
+//     return），逐拍重放不会提前泄出。
+//   - 发言与思考的去重都用【非空序列序号】切片（kimiWeb `spoken` 计数同款）：
+//     追加语义下已发段恰是序列前缀，按序号切片与按消息/part id 记账等价，且不
+//     依赖跨快照 id 复现（每拍重造身份的测试夹具也不误发）；一条消息的全部 text
+//     parts 首尾相接仍是一段（决定 0128 不变），纯空白段丢弃。
+//   - thinking：只认已落 step-finish（非 error）步内正文非空白的 reasoning part
+//     （redacted_thinking text:"" 跳过）；正文经 boundThinkingText（精确值→形状
+//     脱敏→截断；缺脱敏器 fail-closed 成无正文心跳——kimiWeb 同款）。
+//   - user echo 只发一次、恰在第一条发言之前；全程没有非空发言就永不发 echo
+//     （⑤/④g 的零消息合同不变）。thinking 的有无不影响 echo。
+//
+// 调用方合同：同拍的 tool 证据先于本函数（证据先行不变）；state 由调用方跨拍
+// 持有（_streamEvents 与 _completeTurn 共用同一只）。spoken/reasoned 只数实际
+// 发射过的段——收口路径的空文本门以 spoken > 0 为准（全部段中途说完了也照常
+// completed，没说过的纯 reasoning/纯工具轮按 failed 收口）。
+function* projectTurnSpeechAndThinking(newMsgs, anchorIds, state, sentContent, redactor) {
+  const reasoning = [];
+  const speeches = [];
+  for (const { ident, message } of newMsgs) {
+    if (ident?.role !== "assistant" || !anchorIds.has(ident.parentID)) continue;
+    const parts = Array.isArray(message?.parts) ? message.parts : [];
+    const lastOwn = parts.length > 0 ? parts[parts.length - 1] : null;
+    const settled = lastOwn?.type === "step-finish";
+    if (!settled || lastOwn.reason === "error") continue;
+    for (let index = 0; index < parts.length; index += 1) {
+      const part = parts[index];
+      if (part?.type !== "reasoning") continue;
+      if (typeof part.text !== "string" || part.text.trim().length === 0) continue;
+      reasoning.push(boundThinkingText(part.text, redactor) ?? {});
+    }
+    const text = parts
+      .filter((part) => part?.type === "text" && typeof part.text === "string")
+      .map((part) => part.text)
+      .join("");
+    if (text.trim().length > 0) speeches.push(text);
+  }
+  // thinking 先于本批发言（一步内 reasoning 本就先于 text；kimiWeb 同拍同序）。
+  const freshReasoning = reasoning.slice(state.reasoned);
+  for (const body of freshReasoning) {
+    yield thinkingEvent(body, redactor);
+  }
+  state.reasoned += freshReasoning.length;
+  const unspoken = speeches.slice(state.spoken);
+  if (unspoken.length === 0) return;
+  if (!state.echoEmitted && typeof sentContent === "string" && sentContent.length > 0) {
+    state.echoEmitted = true;
+    yield messageEvent("user", [{ type: "text", text: sentContent }]);
+  }
+  for (const text of unspoken) {
+    yield messageEvent("assistant", [{ type: "text", text }]);
+  }
+  state.spoken += unspoken.length;
 }
 
 // ===== 本轮主轮请求链（第四种生命体征的读数面，2026-10-15） =====
@@ -1933,6 +2012,8 @@ export class ZcodeBackend {
         stallClock: opts.stallClock,
         markTerminal: () => { terminalEmitted = true; },
         requestMetrics,
+        // 思考正文的脱敏器（spawn 建的同一只——projectTurnSpeechAndThinking 用）。
+        redactor,
       }), requestMetrics),
       abort: () => {
         abortPromise ??= doAbort();
@@ -1945,13 +2026,17 @@ export class ZcodeBackend {
   /**
    * 轮询生成器（完成/失败/兜底判定归这里；signal 仅作 abort 静默退出与进程击杀，
    * 不承担终态）。session/messages 只留一个在途、不设请求超时（决定 0117）：
-   *   - 新 part 增长 = 进展（无进展计数清零）；完成 = 本轮（序号 >= baselineParts）
-   *     出现 step-finish(reason stop|error) 且其后无新 part（快照最后一位）。
-   *   - stop → 发射 tool part 证据（本轮 type:"tool" 帧投影——
-   *     evidenceEventsFromZcodeParts，证据先行）+ user echo + assistant text
-   *     （发射前非空复检——N1 教训；TD-199 2026-10-02 再裁定：台账补漏先行，空文本失败保留已发证据，仅不伪造 echo/assistant）+
-   *     usage→metrics + done(completed)；error → done(failed)（固定文案——该
-   *     part 未实证携带错误明细，不虚构）。
+   *   - 新 part 增长 = 进展（无进展计数清零）；完成 = 本轮（身份切片，B′ 根修）
+   *     末位候选 assistant 消息以 step-finish(reason stop|error) 收尾。
+   *   - 每拍发射序：tool part 证据增量投影（证据先行）→ 已说完（落了
+   *     step-finish 且非 error 收尾）步的 thinking + 发言增量落转录（kimiWeb 边
+   *     说边落同族，projectTurnSpeechAndThinking；资格口径中途/收口统一，入列
+   *     序列跨拍严格追加；user echo 恰在第一条发言前）。
+   *   - 收口（stop）：台账补漏 + 收口 write_intent → 补发剩余思考/发言 → 空文本
+   *     门（全程无非空发言仍按 failed——N1 教训；TD-199 2026-10-02 再裁定：事实
+   *     不随失败丢失，仅不伪造 echo/assistant）→ usage→metrics + done(completed)；
+   *     error → done(failed)（固定文案——该 part 未实证携带错误明细，不虚构；
+   *     失败轮零发言投影的合同不变，已增量发过的中途事实照旧保留）。
    *   - 无进展兜底（分相）：已有产出后连续 60 拍无新 part → done(failed,
    *     "turn stalled")（GLM-5.3 步间静默实测 8-14s，首轮 8 拍门曾把步间
    *     reasoning 误杀——run_20261001203009794bb6add）；零 part 阶段该门不
@@ -1969,7 +2054,7 @@ export class ZcodeBackend {
   async *_streamEvents({
     wire, child, sessionId, cwd, baselineParts, baselineMessageIds, sentAt, sentContent,
     upstreamRequests, signal, jobName = null, jobSystemText = null, interval, silentTimeout,
-    onPollTick, markTerminal, stallClock, requestMetrics,
+    onPollTick, markTerminal, stallClock, requestMetrics, redactor = null,
   }) {
     const pollInterval = Number.isFinite(interval) && interval > 0
       ? interval
@@ -1992,6 +2077,10 @@ export class ZcodeBackend {
     // TD-199 增量投影状态：台账（partId → 双状态）+ 已见 parts 高水位（缩短
     // 检测——计数回退仍 fail-closed；身份前缀检测另在下方，两者独立并存）。
     const toolLedger = new Map();
+    // 发言/思考的增量投影状态（projectTurnSpeechAndThinking 合同）：跨拍累计、
+    // 与 _completeTurn 共用同一只——收口路径据此只补未说段、echo 恰发一次、
+    // 空文本门按 spoken 判。
+    const speechState = { spoken: 0, echoEmitted: false, reasoned: 0 };
     let highWaterParts = baselineParts;
     // 生命体征状态：分片计数的上次读数、最近一次见到新分片的时刻（与停滞门同
     // 一只钟）、上次发 streaming 事实的时刻、自上一次进度以来的续命次数。
@@ -2310,8 +2399,8 @@ export class ZcodeBackend {
             newMsgs.push({ ident: idents[i], message: msgs[i] });
           }
           // TD-199：每拍台账扫描——工具证据在轮询期即落盘（身份键去重；头部插入
-          // 下旧轮 part 因宿主消息在基线集内而不进扫描面）。纯文本/思考段仍零
-          // run.event（诚实边界：本修复只治愈工具活跃期）。
+          // 下旧轮 part 因宿主消息在基线集内而不进扫描面）。纯文本/思考段同样
+          // 边说边落（本拍尾部的 projectTurnSpeechAndThinking；2026-12-27 起）。
           const toolEvents = projectTurnToolEvents(newMsgs, toolLedger);
           for (const event of toolEvents) {
             yield event;
@@ -2394,7 +2483,7 @@ export class ZcodeBackend {
             });
             if (!backgroundVerdict.unresolved) {
               yield* this._completeTurn({
-                child, newMsgs, anchors, sentContent, finish, toolLedger,
+                child, newMsgs, anchors, sentContent, finish, toolLedger, speechState, redactor,
               });
               return;
             }
@@ -2429,6 +2518,21 @@ export class ZcodeBackend {
             );
             return;
           }
+          // 轮询期增量投影（kimiWeb 边说边落同族）：本拍 tool 证据已先行，这里把
+          // 已说完（落了 step-finish 且非 error 收尾）的步的 thinking 与发言落
+          // 转录。能到达这一行的拍只有完成判据未中（finishReason=null）或 stop
+          // 已落但后台活未收（收口宽限）——stop/error 终局与 fast-fail 的拍都已
+          // 先行 return，资格口径中途/收口统一，入列序列跨拍严格追加（已发 stop
+          // 步之后的中间步零丢失、零重发）；终局 stop 的最终回答仍只在收口路径
+          // 发射（error 轮零发言投影与 fast-fail 不投影本拍内容的既有合同不变
+          // ——上面的 return 已挡）。
+          yield* projectTurnSpeechAndThinking(
+            newMsgs,
+            anchorIds,
+            speechState,
+            sentContent,
+            redactor,
+          );
         }
         // 无进展/静默兜底（kimiWeb R9 F3 同族分相；两相宽松度各按 live 实证分账）：
         //   - 零 part 阶段（anyNewPart=false：本轮基线后尚无任何产出）——停滞门
@@ -2507,7 +2611,7 @@ export class ZcodeBackend {
           if (closeGate === "stalled" && finishReason === "stop"
             && backgroundVerdict !== null && backgroundVerdict.onlyCommands) {
             yield* this._completeTurn({
-              child, newMsgs, anchors, sentContent, finish, toolLedger,
+              child, newMsgs, anchors, sentContent, finish, toolLedger, speechState, redactor,
             });
             return;
           }
@@ -2633,35 +2737,20 @@ export class ZcodeBackend {
   }
 
   /**
-   * completed 轮发射序列：进程回收 → tool part 证据（本轮消息的 type:"tool"
+   * completed 轮发射序列：tool part 证据（本轮消息的 type:"tool"
    * 帧逐帧投影——身份键台账，证据先行）→ 台账补漏
-   * （TD-199：终态先补未发证据）→ user echo → assistant 发言分段（身份切片：只取
-   * parentID===锚点的新 assistant 消息的 text parts——锚点 = 原始 prompt + 各条
-   * 通知（第 280 批：收口覆盖本运行全部轮次）；回显启发式退役：echo 是 user 消息
-   * 自己的 part，parent 过滤天然排除；一条消息的全部 text parts 首尾相接一段
-   * （决定 0128：分段单位 = 整条消息），换了消息才是新的一段，每段一个 assistant
-   * message 事件，最后一条即回答——约定见 docs/02-architecture.md §2.2；全部为
-   * 空的复检保留，N1 教训）→ metrics（有逐步 tokens 才发）→ done(completed)。
+   * （TD-199：终态先补未发证据）→ 收口 write_intent → 剩余思考/发言补发
+   * （projectTurnSpeechAndThinking：身份切片只取 parentID===锚点的新 assistant
+   * 消息——锚点 = 原始 prompt + 各条通知（第 280 批：收口覆盖本运行全部轮次）；
+   * 一条消息的全部 text parts 首尾相接一段（决定 0128：分段单位 = 整条消息），
+   * 每段一个 assistant message 事件，最后一条即回答——约定见
+   * docs/02-architecture.md §2.2；user echo 恰在第一条未说发言之前——轮询期已
+   * 增量说过就不重发）→ 空文本门（spoken 只数实际发射过的非空段——没说出过话
+   * 才失败，N1 教训；全部为空的复检保留）→
+   * 进程回收 → metrics（有逐步 tokens 才发）→ done(completed)。
    */
-  async *_completeTurn({ child, newMsgs, anchors, sentContent, finish, toolLedger }) {
-    // 身份切片 + 发言分段：本轮 assistant 发言 = 宿主为任一锚点的新 assistant 消息
-    // 的 text parts——**一条 assistant 消息的全部 text parts 按顺序首尾相接是一段**
-    // （决定 0128：分段单位是整条消息/一步，与基线在同一消息内的拼法相同；消息内
-    // 的 reasoning / tool 等 part 不切段），换了一条 assistant 消息才是新的一段，
-    // 纯空白段丢弃。newMsgs 保持快照顺序，跨锚点即跨轮的时间先后——最后一段就是
-    // 运行的回答。真实形状实录见 test/fixtures/zcode-3.19.1/README.md（ZCode
-    // 3.19.1 实测 session/messages：每条 assistant 消息是一步，叙述是带工具调用的
-    // 那一步的 text，最终回答是最后一步——不调工具——的 text，与本切分一致）。
+  async *_completeTurn({ child, newMsgs, anchors, sentContent, finish, toolLedger, speechState, redactor }) {
     const anchorIds = new Set(anchors);
-    const segments = [];
-    for (const { ident, message } of newMsgs) {
-      if (ident.role !== "assistant" || !anchorIds.has(ident.parentID)) continue;
-      segments.push((Array.isArray(message?.parts) ? message.parts : [])
-        .filter((part) => part?.type === "text" && typeof part.text === "string")
-        .map((part) => part.text)
-        .join(""));
-    }
-    const speeches = segments.filter((segment) => segment.trim().length > 0);
     // TD-199（双席会审修正）：终态先跑台账补漏扫描再判失败——空文本路径下，已发生的
     // 工具事实必须保留；轮询期已增量发过的事件由台账天然去重。
     for (const event of projectTurnToolEvents(newMsgs, toolLedger)) {
@@ -2671,7 +2760,13 @@ export class ZcodeBackend {
     for (const event of closeStaleWriteIntents(toolLedger)) {
       yield event;
     }
-    if (speeches.length === 0) {
+    // 剩余思考/发言补发（speechState 与轮询期共用同一只）：最终步的 thinking 与
+    // 尚未说过的段在这里落转录；单拍完成时即既有序列（证据 → echo → 各段）。
+    yield* projectTurnSpeechAndThinking(newMsgs, anchorIds, speechState, sentContent, redactor);
+    // 空文本门（N1 教训）：spoken 只数实际发射过的非空段——整轮真的说出过话才准
+    // completed；中途全说完了的轮照常收口（本拍没新段不算空），纯 reasoning/纯
+    // 工具轮按 failed 收口，文案逐字不变。
+    if (speechState.spoken === 0) {
       finish();
       yield doneEvent(
         "failed",
@@ -2679,16 +2774,8 @@ export class ZcodeBackend {
       );
       return;
     }
-    // 进程回收先行（事件序列已定）。
+    // 进程回收（事件序列已定）。
     finish();
-    if (typeof sentContent === "string" && sentContent.length > 0) {
-      yield messageEvent("user", [{ type: "text", text: sentContent }]);
-    }
-    // 每段发言一个 assistant message 事件（约定见 docs/02-architecture.md §2.2），
-    // 按发生先后发——最后一条就是运行的回答。
-    for (const segment of speeches) {
-      yield messageEvent("assistant", [{ type: "text", text: segment }]);
-    }
     const metrics = metricsEventFromSteps(newMsgs, anchorIds);
     if (metrics !== null) yield metrics;
     yield doneEvent("completed");

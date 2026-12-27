@@ -1266,6 +1266,264 @@ test("zcode ⑤b: 逐步 tokens 缺席 → 无 metrics 事件（绝不虚构零�
   child.kill();
 });
 
+// ===== ④i-④l 轮询期增量投影（kimiWeb 边说边落同族）：已落 step-finish 的步的
+// thinking/发言在轮询期即落转录（证据先行、echo 恰在第一条发言前、零重发），
+// 终局回答仍只在收口路径补发；error 轮已发的中途事实保留、本轮内容不投影。=====
+const incrementalBash = (callId, output) => toolPart({
+  callId,
+  tool: "Bash",
+  status: "completed",
+  input: { command: `node ${callId}.mjs` },
+  output,
+});
+
+test("zcode ④i: 多步轮——中间步的 thinking 与发言在轮询期落转录（echo 恰在第一条发言前）；快照重复零重发；最终回答收口时补发", async () => {
+  // 两步的消息对象预先构造一次、跨拍复用（真实上游快照追加语义下消息/part id
+  // 跨拍稳定；withIdentity 保留字面量里已有的身份）——第 2/3 拍同一快照、第 4 拍
+  // 才出现最终回答：第 3 拍的重放由台账/键去重，零重发。
+  const stepOne = withIdentity([
+    userMsg("do the task"),
+    assistantPartsMsg([
+      { type: "reasoning", text: "thinking about which file to read" },
+      { type: "text", text: "reading the file first" },
+      incrementalBash("call_incr_one", "one\n"),
+      { type: "step-finish", reason: "tool-calls", tokens: STEP_TOKENS },
+    ]),
+  ]);
+  const full = [...stepOne, assistantPartsMsg([
+    { type: "reasoning", text: "now I can answer" },
+    { type: "text", text: "VERDICT: OK" },
+    { type: "step-finish", reason: "stop", tokens: STEP_TOKENS },
+  ])];
+  const { handle, child, peer } = await runScenario({
+    peerOptions: {
+      messages: (n) => (n <= 1 ? [] : n <= 3 ? stepOne : full),
+    },
+  });
+  // 手动逐条驱动：前五条（command/tool_result/thinking/echo/中间步发言）应当
+  // 在第 2 拍快照应答后就位——此刻对端只应答过 2 拍（含基线），含最终回答的
+  // 快照还没拉到。「轮询期即落转录」由此直接证明，不靠事后排序推断。
+  const gen = handle.events(new AbortController().signal, { pollInterval: 2 });
+  const mid = [];
+  for (let i = 0; i < 5; i += 1) mid.push((await gen.next()).value);
+  assert.deepEqual(
+    mid.map((e) => e.kind),
+    ["command", "tool_result", "thinking", "message", "message"],
+    "证据先行 → 中间步 thinking → echo → 中间步发言（kimiWeb 同拍同序）",
+  );
+  assert.equal(peer.polls(), 2, "前五条来自第 2 拍（含最终回答的快照尚未应答）——中途增量落盘的直接证据");
+  assert.equal(mid[2].text, "thinking about which file to read", "中间步 reasoning 落 thinking 正文");
+  assert.equal(mid[3].role, "user", "echo 恰在第一条发言之前");
+  assert.equal(mid[3].parts[0].text, "do the task");
+  assert.equal(mid[4].role, "assistant");
+  assert.equal(mid[4].parts[0].text, "reading the file first");
+  const rest = [];
+  for (;;) {
+    const r = await gen.next();
+    if (r.done) break;
+    rest.push(r.value);
+  }
+  const events = [...mid, ...rest];
+  assert.deepEqual(
+    events.map((e) => e.kind),
+    ["command", "tool_result", "thinking", "message", "message", "thinking", "message", "metrics", "done"],
+    "第 3 拍重放零重发；收口补发最终步 thinking + 最终回答 → metrics → done",
+  );
+  assert.deepEqual(
+    events.filter((e) => e.kind === "message").map((e) => [e.role, e.parts[0].text]),
+    [["user", "do the task"], ["assistant", "reading the file first"], ["assistant", "VERDICT: OK"]],
+    "echo 恰一次；最终回答是最后一条 assistant message（§2.2）",
+  );
+  assert.deepEqual(
+    events.filter((e) => e.kind === "thinking").map((e) => e.text),
+    ["thinking about which file to read", "now I can answer"],
+    "两步的 reasoning 各恰一条，按发生先后",
+  );
+  assert.equal(events.at(-1).reason, "completed");
+  child.kill();
+});
+
+test("zcode ④j: 空/纯空白 reasoning（redacted_thinking text:\"\" 形状）→ 零 thinking 事件，发言照常", async () => {
+  const { handle, child } = await runScenario({
+    peerOptions: {
+      messages: (n) => (n <= 1 ? [] : [userMsg("do the task"), assistantPartsMsg([
+        { type: "reasoning", text: "" },
+        { type: "reasoning", text: "   \n\t  " },
+        { type: "text", text: "answer after empty reasoning" },
+        { type: "step-finish", reason: "stop", tokens: STEP_TOKENS },
+      ])]),
+    },
+  });
+  const events = await collect(handle);
+  assert.equal(events.at(-1).reason, "completed");
+  assert.equal(events.filter((e) => e.kind === "thinking").length, 0, "空白 reasoning 跳过（零 thinking，连无正文心跳也不发）");
+  assert.equal(events.filter((e) => e.kind === "message" && e.role === "assistant").length, 1);
+  assert.equal(events.filter((e) => e.kind === "message" && e.role === "user").length, 1, "echo 照发恰一次");
+  child.kill();
+});
+
+test("zcode ④k: reasoning 正文先脱敏后截断（fail-closed 同 kimiWeb）——秘密值落 [REDACTED:<名>]，超长正文带截断标记", async () => {
+  const secret = "zx9k2mf7qb1v4nd8wl0s";
+  const redacted = await runScenario({
+    task: { prompt: "do the task", resolvedCredentials: { WAO_TEST_SECRET_VALUE: secret } },
+    peerOptions: {
+      messages: (n) => (n <= 1 ? [] : [userMsg("do the task"), assistantPartsMsg([
+        { type: "reasoning", text: `using credential ${secret} to call the api` },
+        { type: "text", text: "done" },
+        { type: "step-finish", reason: "stop", tokens: STEP_TOKENS },
+      ])]),
+    },
+  });
+  const redactedEvents = await collect(redacted.handle);
+  const thinking = redactedEvents.find((e) => e.kind === "thinking");
+  assert.equal(thinking.text, "using credential [REDACTED:WAO_TEST_SECRET_VALUE] to call the api", "精确值脱敏先于截断");
+  assert.ok(!JSON.stringify(redactedEvents).includes(secret), "秘密值原样绝不落转录");
+  redacted.child.kill();
+
+  // 截断腿：> 4000 字符的 reasoning 正文 → truncated:true、头尾保留、带标记。
+  const longText = "abcdefghij".repeat(600);
+  const bounded = await runScenario({
+    peerOptions: {
+      messages: (n) => (n <= 1 ? [] : [userMsg("do the task"), assistantPartsMsg([
+        { type: "reasoning", text: longText },
+        { type: "text", text: "done" },
+        { type: "step-finish", reason: "stop", tokens: STEP_TOKENS },
+      ])]),
+    },
+  });
+  const boundedEvents = await collect(bounded.handle);
+  const boundedThinking = boundedEvents.find((e) => e.kind === "thinking");
+  assert.equal(boundedThinking.truncated, true, "超长正文标 truncated");
+  assert.ok(boundedThinking.text.includes("\n…[truncated]…\n"), "截断标记在场");
+  assert.ok(boundedThinking.text.length < longText.length, "截断后短于原文");
+  assert.ok(boundedThinking.text.startsWith("abcdefghij"), "头部保留");
+  bounded.child.kill();
+});
+
+test("zcode ④l: 空文本门不被 reasoning 骗过——全程只有 reasoning 无 text 仍 done(failed)（文案逐字不变）；已发生的 thinking 事实保留、零消息", async () => {
+  const { handle, child } = await runScenario({
+    peerOptions: {
+      messages: (n) => (n <= 1 ? [] : [userMsg("do the task"), assistantPartsMsg([
+        { type: "reasoning", text: "reasoned a lot, said nothing" },
+        { type: "step-finish", reason: "stop", tokens: STEP_TOKENS },
+      ])]),
+    },
+  });
+  const events = await collect(handle);
+  const done = events.at(-1);
+  assert.equal(done.reason, "failed");
+  assert.equal(
+    done.error,
+    "zcode turn completed without assistant text (step-finish reason stop, no text parts — refusing to fabricate completion)",
+    "空文本门文案逐字不变",
+  );
+  assert.equal(events.filter((e) => e.kind === "message").length, 0, "零消息发射（含 user echo——全程无非空发言就不发 echo）");
+  assert.deepEqual(
+    events.filter((e) => e.kind === "thinking").map((e) => e.text),
+    ["reasoned a lot, said nothing"],
+    "已发生的 thinking 事实不随失败丢失（TD-199 同款纪律）",
+  );
+  child.kill();
+});
+
+test("zcode ④m: 后台活 + 通知轮多步——已发 stop 步之后的中间步逐拍追加，零丢失零重发；最终回答收口时补发", async () => {
+  // 复审 bug ① 的回归钉：启动轮的 stop 步在后台活未收的拍先发（spoken=1）；通知
+  // 轮跑中间步的拍资格口径不得翻转（旧实现把已发 stop 步从入列序列剔除 → 序号
+  // 错位 → S2 永久丢失、S3 重发）。消息对象预先构造一次、跨拍复用（身份稳定）。
+  const u1 = userMsg("do the task");
+  const m1 = assistantPartsMsg([
+    toolPart({
+      callId: "call_bg_reg_1",
+      tool: "Bash",
+      status: "completed",
+      input: { command: "sleep 20; echo marker", run_in_background: true },
+      output: "started in background",
+    }),
+    { type: "text", text: "LAUNCHED" },
+    { type: "step-finish", reason: "stop", tokens: STEP_TOKENS },
+  ]);
+  const notif = bgNotificationMsg("exec_bg_reg_1", "call_bg_reg_1");
+  const m2 = assistantPartsMsg([{ type: "text", text: "S2" }, { type: "step-finish", reason: "tool-calls", tokens: STEP_TOKENS }]);
+  const m3 = assistantPartsMsg([{ type: "text", text: "S3" }, { type: "step-finish", reason: "tool-calls", tokens: STEP_TOKENS }]);
+  const m4 = assistantPartsMsg([{ type: "text", text: "FINAL" }, { type: "step-finish", reason: "stop", tokens: STEP_TOKENS }]);
+  const p2 = [u1, m1];
+  const p3 = [u1, m1, notif, m2, m3];
+  const p4 = [...p3, m4];
+  const { handle, child, peer } = await runScenario({
+    peerOptions: {
+      messages: (n) => (n <= 1 ? [] : n === 2 ? p2 : n === 3 ? p3 : p4),
+      read: (n) => bgRead([bgJob({
+        taskId: "exec_bg_reg_1",
+        toolCallId: "call_bg_reg_1",
+        toolName: "Bash",
+        taskKind: "bash",
+        childSessionId: undefined,
+        status: n <= 2 ? "running" : "completed",
+      })]),
+    },
+  });
+  const gen = handle.events(new AbortController().signal, { pollInterval: 2 });
+  // 第 2 拍（后台活未收）：command/tool_result 证据 → echo → LAUNCHED。
+  const poll2 = [];
+  for (let i = 0; i < 4; i += 1) poll2.push((await gen.next()).value);
+  assert.deepEqual(poll2.map((e) => e.kind), ["command", "tool_result", "message", "message"]);
+  assert.equal(peer.polls(), 2, "前四条来自第 2 拍（通知轮快照尚未拉到）");
+  assert.equal(poll2[2].role, "user", "echo 恰在第一条发言之前");
+  assert.equal(poll2[3].parts[0].text, "LAUNCHED", "stop 步随收口宽限在中途落盘");
+  // 第 3 拍（通知轮的中间步）：S2、S3 依序全发——零跳过（旧 bug 丢 S2）。
+  const poll3 = [];
+  for (let i = 0; i < 2; i += 1) poll3.push((await gen.next()).value);
+  assert.deepEqual(poll3.map((e) => e.parts[0].text), ["S2", "S3"], "已发 stop 步之后的中间步依序追加");
+  assert.equal(peer.polls(), 3, "S2/S3 来自第 3 拍快照（含 FINAL 的快照尚未应答）");
+  const rest = [];
+  for (;;) {
+    const r = await gen.next();
+    if (r.done) break;
+    rest.push(r.value);
+  }
+  const events = [...poll2, ...poll3, ...rest];
+  assert.deepEqual(
+    events.filter((e) => e.kind === "message" && e.role === "assistant").map((e) => e.parts[0].text),
+    ["LAUNCHED", "S2", "S3", "FINAL"],
+    "四段发言各恰一次、按发生先后；最终回答是最后一条（§2.2）",
+  );
+  assert.equal(new Set(events.filter((e) => e.kind === "message" && e.role === "assistant").map((e) => e.parts[0].text)).size, 4, "零重发");
+  assert.equal(events.filter((e) => e.kind === "message" && e.role === "user").length, 1, "echo 恰一次");
+  assert.deepEqual(events.slice(-3).map((e) => e.kind), ["message", "metrics", "done"], "收口补发最终回答 → metrics → done");
+  assert.equal(events.at(-1).reason, "completed");
+  child.kill();
+});
+
+test("zcode ④n: error 收尾的中间步任何路径都不投影（发言与思考一并）——即使其后还有 stop 收尾的步", async () => {
+  const { handle, child } = await runScenario({
+    peerOptions: {
+      messages: (n) => (n <= 1 ? [] : [
+        userMsg("do the task"),
+        assistantPartsMsg([
+          { type: "reasoning", text: "error step thoughts" },
+          { type: "text", text: "boom" },
+          { type: "step-finish", reason: "error", tokens: STEP_TOKENS },
+        ]),
+        assistantPartsMsg([
+          { type: "text", text: "recovered answer" },
+          { type: "step-finish", reason: "stop", tokens: STEP_TOKENS },
+        ]),
+      ]),
+    },
+  });
+  const events = await collect(handle);
+  assert.equal(events.at(-1).reason, "completed", "后续 stop 步照常收口");
+  assert.deepEqual(
+    events.filter((e) => e.kind === "message" && e.role === "assistant").map((e) => e.parts[0].text),
+    ["recovered answer"],
+    "error 步的发言不投影（新合同：error 步任何路径零投影）",
+  );
+  assert.equal(events.filter((e) => e.kind === "thinking").length, 0, "error 步的 reasoning 一并排除");
+  assert.ok(!JSON.stringify(events).includes("boom"), "error 步文本绝不落转录");
+  assert.ok(!JSON.stringify(events).includes("error step thoughts"), "error 步思考绝不落转录");
+  child.kill();
+});
+
 // ===== ⑥ stalled 兜底 / silentTimeout 分工 =====
 
 test("zcode ⑥: 已有产出后恒无新 part → done(failed, turn stalled)", async () => {
@@ -5456,7 +5714,9 @@ test("zcode ⑬b: 后台命令（Bash run_in_background）同规则——running
   child.kill();
 
   // 反例腿：通知轮以 step-finish(error) 结束 → 照现有 error 路径失败（第 280 批
-  // 合同第 4 条），不等其它后台活、不投错误轮的发言。
+  // 合同第 4 条），不等其它后台活；错误轮自己的内容不投影，但启动轮的发言已在
+  // 轮询期增量落盘（stop 已落 + 后台活未收的拍）——已发事实不随失败撤回（TD-199
+  // 同款纪律；旧断言「失败轮零 assistant」钉的是压到收口才发的旧行为）。
   const erroredTurn = await runScenario({
     peerOptions: {
       messages: (n) => {
@@ -5482,10 +5742,10 @@ test("zcode ⑬b: 后台命令（Bash run_in_background）同规则——running
   const erroredDone = erroredTurnEvents.at(-1);
   assert.equal(erroredDone.reason, "failed");
   assert.match(erroredDone.error, /step-finish reason error/);
-  assert.equal(
-    erroredTurnEvents.filter((e) => e.kind === "message" && e.role === "assistant").length,
-    0,
-    "失败轮零 assistant 投影（与既有 error 路径一致）",
+  assert.deepEqual(
+    erroredTurnEvents.filter((e) => e.kind === "message" && e.role === "assistant").map((e) => e.parts[0].text),
+    ["LAUNCHED"],
+    "错误轮零『本轮内容』投影（error 步与未说的最终发言都不发）；中途已增量落盘的启动轮发言保留",
   );
   erroredTurn.child.kill();
 });
