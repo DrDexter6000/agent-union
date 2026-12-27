@@ -751,7 +751,12 @@ export function renderJson(rows, { registry }) {
 
 // ---- 入口 ----
 
-export async function main(argv, { stdout = process.stdout, stderr = process.stderr, ...deps } = {}) {
+export async function main(argv, {
+  stdout = process.stdout,
+  stderr = process.stderr,
+  existsSyncFn = existsSync,
+  ...deps
+} = {}) {
   let args;
   try {
     args = parseArgs(argv);
@@ -768,7 +773,7 @@ export async function main(argv, { stdout = process.stdout, stderr = process.std
   // 注册表（全部车道 {} + 已核实的最少本机值），系统临时目录，用完删除。
   let tempRegistry = null;
   let registryPath = args.registry;
-  if (!existsSync(resolve(registryPath))) {
+  if (!existsSyncFn(resolve(registryPath))) {
     // 显式 --registry 指向的文件不存在 = 报错（不能悄悄换目标）；
     // 只有走默认路径时才退回现场生成的临时注册表。
     const explicitRegistry = argv.includes("--registry");

@@ -592,7 +592,18 @@ test("main: --help → stdout 用法 + exit 0；注册表不存在 → 车道表
   // 第 160 批：模板退役——缺省注册表不存在时用车道表现场生成的临时新格式注册表
   // （全部车道 {}，系统临时目录），不再报"不可读"。
   // 缺省路径（不带 --registry）才允许退回现场生成的临时注册表。
-  const missing = await main([], streams);
+  // 注入 existsSyncFn: () => false 与空探测依赖：本机存在真实 config/agents.json 时
+  // 仍稳定走缺省缺失分支、不发真实进程/网络探测。
+  const missing = await main([], {
+    ...streams,
+    existsSyncFn: () => false,
+    probeFn: async (input) => ({ distribution: input.backendName, version: null, binaryPath: null, fingerprint: null, verified: false, reason: "stub" }),
+    npmViewFn: () => ({ tags: null, reason: "stub" }),
+    manifestFn: async () => ({ version: null, reason: "stub" }),
+    readUpdaterFn: () => ({ conclusion: null, reason: "stub" }),
+    productVersionFn: () => ({ version: null, reason: "stub" }),
+    hashFn: () => ({ hash: null, reason: "stub" }),
+  });
   assert.equal(missing, 0);
   assert.match(err.join(""), /临时注册表/);
   assert.match(out.join(""), /harness 版本盘点/);
