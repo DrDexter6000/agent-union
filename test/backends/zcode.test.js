@@ -1363,7 +1363,7 @@ test("zcode ④j: 空/纯空白 reasoning（redacted_thinking text:\"\" 形状�
 });
 
 test("zcode ④k: reasoning 正文先脱敏后截断（fail-closed 同 kimiWeb）——秘密值落 [REDACTED:<名>]，超长正文带截断标记", async () => {
-  const secret = "zx9k2mf7qb1v4nd8wl0s";
+  const secret = "test-secret-zx9k2mf7qb";
   const redacted = await runScenario({
     task: { prompt: "do the task", resolvedCredentials: { WAO_TEST_SECRET_VALUE: secret } },
     peerOptions: {
