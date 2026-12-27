@@ -316,6 +316,9 @@ const EXPECTED_WORKERS = {
       lastEffectAt: ago(3 * HOUR), quietSince: ago(4 * HOUR), delivery: null, failure: null, workerQuestion: null, attentionIds: [], consult: null,
       round: { number: 1, complete: true }, taskKey: "run_live", reviewOf: null,
       superseded: false, supersessionUndeterminable: false, tokensPerSec: null,
+      // 244：非终态行带 liveAction（闭集成员或 null；夹具快照没带证据 → null）。终态行
+      // 整键缺席（EXPECTED 里 run_fail / run_wait 不写它，等于钉住缺席）。
+      liveAction: null,
     },
     {
       runId: "run_fail", project: ALPHA, title: "任务 run_fail", subtitle: null, taskType: "code", laneKey: "kimi",
@@ -754,10 +757,12 @@ test("WHITELIST: 行与事项只有页面要的字段；快照里的敌意附加
   assert.deepEqual(sortedKeys(overview.lanes[1].capacity), ["kind", "observedAt", "state"]);
   assert.deepEqual(sortedKeys(workers), ["generatedAt", "status", "truncated", "workers"]);
   assert.deepEqual(sortedKeys(workers.workers[0]), [
-    "attentionIds", "consult", "delivery", "failure", "laneKey", "lastEffectAt", "liveness", "project", "quietSince", "reviewOf", "roleId",
+    "attentionIds", "consult", "delivery", "failure", "laneKey", "lastEffectAt", "liveAction", "liveness", "project", "quietSince", "reviewOf", "roleId",
     "round", "runId", "stage", "startedAt", "state", "subtitle", "superseded", "supersessionUndeterminable", "taskKey", "taskType", "terminalAt", "title", "tokensPerSec",
     "workerQuestion",
-  ]);
+  ], "244：非终态行多一个 liveAction（闭集成员或 null）");
+  // 244：终态行整键缺席——不是 null，是连键都没有。
+  assert.ok(!("liveAction" in workers.workers[1]) && !("liveAction" in workers.workers[2]), "terminal rows omit liveAction");
   assert.deepEqual(sortedKeys(workers.workers[0].project), ["name", "slug"]);
   assert.deepEqual(sortedKeys(workers.workers[2].delivery), ["acceptance", "awaitingDecision", "branchPresent", "changedCount", "commit", "landed", "settlement", "verification", "verificationPending", "verificationQueued"], "第 238 批：交付摘要多一个 landed（提交已在默认分支上）；第 255 批：多一个 verificationQueued（验证在测试闸后排队）；第 262 批：多一个 awaitingDecision（交付轴的结论）");
   assert.deepEqual(sortedKeys(workers.workers[2].round), ["complete", "number"]);

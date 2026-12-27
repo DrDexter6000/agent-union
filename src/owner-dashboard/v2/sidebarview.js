@@ -15,7 +15,7 @@
 // stable frame.
 
 import { askQuote, chevron, dialNode, h, invalidateRegion, laneNameNode, mount, seatToneOf, seatWordOf, silentSquare, skeletonNodes, stageTrack, SYM_CLASS } from "./views.js";
-import { formatAgo, formatBytes, formatDurationClock, formatTps, formatTpsNote, formatWhen, failureWords, t, tn } from "./i18n.js";
+import { formatAgo, formatBytes, formatDurationClock, formatTps, formatTpsNote, formatWhen, failureWords, liveActionWords, t, tn } from "./i18n.js";
 import { TABS, activeTab } from "./detail.js";
 import { newestRowHeight, renderActivity } from "./activityview.js";
 import { renderMarkdown } from "./markdown.js";
@@ -54,6 +54,21 @@ function arrivedCells(root, vm) {
  */
 function statusWords(vm, lang) {
   return vm.status.voice.map((key) => t(lang, key)).join(" · ");
+}
+
+/**
+ * The .stat status sentence: statusWords, and — ONLY for a going, started, stage-known run — the run's
+ * last OBSERVED action appended after a dot (i18n.liveActionWords; fail-closed on anything outside the
+ * closed set). Terminal, starting, stage-unknown, silent and process-only runs keep the exact existing
+ * sentence: no word is invented and no warning is masked. The sentence stays one text node either way.
+ */
+function statusSentence(vm, lang) {
+  const words = statusWords(vm, lang);
+  if (!vm.health.terminal && vm.status.tone === "run" && vm.notes.startingAgeMs === null && !vm.notes.stageUnknown) {
+    const actionWord = liveActionWords(lang, vm.health.liveAction);
+    if (actionWord !== null) return `${words} · ${actionWord}`;
+  }
+  return words;
 }
 
 /** The dial of the top panel (the cards' own words): waiting for the Lead counts from the
@@ -198,7 +213,7 @@ function topPanelNodes(vm, lang, actions, arrived, brands) {
       { class: "panel" },
       h("div", { class: "stat" },
         h("span", { class: `sym ${SYM_CLASS[vm.status.tone] ?? "sym-unknown"}`, role: "img", "aria-label": t(lang, vm.status.mark) }),
-        h("span", { text: statusWords(vm, lang) }),
+        h("span", { text: statusSentence(vm, lang) }),
         h("span", { class: "stat-right" },
           tps !== null ? h("span", { class: "stat-tps", title: tpsNote, "aria-label": tpsNote, text: tps })
             : vm.tpsPending === true ? h("span", { class: "stat-tps", title: t(lang, "tps.pending"), "aria-label": t(lang, "tps.pending"), text: "TPS —" }) : null,

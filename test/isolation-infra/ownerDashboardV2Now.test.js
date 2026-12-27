@@ -1834,6 +1834,71 @@ test("X4 (236b) a run card is two rows: row 0 gold band with the AI's name and t
   void actions;
 });
 
+test("X4q (244) a healthy working card says what the run last OBSERVED did (the closed set); absent or unknown keeps working; every suppressed face carries a REAL phase and still keeps its own word — proven by the same row shape with and without liveAction; the .r0/.r1 rows are unchanged", async () => {
+  const act = (title, over = {}) => snapLive(title, { title, startedAt: ago(20 * MIN), lastEffectAt: ago(20_000), ...over });
+  const runs = [
+    act("run_act", { title: "Writes files", liveAction: "file_written" }),
+    act("run_act_none", { title: "Plain work" }),
+    act("run_act_bad", { title: "Odd phase", liveAction: "nonsense_phase" }),
+    // Every suppressed face below carries a REAL closed-set member ("command"): the assertion is that
+    // the row with the phase draws EXACTLY the word the same row without it draws — suppression proven,
+    // not assumed (the positive control above proves the harness sees the difference when it should).
+    act("run_act_silent", { title: "Quiet one", liveness: "silent", quietSince: ago(40 * MIN), quietSinceSeq: 138, lastEffectAt: ago(40 * MIN), startedAt: ago(38 * MIN), liveAction: "command" }),
+    act("run_act_proc", { title: "Process only", liveness: "process_only", lastProcessActiveAt: ago(30_000), liveAction: "command" }),
+    act("run_act_unknown", { title: "No bound stage", state: "running", stage: "stage_unknown", liveAction: "command" }),
+    act("run_act_start", { title: "Still starting", state: "pending", stage: "starting", startedAt: ago(20_000), lastEffectAt: null, liveAction: "command" }),
+    // A delivery review whose reviewers are still out: the reviewed task's card counts reviewers.
+    // Its representative is the live seat below, which carries a REAL phase the card must NOT show.
+    snapRun("run_rev_t", { title: "Order export", deliveryRequested: true, terminalAt: ago(2 * HOUR), delivery: snapDelivery({ commit: COMMIT("a"), settledAt: ago(HOUR), settledSeq: 7 }) }),
+    act("run_seat_a", { title: "Seat one", taskType: "delivery_review", laneId: "sol", agentId: "sol", liveAction: "command" }),
+    act("run_seat_b", { title: "Seat two", taskType: "delivery_review", laneId: "astra", agentId: "astra" }),
+  ];
+  const consults = [snapConsult({ reviewedRunId: "run_rev_t", seats: [snapSeat("run_seat_a", null), snapSeat("run_seat_b", null)] })];
+  const withPhase = await chain(snapshotOf({ runs, consults }));
+  const withoutPhase = await chain(snapshotOf({
+    runs: runs.map(({ liveAction, ...row }) => (liveAction === undefined ? row : { ...row, title: `${row.title} bare` })),
+    consults,
+  }));
+  const vm = await nowVmOf({ bodies: withPhase });
+  const vmBare = await nowVmOf({ bodies: withoutPhase });
+  const sttOf = async (lang, title, aVm = vm) => {
+    const { root } = await drawNow(lang, {}, aVm);
+    const card = byClass(root, "card").find((node) => byClass(node, "card-title")[0]?.textContent === title);
+    assert.ok(card, `${title}: the card is drawn`);
+    return byClass(card, "stt")[0].textContent;
+  };
+  // The positive control: a healthy working card wears the phase as its status word.
+  assert.equal(await sttOf("en", "Writes files"), "Last: wrote file", "a closed-set member becomes the status word");
+  assert.equal(await sttOf("zh", "Writes files"), "最近：写了文件");
+  assert.equal(await sttOf("en", "Plain work"), "working", "no phase: the stage's own word");
+  assert.equal(await sttOf("zh", "Plain work"), "干活中");
+  assert.equal(await sttOf("en", "Odd phase"), "working", "a value outside the closed set is never echoed");
+  assert.equal(await sttOf("zh", "Odd phase"), "干活中");
+  // Every suppressed face: with a real phase on the row, the word is EXACTLY the bare row's word.
+  for (const title of ["Quiet one", "Process only", "No bound stage", "Still starting"]) {
+    for (const lang of ["en", "zh"]) {
+      assert.equal(await sttOf(lang, title), await sttOf(lang, `${title} bare`, vmBare),
+        `${lang} ${title}: the word is the bare row's own — the real phase on it is not shown`);
+    }
+  }
+  assert.match(await sttOf("en", "Quiet one"), /no activity 00:40|No activity/, "the silent card keeps its quiet words");
+  assert.match(await sttOf("zh", "Quiet one"), /没动静/, "静默卡保留自己的静默词");
+  assert.equal(await sttOf("en", "Still starting"), "dispatching", "a starting run keeps its stage word");
+  // Multi-seat review: the reviewed task's card counts reviewers; its live seat's real phase
+  // ("command") never shows — the word is exactly the bare snapshot's word.
+  for (const [lang, word] of [["en", "In review"], ["zh", "会审中"]]) {
+    assert.equal(await sttOf(lang, "Order export"), word, "the running review's stage is the review word, not a seat's phase");
+    assert.equal(await sttOf(lang, "Order export"), await sttOf(lang, "Order export", vmBare), "the review word does not change with a real phase on the live seat");
+  }
+  // The card is still exactly two rows with the pinned children (X4's structure holds).
+  const { root } = await drawNow("zh", {}, vm);
+  const card = byClass(root, "card").find((node) => byClass(node, "card-title")[0]?.textContent === "Writes files");
+  const r0 = byClass(card, "r0")[0];
+  const r1 = byClass(card, "r1")[0];
+  assert.deepEqual(r0.children.map((c) => c.className.split(" ")[0]), ["r0-lane", "tm"]);
+  assert.deepEqual(r1.children.map((c) => c.className.split(" ")[0]), ["sym", "card-title", "stt"]);
+});
+
 test("X5 (236b, 237b) every reviewer is a button that opens THAT reviewer's run; the running card draws them as chips (waiting rows count them in words); the words are plain (通过 / 通过·有意见 / 建议先改 / 还没答)", async () => {
   const vm = await nowVmOf();
   const reviewed = vm.active.entries.find((entry) => entry.runIds.includes("run_rev"));

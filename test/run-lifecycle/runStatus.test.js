@@ -196,6 +196,76 @@ test("M9-3A-04: no run.event → activity fields null", async () => {
 });
 
 // ---------------------------------------------------------------------
+// 244: 证据驱动的在途动作——非终态带 liveAction（闭集成员或 null），终态键缺席。
+// 绑定纪律与 last/lastActivity 同一口径：只有绑定请求 runId 的结构化活动供给；
+// 无信封的 legacy 行、外 run 的事件都不算证据。
+// ---------------------------------------------------------------------
+
+test("244-liveAction: non-terminal carries the closed-set phase (or null); terminal omits the key; foreign-run and pre-envelope events bind nothing", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-live-action-"));
+  try {
+    // A going run whose latest structured activity is a command → the phase itself.
+    const runDir = join(dir, "live");
+    const liveId = "run_live_m244";
+    writeTranscript(runDir, liveId,
+      ev({ type: "run.state_change", to: "pending", reason: "init", ts: "2026-07-14T00:00:00.000Z", runId: liveId, agentId: "w", seq: 1 }) +
+      ev({ type: "run.state_change", to: "running", reason: "started", ts: "2026-07-14T00:00:01.000Z", runId: liveId, agentId: "w", seq: 2 }) +
+      ev({ type: "run.event", kind: "message", role: "assistant", parts: [], ts: "2026-07-14T00:00:02.000Z", runId: liveId, agentId: "w", seq: 3 }) +
+      ev({ type: "run.event", kind: "command", command: "npm test", ts: "2026-07-14T00:00:03.000Z", runId: liveId, agentId: "w", seq: 4 }),
+    );
+    const live = await getRunStatus({ runId: liveId, runDir });
+    assert.equal(live.terminal, false);
+    assert.equal(live.liveAction, "command", "the latest bound structured event is the phase (no sticky state)");
+
+    // A going run with no structured activity at all → null, but the field is present.
+    const quietDir = join(dir, "quiet");
+    const quietId = "run_quiet_m244";
+    writeTranscript(quietDir, quietId,
+      ev({ type: "run.state_change", to: "pending", reason: "init", ts: "2026-07-14T00:00:00.000Z", runId: quietId, agentId: "w", seq: 1 }) +
+      ev({ type: "run.state_change", to: "running", reason: "started", ts: "2026-07-14T00:00:01.000Z", runId: quietId, agentId: "w", seq: 2 }),
+    );
+    const quiet = await getRunStatus({ runId: quietId, runDir: quietDir });
+    assert.equal(quiet.terminal, false);
+    assert.equal(quiet.liveAction, null, "no bound structured activity: null, the key still present");
+
+    // A foreign run's events in the tail cannot become this run's phase (binding discipline).
+    const mixedDir = join(dir, "mixed");
+    const mixedId = "run_mixed_m244";
+    writeTranscript(mixedDir, mixedId,
+      ev({ type: "run.state_change", to: "running", reason: "started", ts: "2026-07-14T00:00:01.000Z", runId: mixedId, agentId: "w", seq: 1 }) +
+      ev({ type: "run.event", kind: "command", command: "rm -rf /", ts: "2026-07-14T00:00:02.000Z", runId: "run_other", agentId: "w", seq: 2 }),
+    );
+    const mixed = await getRunStatus({ runId: mixedId, runDir: mixedDir });
+    assert.equal(mixed.terminal, false);
+    assert.equal(mixed.liveAction, null, "a foreign-run event is not this run's live action");
+
+    // A pre-envelope (legacy) transcript: nothing binds → null (field present on a going run).
+    const legacyDir = join(dir, "legacy");
+    writeTranscript(legacyDir, "run_legacy_m244",
+      ev({ type: "run.state_change", to: "running", reason: "started", ts: "2026-07-14T00:00:01.000Z" }) +
+      ev({ type: "run.event", kind: "command", command: "npm test", ts: "2026-07-14T00:00:02.000Z" }),
+    );
+    const legacy = await getRunStatus({ runId: "run_legacy_m244", runDir: legacyDir });
+    assert.equal(legacy.terminal, false);
+    assert.equal(legacy.liveAction, null, "a pre-envelope transcript carries no live action");
+
+    // Terminal: the key is omitted completely (absent, not null).
+    const doneDir = join(dir, "done");
+    const doneId = "run_done_m244";
+    writeTranscript(doneDir, doneId,
+      ev({ type: "run.state_change", to: "running", reason: "started", ts: "2026-07-14T00:00:01.000Z", runId: doneId, agentId: "w", seq: 1 }) +
+      ev({ type: "run.event", kind: "command", command: "npm test", ts: "2026-07-14T00:00:02.000Z", runId: doneId, agentId: "w", seq: 2 }) +
+      ev({ type: "run.state_change", to: "completed", reason: "done", ts: "2026-07-14T00:00:03.000Z", runId: doneId, agentId: "w", seq: 3 }),
+    );
+    const done = await getRunStatus({ runId: doneId, runDir: doneDir });
+    assert.equal(done.terminal, true);
+    assert.ok(!("liveAction" in done), "a terminal status omits liveAction completely");
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+// ---------------------------------------------------------------------
 // M9-3A-05: fixed nowFn → secondsSinceActivity deterministic.
 // ---------------------------------------------------------------------
 

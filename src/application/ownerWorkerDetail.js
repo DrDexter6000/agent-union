@@ -61,6 +61,7 @@ import { isCanonicalCommitId, isValidRepoRelativePath, isValidRunId } from "../d
 import { extractFinalAssistantText, stripConsultSeatContract } from "./consultService.js";
 import {
   OWNER_CONSULT_Q1_VALUES,
+  OWNER_LIVE_ACTION_VALUES,
   OWNER_LIVENESS_VALUES,
   OWNER_STAGE_VALUES,
   OWNER_WORKER_SPEED_WINDOW_MS,
@@ -1082,6 +1083,11 @@ export async function projectWorkerDetail({
       stageSince: text(run.stageSince),
       stageAgeMs: run.stage === "starting" && stageMs !== null ? Math.max(0, now - stageMs) : null,
       terminalAt: text(run.terminalAt),
+      // 证据驱动的在途动作（闭集 SSOT；非终态才带，终态键缺席——与 /api/workers 行
+      // 同一口径）：页面据它在状态句后补"最近在做什么"，闭集外一律 null。
+      ...(run.terminal !== true
+        ? { liveAction: memberOf(OWNER_LIVE_ACTION_VALUES, run.liveAction) ?? null }
+        : {}),
       // 第 331b 批：worker 提问事实（只有终态 worker_question 的运行有；其余 null）。
       workerQuestion: workerQuestionBlock(run.workerQuestion),
     },

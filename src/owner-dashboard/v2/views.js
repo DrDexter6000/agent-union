@@ -17,7 +17,7 @@
 import { PAGES, TASK_TYPES, TRACK_STAGES } from "./model.js";
 import { pickedLanesOf } from "./workers.js";
 import { BRANDS, WINDOW_ICONS } from "./brands.js";
-import { formatAgo, formatClock, formatDuration, formatDurationClock, formatMonthDay, formatTps, formatWhen, failureWords, t, tn } from "./i18n.js";
+import { formatAgo, formatClock, formatDuration, formatDurationClock, formatMonthDay, formatTps, formatWhen, failureWords, liveActionWords, t, tn } from "./i18n.js";
 
 // ===== DOM helpers =====
 
@@ -928,7 +928,18 @@ function entryStatus(entry, lang) {
       const review = facts.review;
       return { word: t(lang, "ov.seats", { in: review === null ? 0 : review.seatsIn, total: review === null ? 0 : review.seatsTotal }), tone };
     }
-    if (status.kind === "stage") return { word: t(lang, `st.now.${status.stage}`), tone };
+    if (status.kind === "stage") {
+      // A healthy working card says what the representative last OBSERVED did (the evidence-backed
+      // closed set; i18n.liveActionWords answers null for anything else). The representative must be
+      // an ACTIVE run (stage "active", the same gate the detail sidebar's sentence reads): a corrupt
+      // or stage-unknown row keeps the stage's own word on BOTH faces. Every other stage, and any
+      // tone other than run — starting, silent, process-only, reviews — likewise keeps its own word.
+      if (status.stage === "work" && face.tone === "run" && facts.representative?.stage === "active") {
+        const actionWord = liveActionWords(lang, facts.representative?.liveAction);
+        if (actionWord !== null) return { word: actionWord, tone };
+      }
+      return { word: t(lang, `st.now.${status.stage}`), tone };
+    }
     if (status.kind === "quiet") return { word: t(lang, "say.quiet", { d: formatDurationClock(lang, status.quietMs) }), tone };
     if (status.kind === "mark") return { word: t(lang, status.mark), tone };
     return { word: faceWord(face, lang), tone };

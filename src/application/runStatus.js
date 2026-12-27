@@ -38,7 +38,7 @@ import { projectExecutionStage } from "./runStageProjection.js";
 import { SCORECARD_CHECK_NAMES } from "../scorecard.js";
 // 第 164 批（TD-139）：同一份可信快照上的少量事实摘要——run_status（MCP 与
 // CLI status）与等待器提前返回共用这一个投影。
-import { projectRunAttention } from "./runAttention.js";
+import { projectLiveActivityPhase, projectRunAttention } from "./runAttention.js";
 import { readRunIgnoredPaths } from "./runIgnoredPaths.js";
 import {
   LEAD_ADVISORY_QUIET_SECONDS, VITAL_SIGN_RECENT_SECONDS, secondsSinceLastEffect, leadAdvisoryWireText,
@@ -457,6 +457,18 @@ export async function getRunStatus({
     }
   }
 
+  // 证据驱动的在途动作（闭集 LIVE_ACTIVITY_PHASES；与时间无关，随快照重算）。非终态
+  // 才投影；自己一份独立的 try——任何意外都折叠为 null，绝不让它影响 status 或
+  // activitySummary。终态运行不带这个字段（键缺席，与 Owner 看板两面同一口径）。
+  let liveAction = null;
+  if (!terminal) {
+    try {
+      liveAction = projectLiveActivityPhase(scope, { runId });
+    } catch {
+      liveAction = null;
+    }
+  }
+
   // 决定 0067：控制面不替 Lead 放弃一个还在跑的运行，只把事实摆出来——未到终态
   // 且转录里已很久没有新的动作或正文时附一句 advisory（闭集模板 + 数值；纯读时
   // 推导，转录零写入；口径与边界见 runQuietAdvisory.js）。最近活动是运行时状态
@@ -603,6 +615,9 @@ export async function getRunStatus({
     ...(leadAdvisory ? { secondsSinceEffect, leadAdvisory, leadAdvisoryWire } : {}),
     // 第 164 批（TD-139）：非终态且快照可信时的可选活动摘要；其余缺席。
     ...(activitySummary ? { activitySummary } : {}),
+    // 证据驱动的在途动作：非终态带 string | null（null = 快照里没有可绑定到本 runId
+    // 的结构化活动）；终态键缺席。MCP run_status 的白名单载荷不透传它——工具面字节不变。
+    ...(terminal ? {} : { liveAction }),
     // TD-341：runner 已被证明不在的机器事实（CLI 面据此附 stderr 尾部；MCP 面
     // 不新增输出字段——工具面字节冻结，适配层只消费不透传）。absent = 未证明。
     ...(runnerGone ? { runnerGone: true } : {}),

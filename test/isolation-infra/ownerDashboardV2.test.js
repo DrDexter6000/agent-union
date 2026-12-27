@@ -25,6 +25,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { createOwnerDashboardServer } from "../../src/ownerDashboardServer.js";
+import { LIVE_ACTIVITY_PHASES } from "../../src/application/runAttention.js";
 import { WINDOW_ICONS } from "../../src/owner-dashboard/v2/brands.js";
 import * as i18n from "../../src/owner-dashboard/v2/i18n.js";
 import * as model from "../../src/owner-dashboard/v2/model.js";
@@ -392,6 +393,44 @@ test("P4 t(): language fallback, key fallback, placeholders; tn(): one / other",
   assert.equal(i18n.formatDurationClock("zh", "x"), "");
   // The English fallback for a key missing from Chinese rests on every zh key existing in en.
   for (const key of Object.keys(i18n.STRINGS.zh)) assert.ok(key in i18n.STRINGS.en, key);
+});
+
+test("P4b liveActionWords: the closed set's own words (Last: …, never in-flight); anything outside it is null — no echo, no dynamic key", () => {
+  // Every member has its exact word in both languages; "Last:" says observed, not in-flight.
+  assert.deepEqual(
+    ["write_intent", "file_written", "command", "tool_use", "tool_result", "assistant_message", "thinking"]
+      .map((phase) => [phase, i18n.liveActionWords("en", phase), i18n.liveActionWords("zh", phase)]),
+    [
+      ["write_intent", "Last: write intent", "最近：准备写文件"],
+      ["file_written", "Last: wrote file", "最近：写了文件"],
+      ["command", "Last: command", "最近：跑了命令"],
+      ["tool_use", "Last: tool call", "最近：用了工具"],
+      ["tool_result", "Last: tool result", "最近：收了工具结果"],
+      ["assistant_message", "Last: message", "最近：发了回复"],
+      ["thinking", "Last: thinking", "最近：在思考"],
+    ],
+  );
+  // Fail-closed: absent, unreadable, unknown values and prototype keys all answer null —
+  // the lookup is a frozen own-key map (Object.hasOwn), never a template string built from the value.
+  for (const bad of [null, undefined, "", "nonsense_phase", "toString", "constructor", "__proto__", "hasOwnProperty", 7, {}]) {
+    assert.equal(i18n.liveActionWords("en", bad), null, `liveActionWords(en, ${JSON.stringify(bad)}) is null`);
+    assert.equal(i18n.liveActionWords("zh", bad), null, `liveActionWords(zh, ${JSON.stringify(bad)}) is null`);
+  }
+  // The seven keys exist in both tables with the same shape (P1 sweeps the whole table; this pins the set).
+  for (const phase of ["write_intent", "file_written", "command", "tool_use", "tool_result", "assistant_message", "thinking"]) {
+    assert.ok(`wk.action.${phase}` in i18n.STRINGS.en, `en.wk.action.${phase}`);
+    assert.ok(`wk.action.${phase}` in i18n.STRINGS.zh, `zh.wk.action.${phase}`);
+  }
+  // Drift guard: the words come from the SSOT (runAttention.js's LIVE_ACTIVITY_PHASES), so a phase
+  // added there later cannot appear on the wire without words — every SSOT member has non-empty
+  // words in BOTH languages, and nothing outside it answers null (asserted above).
+  assert.deepEqual([...LIVE_ACTIVITY_PHASES], ["write_intent", "file_written", "command", "tool_use", "tool_result", "assistant_message", "thinking"], "fixture premise: the SSOT's members (a change here must come with new words and a new exact entry above)");
+  for (const phase of LIVE_ACTIVITY_PHASES) {
+    assert.equal(typeof i18n.liveActionWords("en", phase), "string", `en word exists for SSOT member ${phase}`);
+    assert.ok(i18n.liveActionWords("en", phase).length > 0, `en word is non-empty for ${phase}`);
+    assert.equal(typeof i18n.liveActionWords("zh", phase), "string", `zh word exists for SSOT member ${phase}`);
+    assert.ok(i18n.liveActionWords("zh", phase).length > 0, `zh word is non-empty for ${phase}`);
+  }
 });
 
 test("P5 formatDuration / formatAgo: minutes, hours, days in both languages; unreadable is a dash", () => {

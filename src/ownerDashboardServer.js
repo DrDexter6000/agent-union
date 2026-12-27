@@ -206,7 +206,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { isValidRunId } from "./delivery.js";
-import { createOwnerReadModel, OWNER_LIVENESS_VALUES, OWNER_SPEED_BASES } from "./application/ownerReadModel.js";
+import { createOwnerReadModel, OWNER_LIVE_ACTION_VALUES, OWNER_LIVENESS_VALUES, OWNER_SPEED_BASES } from "./application/ownerReadModel.js";
 import { deriveOwnerAttention, ownerLanes, selectOwnerWorkers } from "./application/ownerAttention.js";
 // 第 270 批：未收尾失败清单——每轮发布算一次，/api/overview 的每项目件数与
 // /api/attention 的筛选都读它（看板与 lead_preflight 同一份推导）。
@@ -825,6 +825,11 @@ function workerRowDto(row, round) {
     state: run.state,
     liveness: run.liveness,
     stage: run.stage,
+    // 证据驱动的在途动作（闭集 SSOT OWNER_LIVE_ACTION_VALUES 校验后再出口；闭集外一律
+    // null）。只有非终态行带；终态行键缺席——与读模型行、/api/worker 详情同一口径。
+    ...(run.terminal !== true
+      ? { liveAction: OWNER_LIVE_ACTION_VALUES.includes(run.liveAction) ? run.liveAction : null }
+      : {}),
     startedAt: run.startedAt,
     terminalAt: run.terminalAt,
     lastEffectAt: run.lastEffectAt,

@@ -2029,6 +2029,85 @@ test("V7 the top panel drawn (real bodies): the five-cell track with each square
 const textsOf = (root, cls) => byClass(root, cls).map((n) => n.textContent);
 const panelRoot = (vm, lang = "en", sui = SUI(), wanted = [], views = {}, actions = recorder()) => { const root = region("aside"); renderSidebar(root, vm, lang, sui, wanted, views, actions); return { root, actions }; };
 
+test("V6b (244) the top panel's status sentence appends the run's last OBSERVED action on a going run — one text node, the DOM shape unchanged; a poll with a new phase redraws the sentence (the signature carries vm.health); every suppressed face carries a REAL phase and still keeps its exact existing sentence (bare-row proof), and an open running review seat DOES show its own phase", async () => {
+  const liveBody = (liveAction) => bodyOf({
+    run: snapLive("run_va", { title: "Migrate orders table", startedAt: ago(20 * MIN), lastEffectAt: ago(20_000), ...(liveAction === undefined ? {} : { liveAction }) }),
+    events: (() => { const b = builder("run_va"); head(b, { prompt: "# Migrate orders table\nbody" }); working(b, T0 + 3000); say(b, T0 + 4000, "working on it"); return b.events; })(),
+  });
+  const sentenceOf = (root) => byClass(byClass(root, "panel")[0], "stat")[0].children[1].textContent;
+  const baseSentence = (vm, lang) => vm.status.voice.map((key) => i18n.t(lang, key)).join(" · ");
+
+  // A going run with a phase: the sentence is the status words, then " · Last: …".
+  const vm = panelOf(await liveBody("command"));
+  const first = panelRoot(vm, "en");
+  assert.equal(vm.status.tone, "run", "fixture premise: the going run's tone is run");
+  assert.equal(sentenceOf(first.root), `${baseSentence(vm, "en")} · Last: command`);
+  const zhRoot = panelRoot(vm, "zh").root;
+  assert.equal(sentenceOf(zhRoot), `${baseSentence(vm, "zh")} · 最近：跑了命令`);
+  // The sentence is ONE text node inside .stat — the DOM shape (sym / sentence / stat-right) is unchanged.
+  assert.deepEqual(byClass(byClass(first.root, "panel")[0], "stat")[0].children.map((n) => n.className.split(" ")[0]), ["sym", "", "stat-right"]);
+
+  // A poll that brings a different phase redraws the sentence: vm.health (now carrying liveAction)
+  // is part of the top panel's signature, so a changed phase cannot stick.
+  const nextVm = panelOf(await liveBody("file_written"));
+  renderSidebar(first.root, nextVm, "en", SUI(), [], {}, first.actions);
+  assert.equal(sentenceOf(first.root), `${baseSentence(nextVm, "en")} · Last: wrote file`, "the redraw picked up the new phase");
+
+  // Without a phase (or outside the closed set) the sentence is exactly the status words.
+  for (const absent of [undefined, null, "nonsense_phase"]) {
+    const plainVm = panelOf(await liveBody(absent));
+    assert.equal(sentenceOf(panelRoot(plainVm, "en").root), baseSentence(plainVm, "en"), `liveAction ${JSON.stringify(absent)} keeps the plain sentence`);
+  }
+
+  // Suppression is proven, not assumed: every face below gets a REAL closed-set member on the row
+  // ("command"), and its sentence must equal the SAME body built without the phase on the row.
+  const workingEventsOf = (runId, prompt) => (() => { const b = builder(runId); head(b, { prompt }); working(b, T0 + 3000); return b.events; })();
+  const suppressedBody = (rowOver, phase) => bodyOf({
+    run: snapLive("run_va_s", {
+      title: "Suppressed face", startedAt: ago(20 * MIN), lastEffectAt: ago(20_000),
+      ...(phase === undefined ? {} : { liveAction: phase }), ...rowOver,
+    }),
+    events: workingEventsOf("run_va_s", "# Suppressed\nbody"),
+  });
+  for (const [name, rowOver] of [
+    ["silent", { liveness: "silent", quietSince: ago(40 * MIN), quietSinceSeq: 138, lastEffectAt: ago(40 * MIN), startedAt: ago(38 * MIN) }],
+    ["process_only", { liveness: "process_only", lastProcessActiveAt: ago(30_000) }],
+    ["stage_unknown", { state: "running", stage: "stage_unknown" }],
+    ["starting", { state: "pending", stage: "starting", startedAt: ago(20_000), lastEffectAt: null }],
+  ]) {
+    const withPhaseVm = panelOf(await suppressedBody(rowOver, "command"));
+    const bareVm = panelOf(await suppressedBody(rowOver, undefined));
+    assert.equal(sentenceOf(panelRoot(withPhaseVm, "en").root), baseSentence(withPhaseVm, "en"), `${name}: the sentence with a real phase equals the status's own words`);
+    assert.equal(sentenceOf(panelRoot(withPhaseVm, "en").root), sentenceOf(panelRoot(bareVm, "en").root), `${name}: identical to the bare row's sentence (the real phase is not shown)`);
+    assert.equal(sentenceOf(panelRoot(withPhaseVm, "zh").root), sentenceOf(panelRoot(bareVm, "zh").root), `${name} (zh): identical to the bare row's sentence`);
+  }
+
+  // An ended run never appends anything — even when the payload row still carries a real phase:
+  // healthOf's own !terminal gate nulls it (defense in depth against a drifted payload).
+  const endedRow = () => finishedRow("run_va_done", { liveAction: "command" });
+  const endedVm = panelOf(await bodyOf({ run: endedRow(), events: deliveredEvents("run_va_done") }));
+  assert.equal(endedVm.health.terminal, true, "fixture premise: ended");
+  assert.equal(endedVm.health.liveAction, null, "healthOf nulls the phase on an ended run");
+  assert.equal(sentenceOf(panelRoot(endedVm, "en").root), baseSentence(endedVm, "en"), "an ended run keeps the plain sentence even with a phase on the row");
+
+  // INTENTIONAL DESIGN: a multi-seat review card hides per-seat phases, but an open INDIVIDUAL
+  // running review seat shows that seat's own phase in its detail panel (vm.consult !== null).
+  const reviewedRun = finishedRow("run_va_rev", { title: "Order export" });
+  const seatRow = snapLive("run_va_seat", {
+    title: "Review seat", taskType: "delivery_review", laneId: "sol", agentId: "sol",
+    startedAt: ago(20 * MIN), lastEffectAt: ago(20_000), liveAction: "command",
+  });
+  const seatVm = panelOf(await bodyOf({
+    run: seatRow,
+    runs: [reviewedRun, seatRow],
+    consults: [snapConsult({ reviewedRunId: "run_va_rev", seats: [snapSeat("run_va_seat", null)] })],
+    events: workingEventsOf("run_va_seat", "# Review it\nbody"),
+  }));
+  assert.ok(seatVm.consult !== null, "fixture premise: the panel is an open review seat");
+  assert.equal(seatVm.status.tone, "run", "fixture premise: the running seat's tone is run");
+  assert.equal(sentenceOf(panelRoot(seatVm, "en").root), `${baseSentence(seatVm, "en")} · Last: command`, "the open seat's own phase shows in its detail panel");
+});
+
 test("V8 Deliverable, a code delivery drawn (real body): commit, source, files, sums, verification bound to the commit, the Lead's decision, the review beside it; tabs; default tab by state", async () => {
   const run = finishedRow("run_code");
   const reviewedSeats = [snapSeat("run_sol", "PASS"), snapSeat("run_astra", "FIX_FIRST")];

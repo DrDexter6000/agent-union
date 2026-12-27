@@ -228,6 +228,9 @@ function healthOf(body, refMs) {
   // carries them, the same for the list rows. This is the run's health facts: its times and its failure.
   return {
     terminal,
+    // The run's evidence-backed last observed action (the panel appends its words, i18n.liveActionWords —
+    // fail-closed on anything outside the closed set). An ended run never carries one: null.
+    liveAction: !terminal && typeof run.liveAction === "string" ? run.liveAction : null,
     // "Last active" is the server's event time (batch 240e: an ended run never reads later than its end; no
     // reader clock, no file mtime, no "now"). Unreadable is null — the sub line then leaves the item out.
     progressAgoMs: ago(health.lastActiveAt),

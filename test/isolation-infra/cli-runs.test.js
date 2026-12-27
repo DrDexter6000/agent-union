@@ -453,6 +453,14 @@ function parseStatusLine(line) {
     fields[key] = r.value;
     rest = r.rest;
   }
+  // 244：非终态且真是闭集成员时，liveAction 以裸 key=value 追加在 lastActivitySummary
+  // 之后、可选 advisory 之前；终态与 null/未知一律不写（可选段，缺了不红）。
+  if (rest.startsWith(" liveAction=")) {
+    const m = rest.slice(" liveAction=".length).match(/^(\S+)/);
+    assert.ok(m, `liveAction 是裸 key=value（无空格的闭集成员）: ${line}`);
+    fields.liveAction = m[1];
+    rest = rest.slice(" liveAction=".length + m[1].length);
+  }
   if (rest.startsWith(" advisory=")) {
     const r = readLineFreeText(rest.slice(" advisory=".length), line);
     fields.advisory = r.value;
@@ -615,6 +623,92 @@ test("b78-line-4: 缺省与 --format json 逐字节相同（in-process 静态夹
       () => statusCommand(["run_l4", "--run-dir", dir, "--format"], { runDir: dir }),
       /status: --format requires a value/,
     );
+  } finally {
+    rmrfRetry(dir);
+  }
+});
+
+// ── 244：status 的在途动作（liveAction）─────────────────────────────────────
+// 非终态且快照里有绑定本 runId 的结构化活动时：JSON 带 liveAction（闭集成员或
+// null），单行在 lastActivitySummary 之后追加裸 liveAction=<成员>。终态运行两面都
+// 键缺席；无信封 legacy 行绑不出证据 → JSON 是 null、单行不追加（旧形状逐字节不变）。
+test("244-status-liveAction: JSON 与单行带/不带 liveAction 的全部形状（非终态成员、null、终态缺席、legacy 不绑）", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-status-live-"));
+  try {
+    const now = new Date().toISOString();
+    // 非终态、信封齐全、末条结构化活动是 file_written → 两面都带该成员。
+    writeFileSync(join(dir, "run_lv1.jsonl"),
+      JSON.stringify({ type: "run.submitted", agentId: "coder_hq", ts: now, runId: "run_lv1" }) + "\n" +
+      JSON.stringify({ type: "run.state_change", to: "running", ts: now, runId: "run_lv1" }) + "\n" +
+      JSON.stringify({ type: "run.event", kind: "file_written", path: "D:\\proj\\src\\a.js", ts: now, runId: "run_lv1" }) + "\n");
+    const jsonElements = await captureElements(async () => {
+      await statusCommand(["run_lv1", "--run-dir", dir], { runDir: dir });
+    });
+    const parsed = cliJsonBlock(jsonElements);
+    assert.equal(parsed.liveAction, "file_written", "非终态 JSON 带闭集成员");
+    const lineElements = await captureElements(async () => {
+      await statusCommand(["run_lv1", "--run-dir", dir, "--format", "line"], { runDir: dir });
+    });
+    const line = lineElements[0];
+    assert.match(line, / lastActivitySummary="[^"]*" liveAction=file_written(?=$| )/, "单行在 lastActivitySummary 之后追加裸 liveAction");
+    const fields = parseStatusLine(line);
+    assert.equal(fields.liveAction, "file_written", "parseStatusLine 取回同值");
+    assert.ok(!("advisory" in fields), "非安静 run 不追加 advisory（liveAction 不是 advisory 的前提）");
+
+    // 非终态但绑不出结构化活动（无信封 legacy 行）→ JSON liveAction:null、单行无该 token。
+    writeFileSync(join(dir, "run_lv2.jsonl"),
+      JSON.stringify({ type: "run.submitted", agentId: "coder_hq", ts: now }) + "\n" +
+      JSON.stringify({ type: "run.state_change", to: "running", ts: now }) + "\n" +
+      JSON.stringify({ type: "run.event", kind: "command", command: "npm test", ts: now }) + "\n");
+    const legacyJson = cliJsonBlock(await captureElements(async () => {
+      await statusCommand(["run_lv2", "--run-dir", dir], { runDir: dir });
+    }));
+    assert.equal(legacyJson.state, "running", "夹具前提：非终态");
+    assert.equal(legacyJson.liveAction, null, "legacy 无信封行绑不出证据：JSON 是 null");
+    const legacyLine = (await captureElements(async () => {
+      await statusCommand(["run_lv2", "--run-dir", dir, "--format", "line"], { runDir: dir });
+    }))[0];
+    assert.ok(!legacyLine.includes("liveAction="), "单行没有 liveAction token（旧形状逐字节不变）");
+    assert.ok(legacyLine.endsWith('lastActivityKind="跑命令" lastActivitySummary="npm test"'), "行尾仍是既有两个自由文本字段");
+    const legacyFields = parseStatusLine(legacyLine);
+    assert.ok(!("liveAction" in legacyFields), "parseStatusLine 不伪造缺省的 liveAction");
+
+    // 终态：两面键都缺席。
+    writeFileSync(join(dir, "run_lv3.jsonl"),
+      JSON.stringify({ type: "run.submitted", agentId: "coder_hq", ts: now, runId: "run_lv3" }) + "\n" +
+      JSON.stringify({ type: "run.state_change", to: "running", ts: now, runId: "run_lv3" }) + "\n" +
+      JSON.stringify({ type: "run.event", kind: "command", command: "npm test", ts: now, runId: "run_lv3" }) + "\n" +
+      JSON.stringify({ type: "run.state_change", to: "completed", reason: "done", ts: now, runId: "run_lv3" }) + "\n");
+    const doneJson = cliJsonBlock(await captureElements(async () => {
+      await statusCommand(["run_lv3", "--run-dir", dir], { runDir: dir });
+    }));
+    assert.equal(doneJson.state, "completed", "夹具前提：终态");
+    assert.ok(!("liveAction" in doneJson), "终态 JSON 不带 liveAction");
+    const doneLine = (await captureElements(async () => {
+      await statusCommand(["run_lv3", "--run-dir", dir, "--format", "line"], { runDir: dir });
+    }))[0];
+    assert.ok(!doneLine.includes("liveAction="), "终态单行没有 liveAction token");
+    assert.ok(!("liveAction" in parseStatusLine(doneLine)));
+
+    // 显示层防御：哪怕注入的服务给了漂移/注入形状的值（带空格、未知 token），
+    // 单行出口的闭集校验也不让它进裸 key=value 的行语法；闭集成员照常追加。
+    const injected = (liveAction) => async () => ({
+      runId: "run_injected", state: "running", terminal: false,
+      executionStage: { phase: "active", sinceTs: null, secondsSince: 1 },
+      secondsSinceActivity: 1, observedSeq: 1, lastActivityKind: "", lastActivitySummary: "",
+      ...(liveAction === undefined ? {} : { liveAction }),
+    });
+    const injectedLine = (liveAction) => captureElements(async () => {
+      await statusCommand(["run_injected", "--run-dir", dir, "--format", "line"], { runDir: dir }, { getRunStatusFn: injected(liveAction) });
+    });
+    for (const bad of ["bad phase with spaces", "nonsense_phase", null]) {
+      const line = (await injectedLine(bad))[0];
+      assert.ok(!line.includes("liveAction="), `注入值 ${JSON.stringify(bad)} 不进单行`);
+      assert.ok(!("liveAction" in parseStatusLine(line)), `注入值 ${JSON.stringify(bad)} 不被解析出`);
+    }
+    const goodLine = (await injectedLine("command"))[0];
+    assert.match(goodLine, / liveAction=command(?=$| )/, "注入的闭集成员照常以裸 token 追加");
+    assert.equal(parseStatusLine(goodLine).liveAction, "command");
   } finally {
     rmrfRetry(dir);
   }

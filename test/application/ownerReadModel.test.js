@@ -41,6 +41,7 @@ import { Readable } from "node:stream";
 
 import { rmrfRetry } from "../_rmrfHelper.mjs";
 import {
+  OWNER_LIVE_ACTION_VALUES,
   OWNER_LIVENESS_VALUES,
   OWNER_PROCESS_WINDOW_SECONDS,
   OWNER_PROGRESS_WINDOW_SECONDS,
@@ -1179,6 +1180,13 @@ test("活性常量导出且值固定；闭集导出", () => {
   assert.deepEqual(OWNER_LIVENESS_VALUES, ["terminal", "progress", "process_only", "silent", "unknown"]);
   assert.deepEqual(OWNER_STAGE_VALUES, ["starting", "active", "terminal", "stage_unknown"]);
   assert.deepEqual(OWNER_TASK_TYPES, ["research", "code", "test", "plan_review", "delivery_review", "image", "untyped"]);
+});
+
+test("244：在途动作闭集是 runAttention.js 的 SSOT 原样再出口（同一引用，不是拷贝）", async () => {
+  const { LIVE_ACTIVITY_PHASES } = await import("../../src/application/runAttention.js");
+  assert.equal(OWNER_LIVE_ACTION_VALUES, LIVE_ACTIVITY_PHASES, "同一冻结引用——改 SSOT 时下游自动跟随，不出现第二份漂移的闭集");
+  assert.deepEqual([...OWNER_LIVE_ACTION_VALUES],
+    ["write_intent", "file_written", "command", "tool_use", "tool_result", "assistant_message", "thinking"]);
 });
 
 test("活性：terminal / progress / process_only / silent 四值与两个窗口的边界（同一个注入 now）", async () => {

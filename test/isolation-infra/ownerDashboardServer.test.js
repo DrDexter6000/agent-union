@@ -318,6 +318,95 @@ test("ROUTE (140c): /api/overview, /api/workers, /api/attention → 200; loading
 });
 
 // =====================================================================
+// LIVE ACTION (244) — the evidence-backed phase crosses the wire on /api/workers rows.
+// The stub publication's runs ARE the read model's rows, so this pins the DTO's own
+// rules: closed-set member verbatim, anything else null on a going row, and the key
+// OMITTED (not null) on a terminal row — the same shape the read model row carries.
+// =====================================================================
+
+const LIVE_GEN = "2026-11-26T10:42:18.000Z";
+const LIVE_NOW = Date.parse(LIVE_GEN);
+const liveAgo = (ms) => new Date(LIVE_NOW - ms).toISOString();
+
+/** A read-model run row in the going shape (the same fields the page's fixtures pin). */
+function liveRow(runId, over = {}) {
+  return {
+    runId,
+    project: { slug: "shop-api", name: "shop-api" },
+    availability: "ok",
+    state: "running",
+    terminal: false,
+    liveness: "progress",
+    stage: "active",
+    agentId: "glm-pro",
+    laneId: "glm-pro",
+    roleId: "coder",
+    readOnly: false,
+    deliveryRequested: false,
+    title: `title of ${runId}`,
+    titleBasis: "first_line",
+    taskType: "code",
+    typeBasis: "persisted",
+    startedAt: liveAgo(10 * 60_000),
+    terminalAt: null,
+    terminalSeq: null,
+    stageSince: liveAgo(10 * 60_000),
+    lastEffectAt: liveAgo(60_000),
+    quietSince: liveAgo(10 * 60_000),
+    quietSinceSeq: null,
+    lastVitalAt: liveAgo(60_000),
+    lastHeartbeatAt: null,
+    lastProcessActiveAt: null,
+    retryOf: null,
+    parentRunId: null,
+    delivery: null,
+    failure: null,
+    workerQuestion: null,
+    capacity: null,
+    lineageRootRunId: runId,
+    lineageRootConflict: false,
+    supersededByRunId: null,
+    supersessionUndeterminable: false,
+    legalDecision: null,
+    ...over,
+  };
+}
+
+test("LIVE ACTION (244): /api/workers carries the closed-set liveAction on going rows, coerces unknown values to null, and omits the key on terminal rows", async () => {
+  const s = makeServer({
+    createReadModelFn: () => ({
+      refresh: async () => {},
+      snapshot: ({ now }) => ({
+        generatedAt: new Date(now).toISOString(),
+        projects: [{ slug: "shop-api", name: "shop-api" }],
+        consults: [],
+        runs: [
+          liveRow("run_live_ok", { liveAction: "file_written", title: "Carries the phase" }),
+          liveRow("run_live_bad", { liveAction: "nonsense_phase", title: "Unknown phase" }),
+          liveRow("run_live_none", { title: "No phase" }),
+          liveRow("run_term", {
+            terminal: true, state: "completed", liveness: "terminal", stage: "terminal",
+            terminalAt: liveAgo(30 * 60_000), lastEffectAt: liveAgo(30 * 60_000),
+            liveAction: "command", title: "Ended",
+          }),
+        ],
+      }),
+    }),
+  });
+  assert.equal(await s.refreshNow(), "ready");
+  const json = jsonOf(await drive(s.handler, { url: "/api/workers" }));
+  assert.equal(json.status, "ready");
+  const rowOf = (runId) => json.workers.find((row) => row.runId === runId);
+  assert.ok(rowOf("run_live_ok"), "the going row is listed");
+  assert.equal(rowOf("run_live_ok").liveAction, "file_written", "a closed-set member crosses the wire verbatim");
+  assert.equal(rowOf("run_live_bad").liveAction, null, "a value outside the closed set is coerced to null, never echoed");
+  assert.equal(rowOf("run_live_none").liveAction, null, "an absent phase reads null on a going row");
+  const ended = rowOf("run_term");
+  assert.ok(ended, "a recently ended row is still listed");
+  assert.ok(!("liveAction" in ended), "a terminal row omits the key completely");
+});
+
+// =====================================================================
 // CLOSED QUERY — no client-supplied paths / unknown keys
 // =====================================================================
 test("QUERY: NO client-supplied runDir/workspaceRoot — rejected as unknown params", async () => {

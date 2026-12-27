@@ -37,7 +37,7 @@ import {
   CONSULT_SEAT_CONTRACT_TEXT,
   buildConsultSeatPrompt,
 } from "../../src/application/consultService.js";
-import { OWNER_TITLE_MAX_CHARS, createOwnerReadModel } from "../../src/application/ownerReadModel.js";
+import { OWNER_TITLE_MAX_CHARS, OWNER_LIVE_ACTION_VALUES, createOwnerReadModel } from "../../src/application/ownerReadModel.js";
 import { deriveOwnerAttention, selectOwnerWorkers } from "../../src/application/ownerAttention.js";
 import {
   OWNER_ANSWER_MAX_CHARS,
@@ -967,6 +967,13 @@ test("DTO 白名单：顶层与各块的键集固定，没有 deliveryRef / 工�
   assert.deepEqual(Object.keys(d.identity).sort(), ["elapsedMs", "laneKey", "project", "roleId", "startedAt", "subtitle", "taskKey", "taskType", "title"]);
   assert.deepEqual(Object.keys(d.health).sort(), ["failure", "lastActiveAt", "lastEffectAt", "lastHeartbeatAt", "lastProcessActiveAt", "lastVitalAt", "liveness"]);
   assert.deepEqual(Object.keys(d.run).sort(), ["stage", "stageAgeMs", "stageSince", "state", "terminalAt", "workerQuestion"]);
+  // 244：run_code_pass 已终态 → run 块整键没有 liveAction；非终态 run 块恰多这一个键，
+  // 值是闭集成员或 null（夹具转录末条结构化活动决定具体成员，不在此钉值）。
+  assert.ok(!("liveAction" in d.run), "终态 run 块整键缺席");
+  const live = await W.worker("run_wait_no_delivery");
+  assert.equal(live.run.state, "running", "夹具前提：非终态");
+  assert.deepEqual(Object.keys(live.run).sort(), ["liveAction", "stage", "stageAgeMs", "stageSince", "state", "terminalAt", "workerQuestion"]);
+  assert.ok(live.run.liveAction === null || OWNER_LIVE_ACTION_VALUES.includes(live.run.liveAction), "非终态 run 块带闭集内的 liveAction 或 null");
   assert.deepEqual(Object.keys(d.delivery).sort(), [
     "ambiguous", "awaitingDecision", "branchPresent", "commit", "decision", "isolationFailure", "packagingFailure", "round", "settledAt", "settlement",
     "supersessionUndeterminable", "verification", "verificationPending", "verificationQueued",
@@ -1085,6 +1092,27 @@ test("最近动静（第 240e 批）：已结束的运行取它最后一条事�
   );
   // 事件时刻与实质动作都读不到：null（页面不写这一项；不拿读取时刻、文件 mtime 或现在兜底）。
   assert.equal((await detail([], { terminalAt: null, lastVitalAt: null })).health.lastActiveAt, null);
+});
+
+test("在途动作（244）：非终态 run 块带闭集 liveAction（闭集外与缺席一律 null），终态 run 块键缺席", async () => {
+  const row = (over = {}) => ({
+    runId: "run_action", availability: "ok", state: "running", terminal: false, liveness: "progress", stage: "active",
+    laneId: "glm-pro", agentId: "glm-pro", roleId: "coder", deliveryRequested: false,
+    title: "在途动作", titleBasis: "first_line", taskType: "code", typeBasis: "persisted",
+    startedAt: iso(T0), terminalAt: null, stageSince: iso(T0),
+    lastEffectAt: iso(T0 + 4000), lastVitalAt: iso(T0 + 4000), lastHeartbeatAt: null, lastProcessActiveAt: null,
+    parentRunId: null, lineageRootRunId: "run_action", supersededByRunId: null, supersessionUndeterminable: false,
+    project: null, failure: null, delivery: null,
+    ...over,
+  });
+  const detail = async (over = {}) => projectWorkerDetail({
+    run: row(over), snapshot: { generatedAt: iso(NOW), consults: [], runs: [] }, runsById: new Map(), events: [], now: NOW, env: {},
+  });
+  assert.equal((await detail({ liveAction: "file_written" })).run.liveAction, "file_written", "闭集成员原样透传");
+  assert.equal((await detail({ liveAction: "nonsense_phase" })).run.liveAction, null, "闭集外的值折叠为 null，不回显");
+  assert.equal((await detail({})).run.liveAction, null, "行上没带（读不出）也是 null");
+  const ended = (await detail({ terminal: true, state: "completed", liveness: "terminal", stage: "terminal", terminalAt: iso(T0 + 5000), liveAction: "command" })).run;
+  assert.ok(!("liveAction" in ended), "终态 run 块完全不带这个键");
 });
 
 test("第 312 批修订 tokensPerSec：按 basis 分开；5 分钟窗按请求完成时刻（endedAtMs）划；generationMs≤0 成对排除", async () => {

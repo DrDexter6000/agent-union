@@ -174,7 +174,7 @@ import {
   gatherDeliveryView,
 } from "./runDelivery.js";
 import { projectExecutionStage } from "./runStageProjection.js";
-import { projectLiveActivityPhase } from "./runAttention.js";
+import { LIVE_ACTIVITY_PHASES, projectLiveActivityPhase } from "./runAttention.js";
 import { lastActualEffectAtMs, lastEffectAtMs, lastEffectBaseEvent, lastVitalSignAtMs } from "./runQuietAdvisory.js";
 import { readOwnerLease } from "./ownerLiveness.js";
 import { execGitReadOnly, listRunBranchRunIds, runCreatedAtMs } from "./runBranches.js";
@@ -208,6 +208,11 @@ export const OWNER_LIVENESS_VALUES = Object.freeze(["terminal", "progress", "pro
 export const OWNER_STAGE_VALUES = Object.freeze(["starting", "active", "terminal", "stage_unknown"]);
 export const OWNER_TITLE_BASES = Object.freeze(["heading", "first_line", "brief_file", "none"]);
 export const OWNER_TASK_TYPE_BASES = Object.freeze(["persisted", "tag", "role", "none"]);
+// 证据驱动的在途动作闭集（runAttention.js 的 SSOT 原样再出口）：/api/workers 行、
+// /api/worker 详情与页面共用这一份校验，不各抄一份。转出用 export 列表（活绑定，
+// 取值时才解析——本模块与 runAttention.js 有引入环，模块求值期读它会撞 TDZ，
+// 与上面 OWNER_TASK_TYPES 同一写法）。
+export { LIVE_ACTIVITY_PHASES as OWNER_LIVE_ACTION_VALUES };
 
 // 绑定角色 → 任务类型（其余角色，含 auditor，推不出类型）。
 const ROLE_TASK_TYPES = new Map([

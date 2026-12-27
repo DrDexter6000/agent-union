@@ -41,6 +41,9 @@ import { projectCollectResult, finalAssistantTextFromSnapshot } from "../applica
 //（原错误带 lines 就沿用它的行，否则 message 算一行；.message 与改前逐字一致）。
 import { errorLines, linesError } from "../safeText.js";
 import { isOwnerOnlyTelemetryEvent } from "../runEvent.js";
+// 244：单行出口的在途动作校验用闭集 SSOT（runAttention.js 原始常量；服务层已校验，
+// 显示层再校验一次——漂移/注入的值进不了裸 key=value 的行语法）。
+import { LIVE_ACTIVITY_PHASES } from "../application/runAttention.js";
 
 // M9-3A: describeActivity/summarizeToolInput/truncate were the local copy of the
 // status activity algorithm. They have been migrated to the shared application
@@ -92,6 +95,12 @@ function statusLine(status) {
   ].join(" ");
   line += ` lastActivityKind=${statusLineFreeText(status.lastActivityKind)}`;
   line += ` lastActivitySummary=${statusLineFreeText(status.lastActivitySummary)}`;
+  // 证据驱动的在途动作：非终态且真是闭集成员才追加（裸 key=value，值无空格可
+  // grep 直取）；终态与 null/未知一律不写——旧行形状逐字节不变。显示层用闭集
+  // SSOT 再校验一次：哪怕注入/漂移的服务给了带空格或未知token 的值，也进不了行。
+  if (status.terminal !== true && LIVE_ACTIVITY_PHASES.includes(status.liveAction)) {
+    line += ` liveAction=${statusLineValue(status.liveAction)}`;
+  }
   if (status.leadAdvisory) line += ` advisory=${statusLineFreeText(status.leadAdvisory)}`;
   // TD-341：runner 被证明不在时附 stderr 尾部（自由文本字段同款 JSON 串形态，
   // 行尾空格/换行取回由 JSON.parse 保证）。
@@ -166,6 +175,9 @@ export async function statusCommand(args, config, deps = {}) {
     observedSeq: status.observedSeq,
     lastActivityKind: status.lastActivityKind,
     lastActivitySummary: status.lastActivitySummary,
+    // 证据驱动的在途动作：非终态带 string | null；终态（服务端键缺席）同样缺席——
+    // 既有消费者的输出形状逐字节不变。
+    ...(status.terminal !== true && "liveAction" in status ? { liveAction: status.liveAction ?? null } : {}),
     // TD-150 批B + 审计修正：摘要折叠进 JSON 对象（纯 JSON 可解析契约不破），
     // 不再在 JSON 块后追加行。无 scorecard.checked 的 run 字段 absent。
     ...(scorecard ? { scorecard } : {}),

@@ -261,6 +261,15 @@ const EN = {
   "wk.status.stopped": "Stopped",
   "wk.status.unknown": "State unknown",
   "wk.status.reviewing": "In review",
+  // The evidence-backed live action (i18n.liveActionWords): what a going run last OBSERVED did —
+  // "Last:", never "in-flight" (the phase is the latest persisted event, not a live claim).
+  "wk.action.write_intent": "Last: write intent",
+  "wk.action.file_written": "Last: wrote file",
+  "wk.action.command": "Last: command",
+  "wk.action.tool_use": "Last: tool call",
+  "wk.action.tool_result": "Last: tool result",
+  "wk.action.assistant_message": "Last: message",
+  "wk.action.thinking": "Last: thinking",
   "health.progress": "progressing",
   "health.unknown": "unknown",
   "wk.running": "Working",
@@ -920,6 +929,15 @@ const ZH = {
   "wk.status.stopped": "已停止",
   "wk.status.unknown": "状态未知",
   "wk.status.reviewing": "会审中",
+  // 在途动作（liveActionWords）：在跑的运行最近一次"观察到"的动作——写"最近："，
+  // 不写"正在"（这一相是已落盘的末条事件，不是在途断言）。纯中文，不带英文词。
+  "wk.action.write_intent": "最近：准备写文件",
+  "wk.action.file_written": "最近：写了文件",
+  "wk.action.command": "最近：跑了命令",
+  "wk.action.tool_use": "最近：用了工具",
+  "wk.action.tool_result": "最近：收了工具结果",
+  "wk.action.assistant_message": "最近：发了回复",
+  "wk.action.thinking": "最近：在思考",
   "health.progress": "有进展",
   "health.unknown": "未知",
   "wk.running": "工作中",
@@ -1438,6 +1456,34 @@ export function formatAgo(lang, ms) {
   const hours = Math.floor(ms / 3600000);
   if (hours < 24) return t(lang, "ago.hour", { n: hours });
   return t(lang, "ago.day", { n: Math.floor(ms / 86400000) });
+}
+
+// 244 — the ONE live-action lookup of the board (the Now card's status word and the detail panel's
+// status sentence). The closed set is kept here (the views hold no copy): its members are exactly the
+// evidence-backed phases the server may put on a going run (ownerReadModel.OWNER_LIVE_ACTION_VALUES,
+// the re-export of runAttention.js's LIVE_ACTIVITY_PHASES). The words say what was last OBSERVED
+// ("Last:") — never an in-flight claim. Anything outside the set — null, unknown strings, prototype
+// keys — answers null: nothing is echoed, nothing invented, and the caller keeps its own words.
+const LIVE_ACTION_KEYS = Object.freeze({
+  write_intent: "wk.action.write_intent",
+  file_written: "wk.action.file_written",
+  command: "wk.action.command",
+  tool_use: "wk.action.tool_use",
+  tool_result: "wk.action.tool_result",
+  assistant_message: "wk.action.assistant_message",
+  thinking: "wk.action.thinking",
+});
+
+/**
+ * A going run's last observed action in the interface's own words, or null when the run carries none
+ * (absent, terminal, or a value outside the closed set — which is never echoed).
+ * @param {string} lang
+ * @param {string|null|undefined} phase
+ * @returns {string|null}
+ */
+export function liveActionWords(lang, phase) {
+  if (typeof phase !== "string" || !Object.hasOwn(LIVE_ACTION_KEYS, phase)) return null;
+  return t(lang, LIVE_ACTION_KEYS[phase]);
 }
 
 /** Group a number's thousands with commas ("131700000" -> "131,700,000"); no locale data, the same everywhere. */

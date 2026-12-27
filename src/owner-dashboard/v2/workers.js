@@ -281,6 +281,10 @@ function cardOf(row, refMs, attached) {
     // Running and the upstream has reported no speed at all yet (Claude lanes report it when a turn ends).
     tpsPending: !finished && text(row.state) === "running" && tpsUnreported(row.tokensPerSec),
     progressAgoMs: effectMs === null ? null : Math.max(0, refMs - effectMs),
+    // Running: the row's evidence-backed last observed action (the views pick the words,
+    // i18n.liveActionWords — fail-closed on anything outside the closed set). A finished card always
+    // carries null: the row stops carrying the phase when the run ends, and the card never keeps one.
+    liveAction: !finished && typeof row.liveAction === "string" ? row.liveAction : null,
     // Finished: how it ended, how long ago, and the delivery it left. 243: the failure's BOTH facts (code and
     // category) travel — the views pick the words (i18n.failureWords), the card never picks one for them. The
     // packaging code reaches the row through the read model's failure.code (one source; see ownerReadModel's
