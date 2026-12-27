@@ -6,10 +6,10 @@ Audience: repository-level agents and humans; the online Lead reads SKILL.md + p
 Verbatim `wao help` output (`HELP_TEXT` in `src/cliHelp.js` — the same SSOT the CLI itself prints; see also docs/surface/mcp-tools.md for the MCP face).
 
 ```text
-Agent Union (wao)
+Agent Union (au / wao)
 
 Commands:
-  version   # print the WAO version (bare semver from package.json; --version also works)
+  version   # print the Agent Union version (bare semver from package.json; --version also works)
   consult run <briefFile> --seats a,b [--perspective <agentId>=<file>]... [--fields Q1=A,B]... [--reviewed-run <runId>] [--follows <consultId>] [--fresh] [--why TEXT] [--wait-timeout MS] [--format json|text] [--cwd DIR] [--registry FILE] [--run-dir DIR]   # 多席只读会审：扇出+收集，各席原文并列呈现，不做语义合成；默认续接各席上一轮的 provider 会话，--fresh 开新支
   consult show <consultId> [--seat <agentId> [--out FILE] | --out-dir DIR] [--format json|text] [--cwd DIR] [--run-dir DIR]   # 重渲染一场会审；--seat 取一席完整原文（--out 写进文件）；--out-dir 每席写 DIR/<agentId>.md
   consult wait <consultId> [--wait-ms MS | --until-settled] [--format json|text] [--cwd DIR] [--run-dir DIR]   # 继续等一场已扇出的会审（各席到终态或观察窗到期即返回，可反复调用）；--until-settled 等到每席收口才退出（互斥旗标）
@@ -73,7 +73,7 @@ Skill slot (junction hosts: claude-code, codex, zcode, kimi-code; antigravity sk
   skill link --host <host> [--apply]   # default preview: slot, link target, current state; --apply creates the junction to this checkout
   skill unlink (--host <host> | --all) [--apply]   # removes only the link that targets this checkout (non-recursive rmdir; unlink on Linux/macOS); --all for uninstall
 
-Project state (.wao/) — wao-namespace subcommands; write them bare (wao doctor), namespaced (wao wao doctor), or npm form (npm run cli -- wao doctor):
+Project state (.wao/) — bare (au doctor / wao doctor), legacy wao-prefixed (npm run cli -- wao doctor), or npm form (npm run cli -- doctor):
   wao init [--cwd DIR]
   wao decision add --title T [--body B | --body-file F] [--context C] [--cwd DIR]
   wao decision list [--format json] [--cwd DIR]
@@ -89,7 +89,7 @@ Project state (.wao/) — wao-namespace subcommands; write them bare (wao doctor
   wao lanes [<车道>] [--json] [--evidence] [--run-dir DIR] [--registry FILE]  # 缺省一屏：此刻+派工路线+准则+各车道额度表（额度经快照读，30 分钟内的读数直接用，读不到的显示未知）；wao lanes <车道> 看一条车道的全部细节：四轴+默认接线+画像+认证简表+就绪探测+额度读数与状态+在路线里的位置，--evidence 附出处（都是只读查询；两处有动作：claude-code 的额度只随模型调用返回，所以发一条约 900 token 的 haiku；kimi 的 serve 没在跑会按派发的办法拉起。zcode 用 ZHIPU_API_KEY，假定与 zcode 登录是同一账号；codex 需要时会照平常刷新自己的登录）
 
 Notes:
-  - 完整用法与场景说明见使用手册（wao manual 列各页；wao manual <页> <节> 按节读；没有全局 wao 时在安装根 npm run cli -- manual）。
+  - 完整用法与场景说明见使用手册（au manual / wao manual 列各页；au manual <页> <节> 按节读；没有全局命令时在安装根 npm run cli -- manual）。
   - run 的逐 flag 说明：run --help（--help 必须紧跟 run 之后）。
   - runId 内嵌时间戳为 UTC；本地时间需自行换算。
   - 内部旗标（程序穿线/高级覆盖/测试缝；下列用法不写进上方命令行）：--run-id 预先指定 runId（run 前后台；后台派发时由父进程穿给 detached runner）；--state-dir 覆盖 .wao 状态目录（wao init/decision/stage/handoff/doctor 与 runs dashboard；缺省在链接工作树里重定向到主工作树的 .wao、decisions/ 留在工作树；显式给了就按 cwd 解析不重定向）；--state-root 覆盖 dashboard 常驻实例的状态根（缺省 %LOCALAPPDATA%\wao\dashboard，非 Windows 为 ~/.wao-machine/dashboard；测试/内部穿线用）；--generation/--deadline 只属于内部入口 dashboard serve；--route-no-rotation 只属于 run：照常核对路线并记 run.started.route，但受理后不记派工轮换（认证派发用）；--install-root / --example-registry / --reliability-summary 是 wao onboarding 的高级覆盖/测试缝。

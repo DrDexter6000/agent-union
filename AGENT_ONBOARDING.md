@@ -1,6 +1,6 @@
-# Agent Onboarding — WAO 安装与上手指南
+# Agent Onboarding — Agent Union 安装与上手指南
 
-> 你是一个 agent runtime / MCP 宿主（在册宿主与验证态见 §4e；任意宿主均可走 host-neutral 片段），被要求把 Agent Union（命令名 `wao`，下文称 WAO）当作技能安装并使用。
+> 你是一个 agent runtime / MCP 宿主（在册宿主与验证态见 §4e；任意宿主均可走 host-neutral 片段），被要求把 Agent Union（命令名 `au` / `wao`，下文简称 WAO）当作技能安装并使用。
 > 本文档是你的入职手册。读完它，你就知道：WAO 是什么、怎么装、怎么自检、怎么安全地开始调度 worker。
 >
 > **如果你已经是 WAO 主控（已装好）**：跳到 §4 开始用。本文档是首次安装时读的。
@@ -77,10 +77,10 @@ powershell -NoProfile -File install.ps1 -Uninstall   # runs/ .wao/ agents.json �
 git clone https://github.com/DrDexter6000/agent-union.git <WAO目录>
 cd <WAO目录>
 npm ci             # 按入库的 package-lock 精确安装；`npm install` 只在需要放宽版本时作回退
-npm link           # 可选，每台机器一次：暴露全局 `wao` 命令（如 `wao dashboard`）
+npm link           # 可选，每台机器一次：同时暴露全局 `au` 与 `wao` 两个等价命令（共用同一入口；老环境重跑一次 `npm link` 即可获得 `au`）
 ```
 
-`npm link` 之后可以从任意目录用全局 `wao <command>` 代替 `npm run cli -- <command>`（如 `wao dashboard`、`wao doctor`），写法见 `docs/usage/dispatch.md`。不 link 时全部命令都用 `npm run cli -- <command>`。
+`npm link` 之后可以从任意目录用全局 `au <command>` / `wao <command>` 代替 `npm run cli -- <command>`（两个命令等价、共用同一入口，如 `au dashboard`、`wao doctor`），写法见 `docs/usage/dispatch.md`。若机器上已有其他工具占用 `au`，可继续使用 `wao` 或仓内 `npm run cli -- <command>`；不 link 时全部命令都用 `npm run cli -- <command>`。
 
 预期内的安装期告警（不是装坏了）：`npm ci` 尾部可能显示 `N vulnerabilities`——全部来自 `@modelcontextprotocol/sdk` 的传递依赖（hono/fast-uri/ip-address 等 HTTP 库）；WAO 以 stdio server 运行、不暴露这些库的网络面，不阻塞上手。若你的默认 node 不在支持区间（见 `docs/usage/install.md`「Node 版本」），`npm ci` 还会先给一条 `EBADENGINE` 警告（npm 默认只警告不阻断）——随后所有 WAO 命令经 `npm run` 走 Node 启动器，不受影响。
 

@@ -1760,7 +1760,7 @@ test("TD-494: hasHelpFlag——命中/负例/边界", () => {
 test("TD-494: formatScopedHelp——归一/最长前缀/回退（精确匹配）", () => {
   const scoped = (argv) => formatScopedHelp(argv, WAO_SUBCOMMANDS);
   // 裸子命令归一到命名空间形；输出 = 匹配行 + 空行 + 指向完整帮助的提示行。
-  assert.equal(scoped(["init"]), "  wao init [--cwd DIR]\n\n完整帮助：wao --help\n");
+  assert.equal(scoped(["init"]), "  wao init [--cwd DIR]\n\n完整帮助：au --help（或 wao --help）\n");
   assert.equal(scoped(["wao", "init"]), scoped(["init"]), "裸形与命名空间形同页");
   assert.equal(scoped(["wao", "wao", "init"]).includes("  wao init [--cwd DIR]"), true, "命名空间重复写法收拢");
   // 最长前缀：子命令级优先于命令族级。
@@ -1792,7 +1792,7 @@ test("批1: formatScopedHelp——命名空间行与裸命令行双兼容（行�
   // 注入缝钉住：wao 命名空间子命令在两种行形下都能精准命中，且用户写法优先——
   // 局部帮助不得静默退回整页。
   const scoped = (argv, text = HELP_TEXT) => formatScopedHelp(argv, WAO_SUBCOMMANDS, text);
-  const FOOTER = "\n\n完整帮助：wao --help\n";
+  const FOOTER = "\n\n完整帮助：au --help（或 wao --help）\n";
 
   // ① 裸命令行形（批 2 的目标形态）：裸输入与命名空间输入都命中裸行。
   const bareHelp = [
@@ -1884,7 +1884,7 @@ test("TD-494: 子进程冒烟——写副作用命令族带 --help 打印对应�
     try {
       assert.equal(result.status, 0, `${args.join(" ")} 应 exit 0（stderr: ${result.stderr}）`);
       assert.match(result.stdout, expect, `${args.join(" ")} 应打印对应语法行`);
-      assert.ok(!result.stdout.includes("完整帮助：wao --help\n\n完整帮助"), "提示行只出现一次");
+      assert.ok(!result.stdout.includes("完整帮助：au --help（或 wao --help）\n\n完整帮助"), "提示行只出现一次");
       assert.deepEqual(readdirSync(dir), [], `${args.join(" ")} 不得写任何文件`);
     } finally {
       rmSync(dir, { recursive: true, force: true });

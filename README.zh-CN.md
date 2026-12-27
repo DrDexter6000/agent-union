@@ -207,8 +207,9 @@ Agent Union 面向**单人开发者在自己电脑上使用**，不是多租户�
 
 **有没有代币？** 只有模型烧的那种 token。不发币，没有 NFT，和其他叫 Agent Union 的项目也没有关系。
 
-**命令为什么叫 `wao`？** 这个项目原来叫 Windows Agent Orchestrator。旧名字退休了，命令留任。现在它代表
-*Workers, All Origins*：不问出身，都是工友。
+**命令叫什么？** `au` 和 `wao` 指向同一个命令行入口（执行 `npm link` 会同时装上两个；老环境重跑一次
+`npm link` 即可用上 `au`）。这个项目原来叫 Windows Agent Orchestrator，`wao` 保留兼容，也在别的工具
+占了 `au` 时作退路——现在它代表 *Workers, All Origins*：不问出身，都是工友。
 
 **这有政治立场吗？** 没有。我们只是觉得 Claude 和 Codex 应该能上同一个班。
 

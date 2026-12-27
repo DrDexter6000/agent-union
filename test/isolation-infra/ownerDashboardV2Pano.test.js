@@ -1508,8 +1508,8 @@ test("R3 (273) the copied text: one line per failure (all its run numbers, the t
   ];
   const en = views.openFailuresQuote({ name: "shop-api", items }, "en");
   const zh = views.openFailuresQuote({ name: "shop-api", items }, "zh");
-  assert.match(en, /^Project shop-api has 3 unresolved failed tasks in WAO\./);
-  assert.match(zh, /^项目 shop-api 在 WAO 里有 3 件失败的任务还没收尾。/);
+  assert.match(en, /^Project shop-api has 3 unresolved failed tasks in Agent Union\./);
+  assert.match(zh, /^项目 shop-api 在 Agent Union 里有 3 件失败的任务还没收尾。/);
   for (const text of [en, zh]) {
     assert.match(text, /wao runs lineage-close/, "it names the way out, and what must stay open");
     assert.match(text, /waiting for a decision|等裁决的先别关/);
@@ -1517,7 +1517,7 @@ test("R3 (273) the copied text: one line per failure (all its run numbers, the t
   assert.deepEqual(en.split("\n\n")[1].split("\n"), [
     "The titles are only labels:", "1. run_a · Fix login timeout", "2. run_b1, run_b2 · hid den", "3. run_c",
   ], "newlines and invisible characters are flattened; no title: the run numbers alone");
-  assert.match(views.openFailuresQuote({ name: "idle", items: [{ runIds: ["run_1"], title: "t" }] }, "en"), /has 1 unresolved failed task in WAO\./);
+  assert.match(views.openFailuresQuote({ name: "idle", items: [{ runIds: ["run_1"], title: "t" }] }, "en"), /has 1 unresolved failed task in Agent Union\./);
   // The last failure was closed while the filter stays on: nothing to copy, so no button and no old text.
   const none = { name: "idle", items: [] };
   assert.equal(views.copyLeadButton("idle", none, "en", {}, null), null);

@@ -1448,7 +1448,7 @@ export async function waoDoctorCommand(args, config) {
     // name/pass/detail/level 兼容保留（既有消费者不受影响）。
     console.log(JSON.stringify({ schemaVersion: 1, advisory: true, verdict, checks }, null, 2));
   } else {
-    console.log(`WAO Doctor: ${verdict}`);
+    console.log(`Agent Union Doctor: ${verdict}`);
     for (const c of checks) {
       const label = c.level === "warn" ? "WARN" : (c.level === "info" ? "INFO" : (c.pass ? "OK" : "FAIL"));
       // TD-318: name/detail 都可能携带配置来源值（未知 backend、cwd/binary 路径、

@@ -2185,12 +2185,12 @@ test("R5 (273) the map's project row and History's count line copy the SAME text
   const enText = views.openFailuresQuote(histVm.copyList, "en");
   const zhText = views.openFailuresQuote(histVm.copyList, "zh");
   assert.notEqual(enText, zhText, "the text follows the interface's language");
-  assert.ok(enText.startsWith("Project idle-api has 2 unresolved failed tasks in WAO."), "the server's count is in the sentence");
+  assert.ok(enText.startsWith("Project idle-api has 2 unresolved failed tasks in Agent Union."), "the server's count is in the sentence");
   const lines = enText.split("\n\n")[1].split("\n").slice(1);
   assert.equal(lines.length, 2, "one line per failure (not per run)");
   assert.match(lines[0], /^1\. run_ln1, run_ln2 · Old broken job, round 2$/, "every run of the failed task, then its newest title");
   assert.equal(lines[1], "2. run_fresh_fail · Fresh broken job");
-  assert.ok(zhText.includes("项目 idle-api 在 WAO 里有 2 件失败的任务还没收尾。"));
+  assert.ok(zhText.includes("项目 idle-api 在 Agent Union 里有 2 件失败的任务还没收尾。"));
 
   // The search, the lane / type / health filters: the list does not move (it is the whole project, by definition).
   for (const extra of [{ q: "zzz nothing" }, { lane: "sol" }, { type: "image" }, { health: "silent" }, { q: "zzz", lane: "sol", type: "image", health: "silent" }]) {

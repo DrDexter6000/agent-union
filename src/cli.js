@@ -128,7 +128,7 @@ async function main(argv) {
   if (!isHelp && !isVersion && process.env.WAO_SKIP_VERSION_GUARD !== "1") {
     const guard = checkNodeVersion(process.version);
     if (!guard.ok) {
-      console.error(`WAO 拒绝启动：${guard.reason}`);
+      console.error(`Agent Union 拒绝启动：${guard.reason}`);
       console.error("（进程隔离依赖 Node 内置的 Windows Job Object；详见 docs/02-architecture.md §4.3）");
       process.exitCode = 1;
       return;

@@ -237,8 +237,10 @@ Agent Union is built for **one developer on their own machine**, not multi-tenan
 **Is there a token?** Only the kind your models burn. No coin, no NFT, and no connection to other
 projects called Agent Union.
 
-**Why is the command `wao`?** This project used to be Windows Agent Orchestrator. The old name has
-retired; the command kept its seat. These days it stands for *Workers, All Origins*.
+**What is the command?** Both `au` and `wao` run the same CLI (`npm link` installs both; existing
+checkouts pick up `au` on the next `npm link`). The project used to be Windows Agent Orchestrator —
+`wao` keeps its seat for compatibility and as a fallback if another tool already claims `au`. These
+days it stands for *Workers, All Origins*.
 
 **Is this political?** No. We just think Claude and Codex should be able to work the same shift.
 
