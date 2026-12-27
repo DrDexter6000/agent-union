@@ -14,6 +14,9 @@
 //   - 会审：暂停席位 / 不在 order∪escalate / 与作者同族系 / 席位之间同族系，
 //     四种各一条；族系未知不拦（"族系未知，未核对"）；轮换顺序只提示不拒；
 //     plan-review 不核族系；
+//   - 会审加码席位（TD-499）：本用途 escalate 里非富余的席位没带 why 拒派
+//     （消息点名加码席与常规替代）、带 why 照派 off_route_why；富余进候选的
+//     免理由照派 ok（与单席派发同一条富余规则）；
 //   - 轮换：受理后记录（recordRouteRotation 写临时路线状态文件）；失败照派。
 //
 // 测试纪律：路线表/车道表走夹具注册表文件（tmpdir），额度只借快照（peekFn
@@ -861,6 +864,86 @@ test("会审当前用途只有非结构 issue（escalate 形状不对被去掉�
     assert.equal(r.fact.verdict, "ok");
     assert.ok(r.lines.includes("路线有剔除项，已按剩余路线核对"));
     assert.equal(r.lines.length, 1, "恰一行剔除提示");
+  } finally { h.cleanup(); }
+});
+
+// ── 会审加码席位（TD-499：与单席派发 checkWorkerDispatchRoute 同一条富余规则）──
+
+/** 会审加码夹具：plan-review 的本用途 escalate 写 exp-z（rev-1/rev-2 是常规席）。 */
+async function makeEscalateConsultHandle() {
+  return makeHandle({
+    routes: {
+      worker: { order: [["glm-a"]], mode: "first", escalate: [] },
+      "plan-review": { order: [["rev-1"], ["rev-2"]], mode: "rotate", escalate: ["exp-z"] },
+      "delivery-review": { order: [["rev-1"]], mode: "rotate", escalate: [] },
+    },
+  });
+}
+
+test("会审加码席位：非富余 escalate 席位没带 why → 拒派（消息点名加码席与可替代的常规席）", async () => {
+  const h = await makeEscalateConsultHandle();
+  try {
+    // exp-z 额度 untracked（peekEmpty）→ 不富余：常规候选 rev-1、rev-2 够用时
+    // 误选加码席不再零摩擦放行，拒派消息写明怎么坚持。
+    await assert.rejects(
+      () => checkConsultSeats({
+        ...checkBase(h.dir), purpose: "plan-review", seats: ["exp-z"],
+        laneHandle: h.handle, lanesDoc: h.lanesDoc,
+      }),
+      (error) => {
+        assert.ok(error instanceof LaneOffRouteError);
+        assert.equal(error.reasonCode, LANE_OFF_ROUTE_CODE);
+        assert.ok(
+          error.message.includes("exp-z 是 plan-review 路线的加码席（escalate，常规席 rev-1、rev-2 可替代），需附 --why"),
+          `消息点名加码席与常规替代：${error.message}`,
+        );
+        return true;
+      },
+    );
+  } finally { h.cleanup(); }
+});
+
+test("会审加码席位：非富余 escalate 席位带 why → 照派 off_route_why（偏离行点名同一条）", async () => {
+  const h = await makeEscalateConsultHandle();
+  try {
+    const r = await checkConsultSeats({
+      ...checkBase(h.dir), purpose: "plan-review", seats: ["exp-z"], why: "疑难需要加码席",
+      redactString: (s) => s,
+      laneHandle: h.handle, lanesDoc: h.lanesDoc,
+    });
+    assert.equal(r.status, "checked");
+    assert.equal(r.fact.verdict, "off_route_why", "带理由照派");
+    assert.equal(r.fact.why, "疑难需要加码席");
+    assert.ok(
+      r.lines.some((l) => l.includes("路线偏离") && l.includes("加码席")),
+      `偏离行点名加码席：${JSON.stringify(r.lines)}`,
+    );
+  } finally { h.cleanup(); }
+});
+
+test("会审加码席位：富余 escalate 席位（在 escalateSurplus 里）没带 why → 照派 ok", async () => {
+  const h = await makeEscalateConsultHandle();
+  const nowMs = 1700000000000;
+  const DAY = 86_400_000;
+  const okReading = (usedPercent, daysLeft) => quotaReadingOk(
+    { limits: [{ limitId: null, limitName: null, windows: [w(10080, usedPercent, nowMs + daysLeft * DAY)] }], balances: [] },
+    new Date(nowMs).toISOString(),
+    "fake-source",
+  );
+  // exp-z 周窗口剩 98%、离重置 2.5 天 → 富余 → 单独成格进候选（还排最前成为首选）。
+  const peekFn = async () => ({
+    readings: new Map([["exp-z", okReading(2, 2.5)]]),
+    cacheKeys: new Map([["exp-z", "K-exp-z"]]),
+  });
+  try {
+    const r = await checkConsultSeats({
+      ...checkBase(h.dir), nowMs, peekFn, purpose: "plan-review", seats: ["exp-z"],
+      laneHandle: h.handle, lanesDoc: h.lanesDoc,
+    });
+    assert.equal(r.status, "checked");
+    assert.equal(r.fact.verdict, "ok", "富余加码席位免理由照派（与 checkWorkerDispatchRoute 同规则）");
+    assert.deepEqual(r.fact.expected, ["exp-z", "rev-1", "rev-2"], "允许集 = 链上唯一格成员（富余加码单格在最前）∪ 本用途 escalate");
+    assert.deepEqual(r.lines, [], "富余照派无偏离行");
   } finally { h.cleanup(); }
 });
 

@@ -19,9 +19,11 @@
 //     车道与 order 里的格同等对待（是首选格就免理由；不是首选格时按普通非首选格
 //     办）；只有不富余的 escalate 车道才按"不符合"且文案注明 escalate。
 //   - 会审席位（plan-review/delivery-review）：席位被暂停或不在"实际采纳链上各用途的
-//     order 格成员 ∪ 本用途 escalate"里，没带 why：拒。delivery-review 另核族系——
-//     席位与被审作者同族系、或席位之间同族系，没带 why：拒；任一侧族系未知（UNKNOWN
-//     或读不出）不拦，回执行提示"族系未知，未核对"。轮换顺序只提示不拒。
+//     order 格成员 ∪ 本用途 escalate"里，没带 why：拒；本用途 escalate 里此刻不富余
+//     的席位同样要 why（与单席派发同一规矩；进了候选的富余加码席位免理由）。
+//     delivery-review 另核族系——席位与被审作者同族系、或席位之间同族系，没带
+//     why：拒；任一侧族系未知（UNKNOWN 或读不出）不拦，回执行提示"族系未知，未核对"。
+//     轮换顺序只提示不拒。
 //   - 降级：路线表没写（或表在场但该用途没写）→ 整个核对关掉（无行、无事实、
 //     不记轮换——老用户与测试夹具完全不变）；顶层 routes 不是对象 / 算路线失败 /
 //     当前用途被作废（结构坏、成环；只看 routes().meta 的结构化结果
@@ -445,7 +447,8 @@ function expectedTextOf(expected) {
  *     同一判据）；备用用途的整个 escalate 不进来；
  *   - check(seat, holdOf)：未被暂停且在 allowed 里才算 accepted（与 checkConsultSeats
  *     的拒派判据逐字同源）；本用途 escalate 里的席位带 requiresWhy（一屏据此标
- *     加码；会审席位用加码车道不要理由，所以会审一屏写"疑难时用"）。
+ *     加码；非富余的加码席位与会审偏离一样要 --why，富余进候选的免——调用侧按
+ *     escalateSurplus 免标/放行）。
  * @param {object} input
  * @param {string} input.purpose 本用途名
  * @param {{purposes?: object}|null|undefined} input.routes 解析后的路线表
@@ -547,12 +550,26 @@ export async function checkConsultSeats({
     ...(checked.adoptedChainCells !== null ? { chainCells: checked.adoptedChainCells } : {}),
   });
   const allowed = seatRules.allowed;
+  // 加码席位的理由规矩与单席派发（checkWorkerDispatchRoute）同一套：本用途
+  // escalate 里此刻**不富余**的席位要 --why；进了候选的富余加码席位免（TD-499——
+  // 常规席够用时误选高成本加码席要有理由，不再零摩擦放行）。
+  const surplusEscalateSet = new Set(Array.isArray(purposePlan.escalateSurplus) ? purposePlan.escalateSurplus : []);
+  // 常规候选 = 候选里非"非富余加码席"的席位（富余加码席位免理由，算常规）。
+  const regularCandidates = (Array.isArray(purposePlan.candidates) ? purposePlan.candidates : [])
+    .filter((id) => !(seatRules.check(id, holdOf).requiresWhy && !surplusEscalateSet.has(id)));
 
   const lines = [];
   const offenders = [];
   for (const seat of seatList) {
     const eligibility = seatRules.check(seat, holdOf);
-    if (eligibility.accepted) continue;
+    if (eligibility.accepted) {
+      if (eligibility.requiresWhy && !surplusEscalateSet.has(seat)) {
+        offenders.push(regularCandidates.length > 0
+          ? `${seat} 是 ${purpose} 路线的加码席（escalate，常规席 ${regularCandidates.join("、")} 可替代），需附 --why`
+          : `${seat} 是 ${purpose} 路线的加码席（escalate），需附 --why`);
+      }
+      continue;
+    }
     if (eligibility.kind === "paused") {
       offenders.push(`${seat} 被暂停（${typeof eligibility.hold === "string" ? eligibility.hold : "dispatchHold"}）`);
     } else {

@@ -215,8 +215,9 @@ function headerLine(nowMs, quotaById) {
 
 /** 会审两用途：一屏行在首选之后列多席候选（按 routePlan 的轮换候选序，
  *  资格判据与会审席位核对共用 consultSeatRules——fallback 借来的别用途车道、
- *  被暂停的席位不列；紧张席位标"紧张，剩 X%"，escalate 里的席位标"加码，疑难时
- *  用"（两样都有合一个括号）——会审席位用加码车道本来就不要理由。） */
+ *  被暂停的席位不列；紧张席位标"紧张，剩 X%"，本用途 escalate 里非富余的席位
+ *  标"加码，要理由"（两样都有合一个括号；富余进候选的免标——与会审核对同一
+ *  条富余规则）。 */
 const MULTI_SEAT_PURPOSES = new Set(CONSULT_ROUTE_PURPOSES);
 
 /** 派工路线块的文本（每个用途一行；理由与"多席依次"/"加码（要理由）"同一行）。
@@ -267,21 +268,21 @@ function routePlanBlock(lanePlan, routesResult, width = 120, holdOf = null, quot
         if (!eligibility.accepted) continue;
         const marks = [];
         if (quotaStates[seat]?.state === "tight") marks.push(tightWordOf(quotaStates[seat]));
-        if (eligibility.requiresWhy) marks.push("加码，疑难时用");
+        // 加码席位要理由与 checkConsultSeats 同一条富余规则：此刻不富余的本用途
+        // 加码席位标"要理由"；富余进候选的免标（免理由）。
+        if (eligibility.requiresWhy && !plan.escalateSurplus.includes(seat)) marks.push("加码，要理由");
         eligible.push(marks.length > 0 ? `${seat}（${marks.join("，")}）` : seat);
       }
       if (eligible.length > 0) parts.push(`多席依次：${eligible.join("、")}`);
     }
     parts.push(plan.reason);
     if (plan.escalate.length > 0) {
-      const escalateLabel = MULTI_SEAT_PURPOSES.has(name) ? "加码（疑难时用）" : "加码（要理由）";
-      const pickIsSurplusEscalate = !MULTI_SEAT_PURPOSES.has(name)
-        && plan.pick != null
-        && plan.escalateSurplus.includes(plan.pick);
+      // 加码一律要理由（会审的非富余加码席位也要 --why，与核对同一规矩）；
+      // 此刻富余、进了候选的加码席位如实注明（对所有用途一视同仁）。
       const escalateText = plan.escalate.map((id) => (
-        pickIsSurplusEscalate && id === plan.pick ? `${id}（此刻富余，已进候选）` : id
+        plan.escalateSurplus.includes(id) ? `${id}（此刻富余，已进候选）` : id
       )).join("、");
-      parts.push(`${escalateLabel}：${escalateText}`);
+      parts.push(`加码（要理由）：${escalateText}`);
     }
     return { label: purposeLabel(name), pickText, reason: parts.join("；") };
   });
@@ -376,10 +377,38 @@ function statusCellOf(members, quotaStates, reading) {
   return "";
 }
 
+/** 加码专用车道闭集（TD-499）：出现在任一用途的 escalate 里、且不在任何用途的
+ *  order 格里的车道 id（order 元素可以是 string 或 string[]）。路线表缺席或形状
+ *  不对时返回空集（额度表零变化）。 */
+function escalateOnlyLaneIds(routesResult) {
+  const purposes = routesResult?.routes?.purposes;
+  if (purposes === null || typeof purposes !== "object" || Array.isArray(purposes)) return new Set();
+  const inOrder = new Set();
+  for (const route of Object.values(purposes)) {
+    if (route === null || typeof route !== "object") continue;
+    for (const cell of (Array.isArray(route.order) ? route.order : [])) {
+      for (const id of (Array.isArray(cell) ? cell : [cell])) {
+        if (typeof id === "string") inOrder.add(id);
+      }
+    }
+  }
+  const escalateOnly = new Set();
+  for (const route of Object.values(purposes)) {
+    if (route === null || typeof route !== "object") continue;
+    for (const id of (Array.isArray(route.escalate) ? route.escalate : [])) {
+      if (typeof id === "string" && !inOrder.has(id)) escalateOnly.add(id);
+    }
+  }
+  return escalateOnly;
+}
+
 /** 车道额度表：每条启用的车道一行（注册表私有车道在内）；共用同一份额度（同一
  *  缓存键）的合并成一行，车道名用"、"连起来。未启用的车道不进表，末尾一行
- *  "另有 N 条未启用"（条目无效的也算——它的生效条目用不了）。 */
-function quotaTableBlock({ view, quotaById, quotaObservedAt, quotaCacheKeys, quotaStates, registryAgents, nowMs }) {
+ *  "另有 N 条未启用"（条目无效的也算——它的生效条目用不了）。
+ *  routesResult（可选）：给路时共用池里纯加码（escalate-only）车道稳定排在常规
+ *  车道之后并标"（加码）"——不在名字排序上冒充常规席的等价 peer。 */
+function quotaTableBlock({ view, quotaById, quotaObservedAt, quotaCacheKeys, quotaStates, registryAgents, nowMs, routesResult = null }) {
+  const escalateOnly = escalateOnlyLaneIds(routesResult);
   const rows = [...view.lanes, ...view.registryLanes];
   const enabled = rows.filter((row) => row.wiring === "wired");
   const disabledCount = rows.length - enabled.length;
@@ -390,10 +419,21 @@ function quotaTableBlock({ view, quotaById, quotaObservedAt, quotaCacheKeys, quo
     byKey.get(key).push(row);
   }
   const cells = [...byKey.values()].map((members) => {
+    // 稳定重排：常规车道在前、纯加码车道在后（各自保持声明序）；读数/状态/高峰
+    // 仍按组取（共用同一份额度，与名字顺序无关）。
+    const orderedNames = [
+      ...members.filter((row) => !escalateOnly.has(row.id)),
+      ...members.filter((row) => escalateOnly.has(row.id)),
+    ].map((row) => {
+      // 344 续修二：部分暂停标进车道名（X（停））；整组都暂停才在状态列写"暂停"。
+      const paused = row.dispatchHold != null;
+      if (paused && escalateOnly.has(row.id)) return `${row.id}（停，加码）`;
+      if (escalateOnly.has(row.id)) return `${row.id}（加码）`;
+      return paused ? `${row.id}（停）` : row.id;
+    });
     const reading = quotaReadingFor(quotaById, members[0].id, quotaObservedAt);
     return [
-      // 344 续修二：部分暂停标进车道名（X（停））；整组都暂停才在状态列写"暂停"。
-      members.map((row) => (row.dispatchHold != null ? `${row.id}（停）` : row.id)).join("、"),
+      orderedNames.join("、"),
       brandCell(quotaBrandFor(registryAgents?.[members[0].id]), reading),
       usedCellOf(reading, quotaStates[members[0].id], nowMs),
       peakCellOf(members, nowMs),
@@ -717,9 +757,9 @@ export async function lanesCommand(args, config) {
     out.push(headerLine(nowMs, quotaById));
     // 派工路线（343 批的面貌、344 批的版式）：每个用途一行（过长按显示宽折行）；
     // 没写路线表时（plan=null；仅限注册表读出成功且无 routes）在原位置打一行说明。"（同组备用 …）"用实际采纳格
-    // （adoptedCells）；会审两用途在首选后列"多席依次"（candidates）；加码车道
-    // 会审两用途标"加码（疑难时用）"、其余标"加码（要理由）"（worker 类首选正是
-    // 富余加码车道时给它注明"此刻富余，已进候选"）。
+    // （adoptedCells）；会审两用途在首选后列"多席依次"（candidates，非富余加码
+    // 席位标"加码，要理由"）；所有用途的加码列统一写"加码（要理由）"（此刻富余、
+    // 进了候选的加码席位注明"此刻富余，已进候选"）。
     if (lanePlanView !== null) {
       out.push("");
       const holdOf = (laneId) => {
@@ -747,7 +787,7 @@ export async function lanesCommand(args, config) {
     // 车道额度表（车道表可用时）。
     if (view.state === "ok") {
       out.push("");
-      out.push(...quotaTableBlock({ view, quotaById, quotaObservedAt, quotaCacheKeys, quotaStates, registryAgents, nowMs }));
+      out.push(...quotaTableBlock({ view, quotaById, quotaObservedAt, quotaCacheKeys, quotaStates, registryAgents, nowMs, routesResult }));
     }
     // 注册表失败独立成行（不伪装成车道表的问题）：缺失/待迁移/格式错误各自如实。
     if (view.registryError) {
