@@ -34,7 +34,7 @@ WAO 是**"装一次，开发多个项目"**的工具。有两件不同的事，�
 - `.wao/` 建在**被开发的目标项目里**（因为它记的是那个项目的开发状态）。
 - worker 的 `cwd` 怎么解析、agents.json 为什么不写死派发目标：见 §4c（cwd 语义）与 §4e（CLI `--cwd` 与 MCP `expectedWorkspaceRoot` 的分工）。
 
-**安装形态与"我实际用的是哪份 WAO"**：执行权威=**唯一一份物理检出**。技能发现路径与全局入口应以目录链接（junction）指向它——链接同体，不存在同步义务；任一入口若是物理拷贝而非链接，它就是漂移源（`wao doctor` 如实报告），收敛方式=改为链接或删除，**不维护拷贝同步**。installer 根是**没有开发仓的机器**上的安装形态，不与开发仓在同一台机器上并存。`wao doctor` 的 `invocation_method` 检查项**只报事实不裁决**：PATH 上有无全局 `wao`、版本是否漂移、skills 槽位是链接还是拷贝（链接显示目标）、当前检出根在哪；链接目标恰为当前检出时附报分支与未提交改动数（advisory，不阻断）。多份并存时收敛为一份属 Owner 机器裁定；判断"刚才那条命令用了哪份"以 doctor 报告的检出根 + 实际调用形态为准。
+**安装形态与"我实际用的是哪份 WAO"**：执行权威=**唯一一份物理检出**。技能发现路径与全局入口应以目录链接（junction）指向它——链接同体，不存在同步义务；任一入口若是物理拷贝而非链接，它就是漂移源（`wao doctor` 如实报告），收敛方式=改为链接或删除，**不维护拷贝同步**。installer 根是**没有开发仓的机器**上的安装形态，不与开发仓在同一台机器上并存。`wao doctor` 的 `invocation_method` 检查项**只报事实不裁决**：PATH 上有无全局 `au` / `wao`、版本是否漂移、skills 槽位是链接还是拷贝（链接显示目标）、当前检出根在哪；链接目标恰为当前检出时附报分支与未提交改动数（advisory，不阻断）。多份并存时收敛为一份属 Owner 机器裁定；判断"刚才那条命令用了哪份"以 doctor 报告的检出根 + 实际调用形态为准。
 
 ## 3. 前置条件检查
 
@@ -64,14 +64,14 @@ WAO 是**"装一次，开发多个项目"**的工具。有两件不同的事，�
 
 ```powershell
 powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/DrDexter6000/agent-union/main/install.ps1 | iex"
-# 带参数形态（装到别处 / 钉 ref / 卸载）：
+# 带参数形态（先进入检出目录或下载脚本后再运行；装到别处 / 钉 ref / 卸载）：
 powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Dest D:\wao -Ref main
-powershell -NoProfile -File install.ps1 -Uninstall   # runs/ .wao/ agents.json 先备份再删仓；-Purge 跳过备份
+powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Uninstall   # runs/ runs-archive/ .wao/ agents.json 先备份再删仓；-Purge 跳过备份
 ```
 
 `-Ref` 只在目标目录**尚不存在**（首次 clone）时决定检出；已存在的干净检出只做 `git pull --ff-only`、从不 checkout 到 `-Ref`，tag 检出（detached HEAD）连 pull 也跳过——已装检出要换 ref 走下面的「升级与回滚」。
 
-**一条命令（Linux / macOS，可选）**：`install.sh` 与 `install.ps1` 同一定位——薄壳、不改 PATH、不写 shell rc、不提权、不自动安装 Node/git、不执行 `npm link`、默认装到 `~/wao`（即 `$HOME/wao`）；`--uninstall` 删仓前先在目标仓跑 `skill unlink --all --apply`（失败即中止），非 `--purge` 时先备份 `runs/`、`.wao/`、`config/agents.json`。先下载审阅再运行：
+**一条命令（Linux / macOS，可选）**：`install.sh` 与 `install.ps1` 同一定位——薄壳、不改 PATH、不写 shell rc、不提权、不自动安装 Node/git、不执行 `npm link`、默认装到 `~/wao`（即 `$HOME/wao`）；`--uninstall` 删仓前先在目标仓跑 `skill unlink --all --apply`（失败即中止），非 `--purge` 时先备份 `runs/`、`runs-archive/`、`.wao/`、`config/agents.json`。卸载前请先停掉常驻看板（`au dashboard stop`）并按需清退 `.wao-worktrees/` 下未收尾的改动。先下载审阅再运行：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/DrDexter6000/agent-union/main/install.sh -o /tmp/install.sh
@@ -79,7 +79,7 @@ less /tmp/install.sh                           # 先审阅：这是要在你机�
 bash /tmp/install.sh --help                    # 用法与安全边界
 bash /tmp/install.sh --dry-run --dest ~/wao    # 预检照跑，clone/npm ci 等落盘动作只打印
 bash /tmp/install.sh --dest ~/wao              # 安装/升级（--ref 省略=自动取最新 stable tag）
-bash /tmp/install.sh --uninstall               # runs/ .wao/ agents.json 先备份再删仓；--purge 跳过备份
+bash /tmp/install.sh --uninstall               # runs/ runs-archive/ .wao/ agents.json 先备份再删仓；--purge 跳过备份
 ```
 
 手动步骤（Linux、macOS 用这一条，命令相同；升级见下面的手工等价）：

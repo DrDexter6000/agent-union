@@ -57,11 +57,11 @@ npm run cli -- runs lineage-close --run-id <id> --reason-file <f> [--apply]   # 
 
 1. 生成计划（不动仓库；只在运行目录下写一份读取缓存 `.reclaim-facts-cache.json`，删掉它不影响结果）：`npm run cli -- worktree reclaim --cwd <repo> --out <plan.json> [--run-dir DIR] [--include <runId>]... [--ref-root <dir>]...`，打印计划 sha256、可照抄 apply 命令、分类计数与逐条回收项的审批事实（嵌套项另打目标与父树）；不传 `--run-dir` 时缺省安装根的运行目录。`--ref-root` 可重复：把该目录下的 `.md` 也纳入短 SHA 引用面（引用记录放在仓库外时用；清单记进计划，apply 按 sha 绑定）。
 2. 审阅与判定：谁判定、哪些要用户同意，见 `docs/02-architecture.md` §4.3「人工清退」。`include_required` 类保留项（未并入 main，且 tip 短 SHA 被 docs/、README、`.wao/decisions/` 或 `--ref-root` 指定的目录引用，或只有分支没有树且三处无转录）判定可以回收的，带 `--include <runId>` 重新生成计划。
-3. 执行：`npm run cli -- worktree reclaim --apply <plan.json> --expect-sha256 <hex> [--run-dir DIR]`。apply 重核仓库与计划绑定，一律用计划里的运行目录（不一致拒绝）；分支先进 bundle（完整历史，list-heads 含 tip）；树逐棵复核：嵌套项先重证范围（父树在册同仓、路径未变、无链接；旧形状不动）、内容指纹、逐成员现读转录后才摘，ref 比对后才删；删前对依赖被取代放行者按现状重证、其余已打包成员复核（裁决/线系/被取代三条都不满足才跳过：`delivery_packaged_undecided_now`；枚举不完整时计划不出删除项、执行跳过）；记录（计划副本、逐项结果、快照、bundle sha256）落 `<runs 同级>/runs-archive/<yyyy-mm>/worktree-reclaim-*/`，成败都落；记录写失败、目录缺失或删分支时登记读不出以非零退出码结束并列出已删部分。
+3. 执行：`npm run cli -- worktree reclaim --apply <plan.json> --expect-sha256 <hex> [--run-dir DIR]`。apply 重核仓库与计划绑定，一律用计划里的运行目录（不一致拒绝）；分支先进 bundle（完整历史，list-heads 含 tip）；树逐棵复核：嵌套项先重证范围（父树在册同仓、路径未变、无链接；旧形状不动）、内容指纹、逐成员现读转录后才摘，ref 比对后才删；删前对依赖被取代放行者按现状重证、其余已打包成员复核（裁决/线系/被取代三条都不满足才跳过：`delivery_packaged_undecided_now`；枚举不完整时计划不出删除项、执行跳过）；记录（计划副本、逐项结果、快照、bundle sha256）落 `<runs 同级>/runs-archive/<yyyy-mm>/worktree-reclaim-*/`，成败都落；计划中全部动作被跳过、记录写失败、目录缺失或删分支时登记读不出均以非零退出码结束并列出已删部分。
 
 清退范围：主检出与每个经核验的关联工作树（在册、同 common git dir、目录在、路径无链接/junction）下各自的 `.wao-worktrees/` 一级 `<runId>` 子目录；嵌套项在计划里记范围证明（父树、common git dir、目标真实路径）。
 
-一律保留的形态（闭集）：事实读不出或身份无法唯一判定；范围外路径（源工作树、关联工作树本身、符号链接/junction、外仓 worktree）；运行中（非终态/近期 worker 或 WAO 事件/新鲜心跳；Lead 的裁决、谱系关闭与收集不算）；交付未收口；复用线系未闭合（线系里已有采纳记录的除外）；未裁决（已打包未决——已被取代的祖先除外——或树脏）；头指针漂移；嵌套保留；别的未终态运行以它为工作目录（`occupied_by_other_run` 带占用者，判不了 `occupancy_unprovable`，apply 删前再查）；只读 run 留下的私有克隆（`private_clone`）。已并入 main 的分支不做引用检查（提交仍从 main 可达）。已裁决或线系已关的脏树删前存补丁与未忽略新文件的副本（记录的 `dirty/`），被忽略的文件不存，计划仍标"删除即丢弃未提交内容"；备份失败、超 256 MiB、树里有目录链接时保留。runs/ 转录不动——清扫走上方 prune --archive 通道。
+一律保留的形态（闭集）：事实读不出或身份无法唯一判定；范围外路径（源工作树、关联工作树本身、符号链接/junction、外仓 worktree）；运行中（非终态/近期 worker 或 WAO 事件/新鲜心跳；Lead 的裁决、谱系关闭与收集不算）；交付未收口；复用线系未闭合（线系里已有采纳记录的除外）；未裁决（已打包未决——已被取代的祖先除外——或树脏）；头指针漂移；嵌套保留；别的未终态运行以它为工作目录（`occupied_by_other_run` 带占用者，判不了 `occupancy_unprovable`，apply 删前再查）；只读 run 留下的私有克隆（`private_clone`）。已并入 main 的分支不做引用检查（提交仍从 main 可达）。已裁决或线系已关的脏树删前存补丁与未忽略新文件的副本（记录的 `dirty/`），被忽略的文件不存，计划仍标"删除即丢弃未提交内容"；备份失败、超 256 MiB、或树里有**受控/未忽略的目录链接**时保留——普通工作树内符合条件的 Git 忽略且未受控目录链接会列入计划并在执行时复核后单独摘除（不删目标目录；会审克隆仍按下方独立规则遇目录链接即保留）。runs/ 转录不动——清扫走上方 prune --archive 通道。
 
 ### 运行目录里的私有克隆
 
@@ -73,31 +73,31 @@ npm run cli -- runs lineage-close --run-id <id> --reason-file <f> [--apply]   # 
 
 后台运行用 `run --background`（派发后 CLI 立即返回，detached runner 托管）；停止一个运行用 `wao stop`（先读 `status` 拿 `observedSeq`）；runner 不在了的非终态运行用 `runs settle` 证明后由 Lead 决定续修（`resume`）还是重派。监督见[监督](supervise.md)。
 
-## Owner 本地只读看板
+## Owner 只读看板
 
-人类 Owner 可在任意目录打开本地只读网页，而不把完整 worker 活动灌入 Lead context。主用命令需一次性 `npm link`（步骤见 `AGENT_ONBOARDING.md` §4a；`npm link` 后全局 `wao` 的安装根解析见[安装与配置](install.md)的「安装本工具」）：
+人类 Owner 可在任意目录打开本机或同局域网只读网页，而不把完整 worker 活动灌入 Lead context。主用命令需一次性 `npm link`（`au` / `wao` 等价，步骤见 `AGENT_ONBOARDING.md` §4a；安装根解析见[安装与配置](install.md)「安装本工具」）：
 
 ```powershell
-wao dashboard                                       # 复用本运行目录的常驻实例，没有就拉起，然后打开浏览器
-wao dashboard --no-open                             # 只打印链接
-wao dashboard status                                # 查看实例；stop 停止，restart 重启
-wao dashboard --port 8123 [--run-dir DIR]           # 固定端口 / 自定义 run 目录
+au dashboard                                        # 复用或拉起常驻实例（默认本机免密 + 局域网口令/扫码），打开浏览器
+au dashboard --no-open                              # 不自动开浏览器，在终端打印地址、局域网口令与二维码
+au dashboard --local-only                           # 只监听 127.0.0.1（公共/不可信网络推荐；与 --lan-host 互斥）
+au dashboard --lan-host <IP>                        # 多网卡时指定展示与扫码 IP（仍监听 0.0.0.0；与 --local-only 互斥）
+au dashboard status                                 # 查看实例（不打印口令）；stop 停止，restart 重启并刷新口令
+au dashboard --port 8123 [--run-dir DIR]            # 固定端口 / 自定义 run 目录
 ```
 
 行为契约：
 
-- 每个运行目录一个常驻实例。`wao dashboard` 先核对已在跑的实例：协议、pid 与创建时间、端口归属、`/health` 的 nonce、运行目录，全对就复用；没有或确定已失效才拉起。命令随即退出，实例留在后台；不开机自启，不闲置退出。看板覆盖运行目录里的全部项目，打开落在"车道"页；`--cwd` 保留兼容，不再起作用；运行目录要已存在。
-- 经全局 `wao` 调用时，看板读取的 run 目录从受信安装根解析（见[安装与配置](install.md)「安装本工具」一节的受信安装根段），不会静默落到当前目录的 `runs/`；显式 `--run-dir` 照原样使用。
-- 打开的地址是 `http://127.0.0.1:<port>/v2/`（URL 只作为结构化 argv 交给系统默认处理器，不经 shell）。看板没有口令：本机任何浏览器（包括从没打开过、没有任何存储的）直接打开就看到数据，可以存书签（输 `localhost` 会跳到 `127.0.0.1`）；端口优先沿用上次的，端口真的变了就提示一句"端口变了，请用新地址"。`--no-open` 或打开失败时把地址打印一次。
-- `status` 打印 pid、端口、启动时间、协议、build 与健康。`stop` 请实例自己退出，10 秒没退出就如实报错，不强杀、不删记录。`restart` 确认旧实例退出后才拉起。实例运行的代码与当前不同时，`wao dashboard` 提示 restart。
-- 状态放在 `%LOCALAPPDATA%\wao\dashboard\`（Linux、macOS 为 `~/.wao-machine/dashboard/`）下，每个运行目录一个子目录，目录只许当前用户访问，核对不过就拒绝使用。
-- 已接受的本机暴露：同一台电脑上的其他账户与沙箱程序能读看板。看板只绑 `127.0.0.1`，但这不阻止同机的其他账户或程序访问它。
-- 旧版（v0.12.0 之前）用 `wao dashboard` 起的前台看板没有实例记录，新命令看不见也停不了它，关掉那个窗口即可。
-- `/` 与 `/index.html` 302 到 `/v2/`。`runs dashboard --web` 已退役：带 `--web` 时报固定文案并指向 `wao dashboard`；不带 `--web` 的文本仪表盘不变。
+- 每个运行目录一个常驻实例。`au dashboard` 先核对已在跑的实例（协议、pid、端口、`/health` nonce、运行目录与监听模式），全对就复用；模式不符（如原实例 `--local-only` 而本次要局域网）报 `mode_mismatch`，端口冲突报 `port_in_use`，需先 `restart` 切换。命令随即退出，实例留在后台；不开机自启，不闲置退出。`--cwd` 保留兼容，不再起作用；运行目录要已存在。
+- 经全局 `au`/`wao` 调用时，看板从受信安装根解析 `runs/`；显式 `--run-dir` 照原样使用。
+- **本机与局域网模式**：默认监听 `0.0.0.0`——本机浏览器开 `http://127.0.0.1:<port>/v2/` 免密直进、可存书签（`localhost` 跳 `127.0.0.1`）；同局域网设备用 `http://<局域网IP>:<port>/v2/` 或扫终端/看板右上角「连接」弹窗的 10 分钟一次性票据二维码，经 `POST /api/auth` 解锁（明文 HTTP，仅限可信局域网）。口令只在启动/重启的终端输出，不写入 `status` 输出——忘掉口令或要换模式运行 `au dashboard restart`；终端输出含口令时注意勿把口令贴进共享会话。端口优先沿用上次的，变化时提示。
+- `status` 打印 pid、端口、启动时间、协议、build、健康、监听模式与局域网地址。`stop` 请实例自退，10 秒未退如实报错，不强杀、不删记录。`restart` 确认旧实例退出后再拉起。代码版本变化时提示 `restart`。
+- 状态放在 `%LOCALAPPDATA%\wao\dashboard\`（Linux、macOS 为 `~/.wao-machine/dashboard/`），按运行目录分目录且仅当前用户可访问，核对不过即拒。
+- 同机暴露：本机其他账户与沙箱程序可经 `127.0.0.1` 无口令读取看板；不可信网络请用 `--local-only`。旧版（v0.12.0 之前）前台看板无实例记录，直接关窗口即可。`/` 与 `/index.html` 302 到 `/v2/`；`runs dashboard --web` 已退役。
 
-看板三页：车道、项目、历史，中英文。看板不催人："等主控处理"只列真在等主控收尾的事，主控已在处理的单列，已进默认分支但没记裁决的只在历史页；卡片上的状态文字说明原因。详情的动态、交付、任务书三个页签中，动态经 `/api/worker/stream` 实时接收新事件，连不上时退回 5 秒轮询。页面只调只读接口（清单见架构 §1 的可观测性条），不做语义进度判断。看板开着时（每页）每 10 分钟读各家额度（共用一份的车道合成一格；挂 `dispatchHold`/`hideOnDashboard` 的车道不读；读额度的花费见[车道](lanes.md)「registry 配置详解」）。
+看板三页：车道、项目、历史，中英文；详情的动态页签经 `/api/worker/stream` 实时推送（断连退回 5 秒轮询），运行中另展示当前动作（`liveAction`）。看板每 10 分钟读各家额度（共用池合并；`dispatchHold`/`hideOnDashboard` 不读）。
 
-安全边界：loopback + Host（每个请求）+ `Sec-Fetch-Site`（数据接口）+ GET-only、固定静态资源与 no-store/nosniff/no-referrer/严格 CSP/无 CORS opt-in、页面无 mutation 控件（不会 stop/retry/continue/repackage/decide，也不写 transcript、worktree 或配置）；没有口令，也不设 CORS 或回显客户端输入。动态文本先脱敏、清控制字符、限长；工作树外的路径不显示。分层合同见[架构](../02-architecture.md) §1 的可观测性条。
+安全边界：本机 loopback 免密、局域网走口令/`POST /api/auth` + 10 分钟一次性扫码票据（`--local-only` 仅监听 `127.0.0.1`）；所有请求校验 Host、数据接口校验 `Sec-Fetch-Site`、严格 CSP/no-store/nosniff/no-referrer/无 CORS；页面与接口零工作区写操作（不 stop/retry/continue/repackage/decide，不写 transcript/worktree/配置）。动态文本先脱敏、清控制字符、限长，不暴露工作树外路径。分层合同见[架构](../02-architecture.md) §1 可观测性条。
 
 ## worktree 清理失败（Permission denied）
 

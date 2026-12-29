@@ -111,8 +111,12 @@ async function waoHandoffCommand(args, config) {
   const waoDir = getWaoStateDir(cwd, { explicit: options.stateDir, configured: config.stateDir });
 
   if (sub === "write") {
-    if (!options.from || !options.to) throw new Error("wao handoff write requires --from and --to");
-    if (!options.summary) throw new Error("wao handoff write requires --summary");
+    if (typeof options.from !== "string" || !options.from.trim() || typeof options.to !== "string" || !options.to.trim()) {
+      throw new Error("wao handoff write requires --from and --to");
+    }
+    if (typeof options.summary !== "string" || !options.summary.trim()) {
+      throw new Error("wao handoff write requires --summary");
+    }
     const path = await writeHandoff(waoDir, {
       from: options.from,
       to: options.to,

@@ -665,10 +665,11 @@ function Invoke-WaoUninstall {
         }
     }
 
-    # 数据目录备份（transcript 是事实来源，默认绝不删除）：runs/ .wao/ config/agents.json
+    # 数据目录备份（transcript 是事实来源，默认绝不删除）：runs/ runs-archive/ .wao/ config/agents.json
     # 移动到 <Dest>-backup-<yyyyMMddHHmmss>\（同级，用户显式安装区内）。-Purge 跳过。
     $dataItems = @(
         (Join-Path $Dest 'runs'),
+        (Join-Path $Dest 'runs-archive'),
         (Join-Path $Dest '.wao'),
         (Join-Path $Dest 'config\agents.json')
     )

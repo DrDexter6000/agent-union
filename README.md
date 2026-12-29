@@ -34,21 +34,22 @@ Windows and Linux, no Docker · macOS experimental ([what runs where](#platform-
 Prerequisites, one line: Node 22, or 24 ≥ 24.23.0 · Git · at least one vendor harness you are already
 signed into on this machine (such as `claude` or `codex`).
 
-1. **Install.** Windows:
-   `powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1` (installs to `%USERPROFILE%\wao`;
-   other flags and the one-liner form: [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md) §4a).
-   Linux/macOS: download the script, read it, then run it —
+1. **Install.** Windows (one-liner; installs to `%USERPROFILE%\wao`, other flags in [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md) §4a):
+   `powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/DrDexter6000/agent-union/main/install.ps1 | iex"`.
+   Linux/macOS (download, inspect, then run):
    `curl -fsSL https://raw.githubusercontent.com/DrDexter6000/agent-union/main/install.sh -o /tmp/install.sh && less /tmp/install.sh && bash /tmp/install.sh`.
    By hand works too: `git clone` this repo, then `npm ci` inside the checkout.
 2. **Expose the CLI.** `npm link` in the checkout — you get both `au` and `wao` (same program; `wao`
    keeps its seat for compatibility).
-3. **Enable one lane.** `au onboarding --agent <lane> --apply` asks three questions and writes your
-   first lane into the worker registry.
+3. **Enable one lane.** `au onboarding --agent <lane> --apply` probes that harness and writes your
+   first lane into `config/agents.json` (when an agent installs for you via §4c, it asks three quick
+   routing questions first).
 4. **Check, then connect.** `au doctor` (advisory environment self-check), then
-   `au mcp bind --host <host>` to get the exact registration step for your MCP host.
+   `au mcp bind --host <host> --cwd <your-project>` (prints the exact MCP registration snippet; for
+   `codex`, writes `<your-project>/.codex/config.toml`).
 5. **First read-only canary.**
-   `au run <lane> --read-only --prompt "Read package.json and report the package name. One sentence."`
-   — an advisory observation run: no delivery, no writes.
+   `au run <lane> --read-only --cwd <your-project> --prompt "Read package.json and report the package name. One sentence."`
+   — an advisory read-only run in an isolated clone (no delivery; transcript recorded).
 
 The fuller path, and the *"one sentence, let your agent install it"* entry, live in
 [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md): §3 prerequisites, §4a install, §4b install the skill
@@ -58,12 +59,14 @@ host, §4f run a first read-only canary. (The full onboarding doc is currently i
 
 ### Trust, permissions, and uninstall — three lines
 
-- **Your OS user, your files.** Everything runs under your OS account, and edits land in an isolated
-  git worktree. That is change isolation, **not** an OS security sandbox.
+- **Your OS user, your files.** Everything runs under your OS account; delivery runs isolate edits
+  in a git worktree. That is change isolation, **not** an OS security sandbox.
 - **Code goes to the vendors you enable.** Files a worker reads are sent to that lane's model vendor.
-- **Clean exit anytime.** `powershell -NoProfile -File install.ps1 -Uninstall` (Windows) or
-  `bash install.sh --uninstall` (Linux/macOS) removes the install and keeps a data backup by default.
-  Boundaries in detail: [`docs/02-architecture.md`](docs/02-architecture.md) §2.5 & §4.6 and
+- **Clean exit anytime.** Stop any running dashboard (`au dashboard stop`), then uninstall from your
+  install folder (Windows: `powershell -NoProfile -ExecutionPolicy Bypass -File %USERPROFILE%\wao\install.ps1 -Uninstall`;
+  Linux/macOS: `bash ~/wao/install.sh --uninstall`) — backs up `runs/`, `runs-archive/`, `.wao/`,
+  and `config/agents.json` by default. Uninstall details: [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md)
+  §4a; security boundaries: [`docs/02-architecture.md`](docs/02-architecture.md) §2.5 & §4.6 and
   [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md) §6.
 
 ## How it compares, and when not to use it
@@ -93,7 +96,7 @@ isolation — this adds nothing for you.
 | **The right to speak up** | A delivery worker that hits a real conflict stops and asks. Your Lead answers, and it carries on. |
 | **The council** | `run_consult` asks several model families the same question. You get every answer in full, not blended into a summary. |
 | **The minutes** | Every run is written to a transcript. The transcript is what counts, not what any agent remembers. |
-| **The office** | Agent Union itself: an MCP server with 17 MCP tools, plus a CLI. It keeps watch, does the paperwork and shows you the books. It has no vote, and it never merges for you. |
+| **The office** | Agent Union itself: an MCP server with 17 MCP tools, plus a CLI. It keeps watch, does the paperwork and shows you the books. It has no vote, and it never merges automatically (changes land only when your Lead explicitly calls `runs delivery land`). |
 
 Yes, there is a constitution — [`docs/01-prd.md`](docs/01-prd.md), linked at the top of this page.
 
@@ -218,7 +221,9 @@ built-in browser: talk to your Lead on the left, see where the work stands on th
 - **History**: the past day, week or month, token usage included.
 
 Wide screens work too. Start it with `au dashboard` (without a global link: `npm run cli -- dashboard`)
-in the install folder, or ask your Lead.
+in the install folder, or ask your Lead. By default it opens password-free on `127.0.0.1` and shares
+read-only over LAN with a terminal passcode and a 10-minute one-time QR ticket; pass `--local-only`
+on untrusted networks (details: [`docs/usage/maintenance.md`](docs/usage/maintenance.md)).
 
 ![Sample data: the Lanes page on a wide screen, quota per subscription above, running tasks below](docs/assets/dashboard-wide-en.webp)
 
@@ -284,8 +289,8 @@ As of 2026-12-24:
 
 Agent Union is built for **one developer on their own machine**, not multi-tenant teams or untrusted sandboxes:
 
-- **Your OS user, your files.** Workers run under your OS account. Agent Union isolates edits in a git worktree, passes only each lane's allowlisted environment variables, and redacts known secrets from transcripts — it cannot stop a local process from reading other files your account can read. Preventing malicious writes is the job of each harness's own OS sandbox (such as Codex's `workspace-write`).
-- **Code goes to the vendors you enable.** Files a worker reads are sent to that lane's model vendor; use a local model if code must stay offline.
+- **Your OS user, your files.** Workers run under your OS account. For delivery runs, Agent Union isolates edits in a git worktree, passes only each lane's allowlisted environment variables, and redacts known secrets from transcripts — it cannot stop a local process from reading other files your account can read. Preventing malicious writes is the job of each harness's own OS sandbox (such as Codex's `workspace-write`).
+- **Code goes to the vendors you enable.** Files a worker reads are sent to that lane's model vendor; keep code offline if your policy forbids external model calls.
 - **Unattended runs.** Read [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md) §6 first (check `stopVerified`, watch `ALERTS.log`). Technical details: [`docs/02-architecture.md`](docs/02-architecture.md) §2.5 & §4.6.
 
 </details>

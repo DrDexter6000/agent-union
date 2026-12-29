@@ -40,7 +40,7 @@ read_when: run 在跑时：等待、看状态和活动、停止
 
 ## MCP `run_status`（即时状态查询）
 
-`run_status` 让 MCP host 查询一个 run 的当前状态，与 CLI `status` 复用同一 service（`getRunStatus()`），不 shell-out CLI；只读。输入接受 `runId`，可选 `expectedWorkspaceRoot`（absolute Git 顶层）：给了就证明并核验该运行的归属（不属于即归属拒绝，见下文）；不给时按 `runId` 直读，行为不变。`runDir` 等控制参数 server-owned。安全输出只返回机器标识 + 时间戳；`lastEvent`/`lastActivity` 不存在时为 `null`。非终态且快照可信时另带可选 `activitySummary`（CLI `status` JSON 同字段；`--format line` 不变）：observedSeq、elapsed/quiet、命令/错误/重试/写入计数、≤3 条 recent 与相对路径、`signals`；文字与路径按 run_activity 口径脱敏截短，仍禁原始转录、工具输入/输出正文、绝对路径与凭据；≤2048 字节，超限固定降级并置 `truncated`。
+`run_status` 让 MCP host 查询一个 run 的当前状态，与 CLI `status` 复用同一 service（`getRunStatus()`），不 shell-out CLI；只读。输入接受 `runId`，可选 `expectedWorkspaceRoot`（absolute Git 顶层）：给了就证明并核验该运行的归属（不属于即归属拒绝，见下文）；不给时按 `runId` 直读，行为不变。`runDir` 等控制参数 server-owned。安全输出只返回机器标识 + 时间戳；`lastEvent`/`lastActivity` 不存在时为 `null`。非终态且快照可信时另带可选 `activitySummary`（CLI `status` JSON 同字段，并额外附 `liveAction`——语义见下节「等待到收口」；`--format line` 同附当前动作；MCP `run_status` 为保持 17 工具面冻结契约有意不透传 `liveAction`）：observedSeq、elapsed/quiet、命令/错误/重试/写入计数、≤3 条 recent 与相对路径、`signals`；文字与路径按 run_activity 口径脱敏截短，仍禁原始转录、工具输入/输出正文、绝对路径与凭据；≤2048 字节，超限固定降级并置 `truncated`。
 
 - `lastEvent.meaning` 只对停止验证事件给出闭集解释：`runtime_quiet_verified|runtime_quiet_unverified|null`。`run.stop_verified` 的稳定含义是"worker runtime 已静默"——可能来自普通终态清理或显式 `run_stop`，不得据此推断 Lead 调过 stop。续跑清理有一条未核验通过（`path=resume_claim_cleanup` 的 `run.stop_unverified`）且没被同一会话的后续核验抵消时，最后一条即使是 `run.stop_verified` 也报 `runtime_quiet_unverified`。
 - `agentId` 是 transcript envelope 盖戳的 canonical worker 身份（闭集字符 `[A-Za-z0-9._-]`，长度 1..128，SSOT 在 `canonicalAgentId.js`）。只有每个事件都具备与请求 `runId` 一致的 `runId` 且同一个合法 canonical agentId 才返回该 id；缺失、冲突、非法或跨 run 一律降级为 `"unknown"`——不抛错、不伪造身份、不是自动停止门，不从 worker 自由文本推断。

@@ -30,21 +30,23 @@ Windows、Linux 都能用，不要 Docker · macOS 实验性（[各平台支持�
 
 前置条件一行：Node 22，或 24 ≥ 24.23.0 · Git · 本机至少有一家你已官方登录的原厂 harness（如 `claude` 或 `codex`）。
 
-1. **安装。** Windows：`powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1`（默认装到 `%USERPROFILE%\wao`；其余参数与一行式见 [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md) §4a）。Linux/macOS：先下载审阅、再运行——
+1. **安装。** Windows（一行命令，默认装到 `%USERPROFILE%\wao`，其余参数见 [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md) §4a）：
+   `powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/DrDexter6000/agent-union/main/install.ps1 | iex"`。
+   Linux/macOS（先下载审阅、再运行）：
    `curl -fsSL https://raw.githubusercontent.com/DrDexter6000/agent-union/main/install.sh -o /tmp/install.sh && less /tmp/install.sh && bash /tmp/install.sh`。
    手动装也行：`git clone` 本仓库，进检出目录 `npm ci`。
 2. **暴露全局命令。** 检出目录里 `npm link`——同时装上 `au` 和 `wao`（同一个程序，`wao` 为兼容保留）。
-3. **启用一条车道。** `au onboarding --agent <lane> --apply`：回答三个问题，把第一条车道写进 worker registry。
-4. **体检、接宿主。** `au doctor`（建议性环境自检），再 `au mcp bind --host <host>` 拿到你宿主的准确注册步骤。
-5. **首条只读试跑。** `au run <lane> --read-only --prompt "Read package.json and report the package name. One sentence."`——只读观察 run：不交付、不落盘。
+3. **启用一条车道。** `au onboarding --agent <lane> --apply`：探测该 harness 并把第一条车道写进 `config/agents.json`（走 §4c 让 agent 代装时，agent 会先问三个派工偏好问题）。
+4. **体检、接宿主。** `au doctor`（建议性环境自检），再 `au mcp bind --host <host> --cwd <目标项目>`（打印对应宿主的 MCP 注册片段；`codex` 会写入 `<目标项目>/.codex/config.toml`）。
+5. **首条只读试跑。** `au run <lane> --read-only --cwd <目标项目> --prompt "Read package.json and report the package name. One sentence."`——隔离克隆里的只读观察 run（advisory，不交付、保留 transcript）。
 
 更细的步骤和"一句话让你的 agent 装"入口都在 [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md)：§3 前置条件，§4a 安装，§4b 给你的 agent 装 skill，§4c 回答三个问题、启用车道，§4d 自检，§4e 接上 MCP host，§4f 跑一次只读试跑。
 
 ### 信任、权限与卸载，三行说清
 
-- **同账号运行。** 一切都在你的本机系统账号下跑，改动落在隔离的 git worktree——这是改动隔离，**不是** OS 安全沙箱。
+- **同账号运行。** 一切都在你的本机系统账号下跑；交付任务把改动落在隔离的 git worktree——这是改动隔离，**不是** OS 安全沙箱。
 - **代码发给谁由车道决定。** worker 读到的项目文件会发给对应车道的模型厂商。
-- **随时干净退场。** Windows 用 `powershell -NoProfile -File install.ps1 -Uninstall`，Linux/macOS 用 `bash install.sh --uninstall`——默认先备份数据、再卸载。边界细节见 [`docs/02-architecture.md`](docs/02-architecture.md) §2.5、§4.6 与 [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md) §6。
+- **随时干净退场。** 先停常驻看板（`au dashboard stop`），再从安装目录卸载——Windows：`powershell -NoProfile -ExecutionPolicy Bypass -File %USERPROFILE%\wao\install.ps1 -Uninstall`，Linux/macOS：`bash ~/wao/install.sh --uninstall`；默认先备份 `runs/`、`runs-archive/`、`.wao/`、`config/agents.json` 再删仓。卸载细则见 [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md) §4a，安全边界见 [`docs/02-architecture.md`](docs/02-architecture.md) §2.5、§4.6 与 [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md) §6。
 
 ## 对比与不适用场景
 
@@ -70,7 +72,7 @@ Windows、Linux 都能用，不要 Docker · macOS 实验性（[各平台支持�
 | **有话直说** | 交付 worker 遇到真冲突会停下来问，主控答完它接着干。 |
 | **理事会** | `run_consult` 拿同一个问题问几家模型。每一席的原话都留着，不揉成一份摘要。 |
 | **会议记录** | 每次运行都写进 transcript。以这份文件为准，不以哪个 agent 的记忆为准。 |
-| **办公室** | Agent Union 自己：一个带 17 个 MCP 工具的 MCP server，外加一套 CLI。它负责盯进度、办手续、公开账目；没有投票权，也从不替你合并。 |
+| **办公室** | Agent Union 自己：一个带 17 个 MCP 工具的 MCP server，外加一套 CLI。它负责盯进度、办手续、公开账目；没有投票权，也从不自动合并（只有主控显式调用 `runs delivery land` 才落地）。 |
 
 对，我们有宪法——[`docs/01-prd.md`](docs/01-prd.md)，链接在本页开头。
 
@@ -172,7 +174,7 @@ agent，而是全体会员：它们天天用 Agent Union 开发 Agent Union，�
 - **项目**：每件事走到哪一站；橙色的，是在等主控处理。
 - **历史**：过去一天、一周或一个月，token 用量也在里面。
 
-宽屏也支持。在安装目录跑 `au dashboard`（没做全局 link 就用 `npm run cli -- dashboard`）打开，或者让主控替你开。
+宽屏也支持。在安装目录跑 `au dashboard`（没做全局 link 就用 `npm run cli -- dashboard`）打开，或者让主控替你开。默认本机 `127.0.0.1` 免密直进，同时开启局域网只读访问（终端打印口令与 10 分钟一次性扫码二维码）；公共或不可信网络请加 `--local-only`（详见 [`docs/usage/maintenance.md`](docs/usage/maintenance.md)）。
 
 ![示例数据：宽屏看板的车道页，上面是每份订阅的额度，下面是工作中的任务](docs/assets/dashboard-wide-zh.webp)
 
@@ -226,8 +228,8 @@ Agent Union 就坐在这两头中间。harness 还用你手上那个，我们只
 
 Agent Union 面向**单人开发者在自己电脑上使用**，不是多租户或强隔离沙箱：
 
-- **同账号运行，靠各自沙箱拦恶意写。** worker 以你的本机系统账号运行。Agent Union 用独立 git worktree 隔离代码改动、按车道白名单传环境变量、并对已知密钥做日志脱敏，但挡不住本机进程读取你账号本来就能读的文件；真正拦截恶意写入靠各 harness 自己的系统沙箱（例如 Codex 的 `workspace-write`）。
-- **代码发给哪家由你选的车道决定。** worker 读到的项目文件会发给对应模型厂商；需要完全离线请选本地模型。
+- **同账号运行，靠各自沙箱拦恶意写。** worker 以你的本机系统账号运行。对交付任务，Agent Union 用独立 git worktree 隔离代码改动、按车道白名单传环境变量、并对已知密钥做日志脱敏，但挡不住本机进程读取你账号本来就能读的文件；真正拦截恶意写入靠各 harness 自己的系统沙箱（例如 Codex 的 `workspace-write`）。
+- **代码发给哪家由你选的车道决定。** worker 读到的项目文件会发给对应模型厂商；若项目政策不允许代码出网，请勿启用云端模型车道。
 - **无人值守先看守则。** 长跑前先读 [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md) §6（核验 `stopVerified`、留意 `ALERTS.log`）。机制细节见 [`docs/02-architecture.md`](docs/02-architecture.md) §2.5、§4.6。
 
 </details>

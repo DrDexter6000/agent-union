@@ -67,7 +67,7 @@
 adapters ──→ application ──→ core ──→ backends ──→ shared（最底层）
 ```
 
-- **adapters**（所有外部面/入口）：`src/mcp/**`、`src/commands/**`、`src/cli.js`、`src/ownerDashboardServer.js`（第三个网络面：loopback HTTP 观察边界）、`src/backgroundRunner.js`、`src/runnerBroker.js`。
+- **adapters**（所有外部面/入口）：`src/mcp/**`、`src/commands/**`、`src/cli.js`、`src/ownerDashboardServer.js`（第三个网络面：只读 HTTP 观察边界，库默认 loopback，CLI 默认 `0.0.0.0`）、`src/backgroundRunner.js`、`src/runnerBroker.js`。
 - **application**（Lead use-case 服务层）：`src/application/**` 中不在 shared/core 成员例外清单内者。
 - **core**（生命周期与真值）：`src/transcript.js`、`src/runManager.js` 与 `src/run/`、`src/delivery.js`、`src/registry.js` 及 `src/` 顶层其余非 adapter 非 shared 文件（含转录分桶路径权威 `src/projectBuckets.js`——新 run 写 `runs/projects/<slug>/<runId>.jsonl`，旧平铺只读兼容，定位一律经其三级解析链；与 transcript.js 同层=路径权威对）（diagnosis/isolation/scorecard/alerts/metrics/frictionLog 等）。
 - **backends**：`src/backends/**`（runtime 适配与 parsers）。
@@ -119,7 +119,7 @@ adapters ──→ application ──→ core ──→ backends ──→ share
 ### 1.3 读面与纠偏的应用服务
 
 - **只读 run 声明（advisory，无硬门）**：`run_dispatch` 顶层 `readOnly:true` / CLI `run --read-only` 是 Lead 的**声明**而非门——链路"声明 → 强制隔离 → 观察"。`runDispatch.js` 与 `RunManager.start` 双层拒绝 `readOnly × delivery`（`read_only_delivery_conflict`）；强制 ephemeral 隔离（覆盖 isolate flag；非复用轮是源仓私有克隆，只隔离默认工作目录，显式写源仓路径挡不住；§4.3①），复用轮在 `<runDir>/.lead-workspace/clones/` 的按代私有克隆里跑（§4.10）；非复用轮建树失败 fail-closed（typed `read_only_worktree_required`，不降级原 cwd），start 恰一次写 `run.read_only_declared`（空 payload，幂等 append 唯一写入点）。`composeReadOnlyExecutionContract` 前置进 `task.roleContract`：start/resume 同拼法；resume 只认本 run 绑定声明事件，不支持 `supportsRoleContract` 的 backend fail closed，只读 resume 在 `run.started` 记下的隔离树里执行；合同不进 `rolePin.sha256` 或复用角色哈希。`runReadOnlyObservation.js` 在同一快照投影 `readOnlyObservation`（闭集 `no_writes_observed | writes_observed | unknown`，`source:"transcript_file_events"`，`observedFileCount`/`writtenPaths`（脱敏 repo-relative，≤25）/`writtenPathCount`/`writtenPathsTruncated`）；权威 = 各恰一条绑定 `run.started`（绝对 worktreePath）与声明事件；不可求值/缺失/歧义 → `unknown`（fail-closed）。**诚实口径与 Owner 约束**：报当前快照；`no_writes_observed` 是"未观察到写"；`complete:true` 仅终态且全部可求值；越界写不停止、不失败、不改写自然终态——纯 advisory，终审归 Lead。未声明 run 输出字节不变；细节见 `docs/usage/supervise.md`。
-- **可观测性**两个消费者面共用同一事实投影：`runActivity.js` 单快照读取并做 workspace/runId 绑定，`runActivityProjection.js` 负责七类活动事件、脱敏、控制字符清洗、有界 excerpt 与冻结 cursor；MCP `run_activity` 用紧凑 Lead 页面。`ownerDashboardServer.js` 是独立观察边界：只绑 `127.0.0.1`，核对 Host 与数据接口 `Sec-Fetch-Site`（无口令，同机其他账户可读），严格 GET/query/CSP/no-store，只复用上述 services；`wao dashboard` 找或拉起本运行目录常驻实例（`status`/`stop`/`restart`），服务 `/v2` 静态 UI（`/` 302 到 `/v2/`；旧界面退役）。`ownerReadModel.js` 每 5 秒刷新，`ownerAttention.js` 从同一快照推导事项，供 `/api/overview|workers|attention|worker*|artifact|period`（含 `worker/stream`）与 `/api/quota`（车道页额度）。额度读数全机共用快照 `.wao/runs/quota/snapshot.json`（见 `quotaSnapshot.js`）。Owner 页面只读，不直接解析 JSONL，合同见 `docs/usage.md`。看板速度：读模型按 basis 累计 `modelRequests`；`/api/period` 按车道×basis 给 speed（总输出÷总时长，decode/step 分开；旧转录 turn 忽略）；`/api/worker` 给近 5 分钟 tokensPerSec（按 `endedAtMs`，非 ts）；均排除 `generationMs<=0`，页面取 decode→step 带 basis。`runScopeObservation.js` 投影 `scopeObservation`（闭集 `within_declared_paths | outside_declared_paths | unknown`，`source:"transcript_file_events"`，`observedFileCount`/`outsidePaths`（脱敏 repo-relative，≤25）/`outsidePathCount`/`outsidePathsTruncated`）：`complete:true` = 快照终态且每条确认 `file_written` 在恰好一个有效合同权威（绑定 runId 的 `run.started` 绝对 worktreePath + 非空合法 `delivery.allowedPaths`）下可求值；不证明完整性、语义、验证或验收，也不表示仍在运行。运行中按当前快照报 `within_declared_paths`/`outside_declared_paths`（`complete:false`）；权威缺失、歧义、畸形或路径不可求值 → `unknown`。Windows containment 按平台大小写折叠，输出先 exact-secret 脱敏再 bound。
+- **可观测性**两个消费者面共用同一事实投影：`runActivity.js` 单快照读取并做 workspace/runId 绑定，`runActivityProjection.js` 负责七类活动事件、脱敏、控制字符清洗、有界 excerpt 与冻结 cursor；MCP `run_activity` 用紧凑 Lead 页面。`ownerDashboardServer.js` 是独立只读观察边界：库默认 `127.0.0.1` 无口令；CLI `wao dashboard` 默认 `0.0.0.0`（本机免密，局域网明文 HTTP 须口令或 10 分钟一次性扫码票据经 `POST /api/auth` 解锁，`--local-only` 退回 `127.0.0.1`，`--lan-host` 选展示网卡），核对 Host 与 `Sec-Fetch-Site`、严格 CSP/no-store/零工作区写入，只复用上述 services；命令与运维细则见 `docs/usage/maintenance.md`。`ownerReadModel.js` 每 5 秒刷新并由 `ownerAttention.js` 推导事项，供 `/api/*` 与 `/api/quota`（全机额度快照 `.wao/runs/quota/snapshot.json`）；速度口径按 basis 累计（总输出÷总时长，近 5 分钟按 `endedAtMs`，排除 `generationMs<=0`）。`runScopeObservation.js` 投影 `scopeObservation`（闭集 `within_declared_paths | outside_declared_paths | unknown`，`source:"transcript_file_events"`，`observedFileCount`/`outsidePaths`（脱敏 repo-relative，≤25）/`outsidePathCount`/`outsidePathsTruncated`）：`complete:true` = 快照终态且每条确认 `file_written` 在恰好一个有效合同权威（绑定 runId 的 `run.started` 绝对 worktreePath + 非空合法 `delivery.allowedPaths`）下可求值；不证明完整性、语义、验证或验收，也不表示仍在运行。运行中按当前快照报 `within_declared_paths`/`outside_declared_paths`（`complete:false`）；权威缺失、歧义、畸形或路径不可求值 → `unknown`。Windows containment 按平台大小写折叠，输出先 exact-secret 脱敏再 bound。
 - **运行中显式纠正**：`runCorrection.js` 是 workspace-bound application service，也是唯一纠偏入口。在途通道是内部事实：派发服务按后端 `supportsInFlightCorrection` 推导 `correctable`，写进 `run.background_submitted.correctable`（旧运行无此事实=无通道；resume 从它恢复，恢复不了就拒绝续跑）。有通道时 `run_correct` 以 bounded `correctionId` + prompt 把 Lead 明确指令追加到原 run，由 runner 串行 claim 送入同一 provider 进程；无通道时 Lead 可显式 `stopThenContinue:true` + `observedSeq`：先做与 `run_continue` 同一份只读预检（不停），再 `run_stop`，最后走原 `run_continue` 完整复验（已停未续如实回报）。requested/claimed/delivered/delivery_failed/rejected 是转录事实；queued≠delivered≠executed。不换 worktree、不扩大 delivery contract、不自动 stop/retry/accept；语义归 Lead。
 - **submitted-stage 与 Owner 详情**：`runStageProjection.js` 从单 run 快照投影 `accepted | spawned | active | terminal | unknown` 事实阶段，只由 durable submitted/started/activity/terminal facts 建立，不预测进度、不判断产品语义。Owner 看板（`/v2`）用读模型阶段投影把未进入 active 的运行显示为 Starting；侧栏异步响应按选择代次丢弃迟到答案。
 ### 1.4 其余要点：工具面冻结、结果自描述、三钟分离、恢复与边界
@@ -503,7 +503,7 @@ WAO 的两种进程形态（前台 CLI 与 detached runner）共用同一 RunMan
 
 **DeliveryRef v1**：`{ schemaVersion:1, kind:"git_commit", runId, baseCommit（full hash）, deliveryCommit（null = proposed，打包后 full hash）, branch:"wao/run_...", worktreePath（解析后的绝对路径）, changedFiles[]（仓库相对路径，unique、字典序）, verification:{ status:"pending"|"passed"|"failed"|"unavailable"（初始 pending）, commands[]（无可跑验证时为 `[]` 并同时带 unavailableReason；请求规格里两者二选一）, 可选 append-only：setupCommands[]（Lead 环境准备，先于 commands）、setupResults[]（每条 setup 的安全事实）、environment:{tempPerAttempt}（布尔、无路径）、failedPhase?:"setup"|"assertion"（failed 时）、verificationTimeoutMs?（每命令预算） }, acceptance:{ status:"pending"|"accepted"|"rejected"（初始 pending）, reviewerType:"lead_agent" }, integration:{ status:"pending"|"integrated", targetCommit }（初始 `{status:"pending", targetCommit:null}`） }`。
 
-**写入边界**：delivery execution contract 把 process cwd / `WAO_TARGET_CWD` 声明为唯一授权 workspace。RunManager 对 `write_intent` 与已确认 `file_written` 原始路径做词法 + realpath 边界判断（解析 junction/symlink；win32 先归一 MSYS 盘符）。Write/Edit/MultiEdit 先产生带 opaque `toolCallId` 的 `write_intent`（写入完成前发；kimi 只从在途帧发；claude-code 缺 id、重复或超帽时照发但不记 `tracked`，按无法关联处理），匹配的成功结果才确认 `file_written`（路径：kimi/zcode/codex 取完成帧，claude-code/deepseek 取意图）；run 完成时仍有未确认意图也 fail closed。越界、无法关联或无法证明在 worktree 内 → `run.isolation_violation(code=workdir_escape)`，packaging 前转 failed。物理位置无法证明时短暂重试（最多 3 次），`physical_outside` 同样复核（越界不降级），仍不能证明则附闭集 `errorCode`、闭集外原码与相对路径；写后目标 ENOENT（放行都须 `lstat` 真缺失非悬空链接）：可确认 `toolCallId` 有同 id 树内意图、原文按 worktree 内规范路径比对一致（容相对/绝对）放行一次；无此 id 须直接父目录为树内现存目录（不爬祖先、不改判越界），但难区分临时文件与树外链接写后即删（防恶意写归 OS 沙箱）。越界另附闭集 `destination` 与脱敏上报路径、解析落点、最后 realpath 的物理落点与物理越界层级；诊断与看板显示。落点与上报路径走同一脱敏：遮盖已知值与支持的凭据形状、折叠当前用户主目录、转义控制字符并限 300 字符；其他用户名、主机名、业务目录名可能保留。该机制不解析命令文本，也不等同于 OS filesystem sandbox；backend 未报告的写入只能靠后续 artifact proof 发现。`enforcesWriteSandbox` 车道（codex）每次调用显式 workspace-write：可写面 = 工作目录 + 系统临时目录，活体证据 `sandboxEnforcement`。后端可声明 `deliveryContractSupplement` 追加合同条款（codex：可读取本轮生图缓存并拷进授权路径），start/resume 同样附上。
+**写入边界**：delivery execution contract 把 process cwd / `WAO_TARGET_CWD` 声明为唯一授权 workspace。RunManager 对 `write_intent` 与已确认 `file_written` 原始路径做词法 + realpath 边界判断（解析 junction/symlink；win32 先归一 MSYS 盘符）。Write/Edit/MultiEdit 先产生带 opaque `toolCallId` 的 `write_intent`（写入完成前发；kimi 只从在途帧发；claude-code 缺 id、重复或超帽时照发但不记 `tracked`，按无法关联处理），匹配的成功结果才确认 `file_written`（路径：kimi/zcode/codex 取完成帧，claude-code/deepseek 取意图）；run 完成时仍有未确认意图也 fail closed。越界、无法关联或无法证明在 worktree 内 → `run.isolation_violation(code=workdir_escape)`，packaging 前转 failed。物理位置无法证明时短暂重试（最多 3 次），`physical_outside` 同样复核（越界不降级），仍不能证明则附闭集 `errorCode`、闭集外原码与相对路径；含 `..` 的写路径要求折叠后词法路径与逐段展开链接后的物理路径双过；写后目标 ENOENT（放行均须 `lstat` 真缺失非悬空链接，且路径本身不越界）：带可确认 `toolCallId` 时须命中同 id 树内意图且规范路径一致（容相对/绝对）才放行一次，匹配不到不得退回无 id 兜底；无此 id 须直接父目录为树内现存目录（不爬祖先、不改判越界），但难区分临时文件与树外链接写后即删（防恶意写归 OS 沙箱）。越界另附闭集 `destination` 与脱敏上报路径、解析落点、最后 realpath 的物理落点与物理越界层级；诊断与看板显示。落点与上报路径走同一脱敏：遮盖已知值与支持的凭据形状、折叠当前用户主目录、转义控制字符并限 300 字符；其他用户名、主机名、业务目录名可能保留。该机制不解析命令文本，也不等同于 OS filesystem sandbox；backend 未报告的写入只能靠后续 artifact proof 发现。`enforcesWriteSandbox` 车道（codex）每次调用显式 workspace-write：可写面 = 工作目录 + 系统临时目录，活体证据 `sandboxEnforcement`。后端可声明 `deliveryContractSupplement` 追加合同条款（codex：可读取本轮生图缓存并拷进授权路径），start/resume 同样附上。
 
 **worker 可见的授权清单**：`composeDeliveryExecutionContract({allowedPaths})`（`src/application/roleContract.js`）把 AUTHORIZED WORK SCOPE 块附加到 delivery execution contract——单行 `AUTHORIZED_PATHS_JSON`（`encodeAuthorizedPathsJson` 转义行分隔符与 DEL/C1，恒为一行，路径伪造不了合同字段）逐字节声明精确写路径契约（segment-boundary 大小写敏感匹配 + 越界或需 Lead 决定时停手上报，收口为 `worker_question`，见[交付手册](usage/delivery.md)）。块只声明 scope，不替换或放松 packaging containment。合同还固定声明：工具写入（含临时文件、探针、scratch，scratch 放 `.wao/runs/`——预建、`.git/info/exclude` 已排除）只落在授权 workspace 内、其余写手段不豁免（测试命令在系统临时目录下建的仓库与文件除外）；不读凭据与密钥库、不枚举环境变量（可用变量并报告是否设置）；已启动的命令、子代理与后台任务收齐输出与退出状态、停掉自起进程后再作答，停进程只经启动它的工具或确切 pid，不按模式匹配（runner 命令行带 run id）。续修轮：claude-code 与 codex 的会话级通道续接时不采用新值，二者声明 `resumeKeepsSessionInstructions`，由 `ProcessBackend` 把本轮 roleContract 以 `[WAO control plane]` 开头重述在提示词前，放宽的 allowedPaths 才到得了 worker；首轮交付合同（带授权清单时）与只读合同末行预先写明该重述来自同一控制面、替换此前各份（codex 不让用户消息改写 developer 级指令，没有这句会拒收），只读合同那句还写明不带只读合同的重述当轮不再只读（同一角色先只读、后普通派发会复用原会话）；`prompt.sent` 仍只记 Lead 的提示词。
 
@@ -639,7 +639,9 @@ author + committer 身份的比较只有一处（`assertWaoIdentityFields`）：
 
 ### 4.9 Lead Acceptance Record
 
-**公开 CLI**：`runs delivery` 只读查询 / `--accept | --reject` / bounded wait / `review` / `reverify` 子命令；参数与输出形状见 `docs/usage/delivery.md` 与生成层 `docs/surface/`，本节只定义验收决策合同。
+**公开 CLI**：`runs delivery` 只读查询 / `--accept | --reject` / bounded wait / `review` / `reverify` / `land` 子命令；参数与输出形状见 `docs/usage/delivery.md` 与生成层 `docs/surface/`，本节只定义验收决策与显式落地合同。
+
+**显式落地（`runs delivery land`）**：Lead 显式触发（绝不自动合并），要求已接受、已收口、有效验证通过或无可跑验证且工件可证；Git plumbing 无副作用预演，异常/冲突/父子序不符拒绝零残留；默认只暂存，传消息提交并加采纳 trailer，已落地幂等；不推送、不改转录（细则见 `docs/usage/delivery.md`）。
 
 **只读查询**返回从 transcript 重建的结构化视图：runId、终态、最新 DeliveryRef、verification 状态/failureCode、acceptance 状态与已有决策事件。Transcript 是 SSOT，不建额外 current-state 文件。
 
@@ -706,13 +708,13 @@ author + committer 身份的比较只有一处（`assertWaoIdentityFields`）：
 
 **routing-request truth**：`run_dispatch` 输出闭集 `providerSessionRouting`（`not_used|first_turn_requested|resume_requested`），仅由本次选定的 `routing.turn` 派生（first→`first_turn_requested`、resume→`resume_requested`，其余与 `accepted:false` 恒 `not_used`），是**路由请求**真相、**不是** provider 会话成功证明；绝不暴露 routing mode、opaque uuid、Lead id、workspace、argv 或 provider payload，是否真 resume 看后续传输/终态证据。闭集由 `runDispatch.js` 的 `PROVIDER_SESSION_ROUTING` SSOT 派生，MCP `z.enum` 直接引用，越界值折叠为固定 dispatch error。
 
-**CLI 行为**：CLI 是一次性进程，无稳定 Lead 会话，因此 CLI 派发可复用专家时一律走 `first`（一次性 leadSession → 唯一 key、无历史 → 首轮）。MCP server 是唯一提供稳定 Lead 会话的调用方。
+- **CLI 行为**：CLI 是一次性进程，无稳定 Lead 会话，派发可复用专家一律走 `first`；MCP server 是唯一提供稳定 Lead 会话的调用方。
 
 ---
 
 ## 5. 多步编排
 
-WAO 不提供 DAG 执行或"预先声明、由控制面推进"的多步计划（原 workflow/DAG 层已退役；读侧仍识别旧 `wf_*` 转录）。多步编排由 Lead 组合原语：consult 做并行研究与核验（`run_consult`）；带交付规格的派发做实现加验证（`run_dispatch` + 验证、会审、裁定）；`run_continue` / `run_correct` 做续接与纠偏。验收与语义决策始终归 Lead。重复流水线在宿主侧写脚本，不在控制面再建状态机；"A 跑完自动接 B"由宿主定时唤醒 Lead 决定（不变量 4）。
+WAO 不提供 DAG 执行或控制面推进的多步计划（原 workflow/DAG 已退役；读侧仍识别旧 `wf_*` 转录）。多步编排由 Lead 组合原语：`run_consult` 做并行研究与核验，`run_dispatch`（带交付规格）做实现与验证，`run_continue` / `run_correct` 做续接与纠偏；验收与语义决策归 Lead，重复流水线由宿主编排（不变量 4）。
 
 **Lead Playbook Catalog（只读、不执行）**：`playbooks/lead/*.json` 是可选 Lead 决策脚手架（evidence gate、adaptation point，由 Lead 保留/跳过/修改），经 MCP resources `wao://playbooks`/`wao://playbooks/{id}` 与 CLI 只读消费，SSOT 在 `src/application/playbookCatalog.js`。Catalog 不派发、不执行、不推进 phase、不验收。
 
@@ -744,7 +746,7 @@ aggregateSummary(runs, runIds = null)        // 跨 run：{ totalRuns, byState, 
 
 ### 6.3 diagnosis（只给证据）
 
-`src/diagnosis.js` 的 `diagnoseFailure` 只输出事实证据（`{ category, code, evidence }`），不给处方：retry、换 worker、接管或放弃都由 Lead 定。类别闭集 `DIAGNOSIS_CATEGORIES` 与码闭集 `DIAGNOSIS_CODES` 的权威在该文件（MCP schema 从中派生）；`provider_capacity`（终态的限流、配额耗尽与上游满载）与 `no_effect`（有活动无产出）是不同类别。码表与读法见 `docs/usage/results.md`「MCP `run_diagnose`」。
+`src/diagnosis.js` 的 `diagnoseFailure` 只输出事实证据（`{ category, code, evidence }`），不给处方（类别/码闭集权威 `DIAGNOSIS_CATEGORIES` / `DIAGNOSIS_CODES`，MCP schema 从中派生；`provider_capacity` 与 `no_effect` 区分）；码表与读法见 `docs/usage/results.md`「MCP `run_diagnose`」。
 
 ---
 
@@ -755,7 +757,7 @@ aggregateSummary(runs, runIds = null)        // 跨 run：{ totalRuns, byState, 
 边界规则（现状）：
 - 运行时差异留在 backend/parser 后（不变量 3），共享编排不按 runtime 分支。backend 名以带引号字面量出现在 `src/` 的每个消费点，由 `test/isolation-infra/backendSwitchCensus.test.js` 逐文件普查（`factory.js`/`registry.js` 另走全集检查）；新消费点要么登记轴向意图，要么改走 SSOT；`diagnosis.js` 按各 runtime 报错文案分类，不在普查范围。
 - 状态定义与终态仲裁（`transitionState`，first-terminal-wins）在 `src/transcript.js`；`runManager` 与 `runStop`/`runSettle`/`runDispatch`/`backgroundRunner` 都经它转状态（§4.1）。
-- 隔离按维度分处（§4.3）：文件维（worktree/私有克隆）在 `src/isolation.js`；进程维靠 Node Job Object + stop 时 `taskkill /T /F`（`runStop.js`），不在 `isolation.js`。
+- 隔离按维度分处（§4.3）：文件维在 `src/isolation.js`，进程维靠 Node Job Object + stop 击杀（`runStop.js`）。
 - CLI/MCP adapter 委托共享 application service，业务规则只写一次；非 use-case 编排在 `src/commands/*.js`（§1）。
 
 ---

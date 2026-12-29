@@ -264,8 +264,8 @@ if (out.length) process.stdout.write(out[out.length - 1].tag);
 # ── 已有目录分流 + 全量 clone ────────────────────────────────────────────────
 
 # origin 归一化后必须指向本仓：https / ssh / git@ 形态与可选 .git 后缀都认；
-# 只认 DrDexter6000/agent-union 与 DrDexter6000/windows-agent-orchestrator-poc 两个
-# 仓名（改名前的安装 origin 还是旧地址，GitHub 会转到新地址，算同一仓库；
+# 认 DrDexter6000/agent-union、改名前旧名 DrDexter6000/windows-agent-orchestrator
+# 及历史仓名 DrDexter6000/windows-agent-orchestrator-poc（GitHub 自动跳转，算同一仓库；
 # 比较前先去空白/去 .git 后缀并整体小写化）。
 origin_is_wao() {
     local u="${1:-}"
@@ -274,7 +274,7 @@ origin_is_wao() {
     u="${u%.git}"
     u="$(printf '%s' "$u" | tr '[:upper:]' '[:lower:]')"
     case "$u" in
-        *drdexter6000/agent-union | *drdexter6000/windows-agent-orchestrator-poc)
+        *drdexter6000/agent-union | *drdexter6000/windows-agent-orchestrator | *drdexter6000/windows-agent-orchestrator-poc)
             return 0
             ;;
         *)
@@ -526,11 +526,14 @@ install_flow() {
 
 # ── --uninstall（默认备份后删；--purge 跳过备份）─────────────────────────────
 backup_then_delete() {
-    # 数据目录备份（transcript 是事实来源，默认绝不删除）：runs/ .wao/ config/agents.json
+    # 数据目录备份（transcript 是事实来源，默认绝不删除）：runs/ runs-archive/ .wao/ config/agents.json
     # 移动到 <dest>-backup-<时间戳>/（同级，用户显式安装区内）。--purge 跳过。
     local items=()
     if [ -e "$DEST/runs" ]; then
         items+=("$DEST/runs")
+    fi
+    if [ -e "$DEST/runs-archive" ]; then
+        items+=("$DEST/runs-archive")
     fi
     if [ -e "$DEST/.wao" ]; then
         items+=("$DEST/.wao")

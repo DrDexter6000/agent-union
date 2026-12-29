@@ -91,7 +91,8 @@ test("install.sh 静态不变量：无 sudo / 无 shell rc 字面量 / 无 sort 
   assert.ok(!raw.includes("sort -V"), "install.sh 不得使用 sort -V（BSD sort 不兼容，会静默回退 main）");
   assert.match(raw, /skill unlink --all --apply/, "卸载删仓前必须先 skill unlink --all --apply");
   assert.match(raw, /DrDexter6000\/agent-union/, "origin 应接受新仓名 agent-union");
-  assert.match(raw, /DrDexter6000\/windows-agent-orchestrator-poc/, "origin 应接受旧仓名 windows-agent-orchestrator-poc");
+  assert.match(raw, /DrDexter6000\/windows-agent-orchestrator(?!-poc)/, "origin 应接受改名前旧仓名 windows-agent-orchestrator");
+  assert.match(raw, /DrDexter6000\/windows-agent-orchestrator-poc/, "origin 应接受历史仓名 windows-agent-orchestrator-poc");
 });
 
 test("install.sh 静态不变量：可执行行不出现 npm link（结尾提示与帮助文案不算执行体）", () => {

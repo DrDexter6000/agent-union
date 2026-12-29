@@ -216,7 +216,7 @@ const LAN_INFO_UNAVAILABLE_NOTICE = "⚠ 局域网连接信息暂时读不到；
 const LOCAL_ONLY_NOTICE = "本机模式（--local-only）：看板只监听 127.0.0.1，局域网无法访问。";
 /** 二维码批：扫码直达的提示与终端不支持时的降级提示（只对真 TTY 说，管道保持干净）。 */
 const LAN_QR_NOTICE = "手机扫码直达看板；码里是一次性票据，10 分钟内有效。";
-const LAN_QR_FALLBACK_NOTICE = "当前终端宽度/环境不支持二维码，可在桌面看板右上角 ⋯ 菜单扫码，或手动输入上方网址与口令。";
+const LAN_QR_FALLBACK_NOTICE = "当前终端宽度/环境不支持二维码，可在桌面看板右上角「连接」按钮扫码，或手动输入上方网址与口令。";
 
 /**
  * 二维码批：把扫码二维码打到终端（每行一次 log）。一次性票据只编码进二维码，
