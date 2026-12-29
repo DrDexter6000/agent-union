@@ -2,7 +2,7 @@
 
 # Agent Union
 
-[![version](https://img.shields.io/badge/version-v0.19.0-2f2f2f?style=flat-square)](docs/changelog-2026-12-24-v0.19.0.md)
+[![version](https://img.shields.io/badge/version-v0.20.0-2f2f2f?style=flat-square)](docs/changelog-2026-12-29-v0.20.0.md)
 [![license](https://img.shields.io/badge/license-Apache--2.0-2f2f2f?style=flat-square)](LICENSE)
 [![commits](https://img.shields.io/github/commit-activity/t/DrDexter6000/agent-union?style=flat-square&color=2f2f2f)](https://github.com/DrDexter6000/agent-union/commits/main)
 [![last commit](https://img.shields.io/github/last-commit/DrDexter6000/agent-union?style=flat-square&color=2f2f2f)](https://github.com/DrDexter6000/agent-union/commits/main)
@@ -116,21 +116,21 @@ Google Antigravity CLI。共支持 7 个 backend 适配器。
 |---|---|---|---|
 | glm-flash | GLM-5.3-Flash | ZCode 4.2.1 | Windows, Linux |
 | glm-pro | GLM-5.4 | ZCode 4.2.1 | Windows, Linux |
-| kimi | k3.1-pro | Kimi Code 2.10.2 | Windows, Linux |
-| kimi-flash | k3.2-flash | Kimi Code 2.10.2 | Windows, Linux |
-| astra | gpt-6.3-astra | Codex CLI 0.179.0 | Windows, Linux |
-| sol | gpt-6.2-sol | Codex CLI 0.179.0 | Windows, Linux |
+| kimi | k3.1-pro | Kimi Code 2.11.1 | Windows, Linux |
+| kimi-flash | k3.2-flash | Kimi Code 2.11.1 | Windows, Linux |
+| astra | gpt-6.3-astra | Codex CLI 0.180.0 | Windows, Linux |
+| sol | gpt-6.2-sol | Codex CLI 0.180.0 | Windows, Linux |
 | deepseek-pro | deepseek-v4-pro | dsh 0.2.2-rc.5 | Windows, Linux |
 | deepseek-flash | deepseek-flash | dsh 0.2.2-rc.5 | Windows, Linux |
 | opus | claude-opus-5-6 | Claude Code 2.1.356 | Windows, Linux |
 | fable | claude-fable-5-2 | Claude Code 2.1.356 | Windows, Linux |
 | sonnet | claude-sonnet-5-6 | Claude Code 2.1.356 | Windows, Linux |
 | minimax | MiniMax-M4 | MiniMax Code 0.8.7 | Windows, Linux |
-| carbon | gemini-4-carbon | Antigravity CLI 1.6.2 | Windows, Linux |
-| neon | gemini-4-neon | Antigravity CLI 1.6.2 | Windows, Linux |
-| helium | gemini-helium | Antigravity CLI 1.6.2 | Windows, Linux |
-| sonnet-agy | claude-sonnet-5-5 | Antigravity CLI 1.6.2 | Windows, Linux |
-| opus-agy | claude-opus-5-5 | Antigravity CLI 1.6.2 | Windows, Linux |
+| carbon | gemini-4-carbon | Antigravity CLI 1.6.4 | Windows, Linux |
+| neon | gemini-4-neon | Antigravity CLI 1.6.4 | Windows, Linux |
+| helium | gemini-helium | Antigravity CLI 1.6.4 | Windows, Linux |
+| sonnet-agy | claude-sonnet-5-5 | Antigravity CLI 1.6.4 | Windows, Linux |
+| opus-agy | claude-opus-5-5 | Antigravity CLI 1.6.4 | Windows, Linux |
 
 </details>
 <!-- lanes:end -->
@@ -200,19 +200,19 @@ Agent Union 就坐在这两头中间。harness 还用你手上那个，我们只
 
 我原来用的编排工具是个重型独立程序：不但要我搬进它的界面、学它的操作流程，还把状态机写在提示词里，一次升级就整个塌了。2026 年 6 月我开始找替代，想要的是能补充宿主、而不是取代宿主的一层。没找到，于是自己动手，6 月 29 日公开仓库有了第一个提交。
 
-到 2026-12-24 为止：
+到 2026-12-29 为止：
 
-- 约 370 个开发批次，走的都是同一条路：任务书 → 交付 → 跨家族会审 → 全量测试 → 主控拍板
-- 2200 多次提交，455 个测试文件
-- 一路登记了约 490 条技术债，账上还剩 41 条，其中 12 条是有意保留的设计限制
+- 约 380 个开发批次，走的都是同一条路：任务书 → 交付 → 跨家族会审 → 全量测试 → 主控拍板
+- 2300 多次提交，460 个测试文件
+- 一路登记了约 500 条技术债，账上还剩 40 条，其中 12 条是有意保留的设计限制
 
-## v0.19.0 新增（2026-12-24）
+## v0.20.0 新增（2026-12-29）
 
-- **改名 Agent Union**——原名 Windows Agent Orchestrator。命令仍是 `wao`，配置照旧，旧仓库地址自动跳转。
-- **支持 Linux**——七家 harness 都用真实 worker 走通了交付、叫停和续接。
-- **额度判断更准**——每份订阅都拿剩余额度比剩余时间；候选车道都紧张时，选剩得最多的那条。`wao lanes` 写明哪个额度窗口紧张、什么时候重置。
-- **派发更稳**——同时派发两个任务，或文件被杀毒软件短暂占用，都不再让派发失败。
-- 升级须知与完整变更：[`docs/changelog-2026-12-24-v0.19.0.md`](docs/changelog-2026-12-24-v0.19.0.md)。升级后重启 MCP 宿主与看板。
+- **统一命令 `au` 与 Linux/macOS 安装脚本**——`npm link` 同时装上 `au` 和 `wao`（同一入口）；新增与 `install.ps1` 同边界的 `install.sh`；Node 版本不符时给出可直接复制的 `nvm` / `WAO_NODE` 指引。
+- **看板局域网访问、手机扫码与实时动作**——`au dashboard` 默认本机免密、局域网带口令锁与 10 分钟一次性二维码直达（不可信网络用 `--local-only`），并在卡片、详情和 CLI `status` 显示 worker 当前实时动作（`liveAction`）。
+- **显式原子交付落地**——新增 `au runs delivery land <runId>`，Git plumbing 隔离预演冲突零残留，默认暂存、传消息时提交并自动附采纳 trailer。
+- **会审加码席门控与 ZCode 过程表达**——非富余加码席会审须写明 `--why` 并在 `au lanes` 显露成本倍差；ZCode（GLM）改为轮内增量上报进展。
+- 升级须知与完整变更：[`docs/changelog-2026-12-29-v0.20.0.md`](docs/changelog-2026-12-29-v0.20.0.md)。升级后请重启 MCP 宿主与看板（`au dashboard restart`），老环境重跑一次 `npm link` 即可启用 `au`。
 
 ## 平台支持
 

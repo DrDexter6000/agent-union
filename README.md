@@ -2,7 +2,7 @@
 
 # Agent Union
 
-[![version](https://img.shields.io/badge/version-v0.19.0-2f2f2f?style=flat-square)](docs/changelog-2026-12-24-v0.19.0.md)
+[![version](https://img.shields.io/badge/version-v0.20.0-2f2f2f?style=flat-square)](docs/changelog-2026-12-29-v0.20.0.md)
 [![license](https://img.shields.io/badge/license-Apache--2.0-2f2f2f?style=flat-square)](LICENSE)
 [![commits](https://img.shields.io/github/commit-activity/t/DrDexter6000/agent-union?style=flat-square&color=2f2f2f)](https://github.com/DrDexter6000/agent-union/commits/main)
 [![last commit](https://img.shields.io/github/last-commit/DrDexter6000/agent-union?style=flat-square&color=2f2f2f)](https://github.com/DrDexter6000/agent-union/commits/main)
@@ -147,21 +147,21 @@ Versions are the ones last verified on the maintainer's machine.
 |---|---|---|---|
 | glm-flash | GLM-5.3-Flash | ZCode 4.2.1 | Windows, Linux |
 | glm-pro | GLM-5.4 | ZCode 4.2.1 | Windows, Linux |
-| kimi | k3.1-pro | Kimi Code 2.10.2 | Windows, Linux |
-| kimi-flash | k3.2-flash | Kimi Code 2.10.2 | Windows, Linux |
-| astra | gpt-6.3-astra | Codex CLI 0.179.0 | Windows, Linux |
-| sol | gpt-6.2-sol | Codex CLI 0.179.0 | Windows, Linux |
+| kimi | k3.1-pro | Kimi Code 2.11.1 | Windows, Linux |
+| kimi-flash | k3.2-flash | Kimi Code 2.11.1 | Windows, Linux |
+| astra | gpt-6.3-astra | Codex CLI 0.180.0 | Windows, Linux |
+| sol | gpt-6.2-sol | Codex CLI 0.180.0 | Windows, Linux |
 | deepseek-pro | deepseek-v4-pro | dsh 0.2.2-rc.5 | Windows, Linux |
 | deepseek-flash | deepseek-flash | dsh 0.2.2-rc.5 | Windows, Linux |
 | opus | claude-opus-5-6 | Claude Code 2.1.356 | Windows, Linux |
 | fable | claude-fable-5-2 | Claude Code 2.1.356 | Windows, Linux |
 | sonnet | claude-sonnet-5-6 | Claude Code 2.1.356 | Windows, Linux |
 | minimax | MiniMax-M4 | MiniMax Code 0.8.7 | Windows, Linux |
-| carbon | gemini-4-carbon | Antigravity CLI 1.6.2 | Windows, Linux |
-| neon | gemini-4-neon | Antigravity CLI 1.6.2 | Windows, Linux |
-| helium | gemini-helium | Antigravity CLI 1.6.2 | Windows, Linux |
-| sonnet-agy | claude-sonnet-5-5 | Antigravity CLI 1.6.2 | Windows, Linux |
-| opus-agy | claude-opus-5-5 | Antigravity CLI 1.6.2 | Windows, Linux |
+| carbon | gemini-4-carbon | Antigravity CLI 1.6.4 | Windows, Linux |
+| neon | gemini-4-neon | Antigravity CLI 1.6.4 | Windows, Linux |
+| helium | gemini-helium | Antigravity CLI 1.6.4 | Windows, Linux |
+| sonnet-agy | claude-sonnet-5-5 | Antigravity CLI 1.6.4 | Windows, Linux |
+| opus-agy | claude-opus-5-5 | Antigravity CLI 1.6.4 | Windows, Linux |
 
 </details>
 <!-- lanes:end -->
@@ -258,21 +258,21 @@ whole thing. In June 2026 I went looking for a layer that would add
 to my host instead of replacing it. Nothing fit, so I built my own. The first public commit landed on
 2026-06-29.
 
-As of 2026-12-24:
+As of 2026-12-29:
 
-- about 370 batches of work, each following the same steps: task brief, delivery, cross-family review,
+- about 380 batches of work, each following the same steps: task brief, delivery, cross-family review,
   full test run, Lead decision
-- 2,200+ commits, 455 test files
-- about 490 technical-debt items logged along the way; 41 are still open, 12 of them deliberate design
+- 2,300+ commits, 460 test files
+- about 500 technical-debt items logged along the way; 40 are still open, 12 of them deliberate design
   limits
 
-## What's new in v0.19.0 (2026-12-24)
+## What's new in v0.20.0 (2026-12-29)
 
-- **Now called Agent Union** — formerly Windows Agent Orchestrator. The command is still `wao`, your configuration carries over, and the old repository address redirects.
-- **Linux support** — all seven harnesses delivered, stopped and continued with real workers.
-- **Better quota calls** — every subscription is judged by quota left against time left; when every candidate lane is tight, the one with the most left is picked. `wao lanes` says which quota window is tight and when it resets.
-- **Steadier dispatch** — two dispatches at the same moment, or a file briefly held by antivirus, no longer fail a dispatch.
-- Upgrade notes and full changelog: [`docs/changelog-2026-12-24-v0.19.0.md`](docs/changelog-2026-12-24-v0.19.0.md). Restart your MCP hosts and the dashboard after upgrading.
+- **`au` CLI alias & POSIX installer** — `npm link` now installs both `au` and `wao` (same program), Linux/macOS get a thin `install.sh` mirroring `install.ps1`, and Node version errors print direct `nvm`/`WAO_NODE` commands.
+- **Dashboard LAN access, QR modal & live action** — `au dashboard` opens password-free on `127.0.0.1` and shares read-only over LAN with a terminal passcode and 10-minute one-time QR ticket (`--local-only` for untrusted networks), plus live worker action (`liveAction`) on cards and CLI `status`.
+- **Explicit atomic delivery landing** — `au runs delivery land <runId>` previews via Git plumbing with zero leftovers on conflict, stages by default, and commits with adoption trailers when given a message.
+- **Cost-aware consults & streaming ZCode progress** — non-surplus escalate seats now require `--why` on consults with clearer cost ratios in `au lanes`, and ZCode streams mid-turn assistant speech and thinking incrementally.
+- Upgrade notes and full changelog: [`docs/changelog-2026-12-29-v0.20.0.md`](docs/changelog-2026-12-29-v0.20.0.md). Restart your MCP hosts and dashboard (`au dashboard restart`), and re-run `npm link` once if you want the global `au` alias.
 
 ## Platform support
 
