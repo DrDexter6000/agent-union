@@ -78,12 +78,13 @@ one sits, so you can pick with open eyes:
 |---|---|---|
 | **Vendor-native subagents** (Claude Code Subagents / Agent Teams, Codex Subagents) | Deeply integrated, zero setup | Workers stay inside one vendor's harness and models — no cross-vendor pool |
 | **Official & lightweight bridges** (such as OpenAI's `codex-plugin-cc`, PAL MCP) | The shortest path between two harnesses | Point-to-point only: no delivery contract, no ledger, no quota roster across vendors |
-| **Heavyweight standalone orchestrators** | A rich, dedicated workbench | You move house: their interface, their way of working, and your harness stays behind |
+| **Full-featured ADE workbenches** (such as [Orca](https://github.com/stablyai/orca), [Paseo](https://github.com/getpaseo/paseo)) | Rich all-in-one desktop & mobile workbench: remote relays, voice, built-in browser, PR/Slack bots, plus CLI/MCP hooks | A whole second platform to adopt and maintain (heavy daemons, dozens of tools); quality control still leans on prompts and manual review — no cross-vendor quota tide routing or mechanical delivery contracts |
 | **Two terminals and copy-paste** | Free, and you are the orchestrator | No isolation per task, no receipts, no records; quota watching is all on you |
-| **Agent Union** | Keeps your host; drives each vendor's own harness; per-task worktree with atomic delivery; cross-family review by default; the transcript as the ledger; tide routing on quota; native Windows/Linux, no Docker | A single-user local tool — not for teams, and not a sandbox |
+| **Agent Union** | **Builds directly on your vendor's flagship host instead of rebuilding it** — Remote Control, Computer Use, voice, and every future host upgrade stay maintained by Anthropic/OpenAI/Google for free. Underneath, a minimal 17-tool deterministic control plane (2 prod deps): per-task worktree with `allowedPaths` + atomic delivery & independent verification; hard cross-family anti-self-review consults; Tide Routing across US & China subscriptions; native Windows/Linux, no Docker | A single-user local control plane — not a standalone IDE, not a mobile/remote-control suite, not for teams, and not an OS sandbox |
 
 **When you don't need Agent Union:** if one vendor's subscription already covers your work, if you
-prefer managing two terminals by hand, or if you need multi-tenant or enterprise-grade sandbox
+want a full standalone desktop/mobile remote workbench with Slack bots and built-in IDE panes (**use
+Orca or Paseo — they do that brilliantly**), or if you need multi-tenant or enterprise-grade sandbox
 isolation — this adds nothing for you.
 
 ## How the union works
