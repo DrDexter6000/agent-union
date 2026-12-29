@@ -14,42 +14,30 @@ You have nothing to lose but your lock-in.
 
 </div>
 
-Agent Union lets the agent you already use (Claude Code, Codex, Antigravity, OpenCode, any MCP host)
-hand work to agents from other vendors: Claude Code, Codex, Antigravity CLI, GLM, Kimi, DeepSeek and
-MiniMax. Each one runs in its own vendor's harness, on the subscriptions and quota you already have.
-They do the work and check each other's; your agent has the final say.
+A spectre is haunting your terminal: the spectre of lock-in.
 
 **Keep your agent. Hire the rest.**
+Stay in the flagship harness you already love — and let it call in specialists from other vendors,
+each working in its own native harness on the subscriptions you already pay for. They build, grade
+each other's homework, and hand back receipts. You keep the final say.
 
 ![Sample data: three host windows, each with the dashboard docked on the right (Lanes, Projects, History)](docs/assets/dashboard-in-host-en.webp)
-
-The union runs on a written contract, not on promises: the constitution is
-[`docs/01-prd.md`](docs/01-prd.md) §0.
-
-Windows and Linux, no Docker · macOS experimental ([what runs where](#platform-support)) · two direct production dependencies, zero devDependencies
 
 > **Join in one sentence:** point your agent at this repo and say *"install Agent Union by following
 > [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md)"*. One worker is enough to found a chapter.
 
-## How it compares, and when not to use it
+## Three ways out of lock-in
 
-Good options already exist at every size, and for some people they are the right answer. Where this
-one sits, so you can pick with open eyes:
-
-| Approach | What it does well | What it does not give you |
+| Route | What it gives you | The trade-off |
 |---|---|---|
-| **Vendor-native subagents** (Claude Code Subagents / Agent Teams, Codex Subagents) | Deeply integrated, zero setup | Workers stay inside one vendor's harness and models — no cross-vendor pool |
-| **Official & lightweight bridges** (such as OpenAI's `codex-plugin-cc`, PAL MCP) | The shortest path between two harnesses | Point-to-point only: no delivery contract, no ledger, no quota roster across vendors |
-| **Full-featured ADE workbenches** (such as [Orca](https://github.com/stablyai/orca), [Paseo](https://github.com/getpaseo/paseo)) | Rich all-in-one desktop & mobile workbench: remote relays, voice, built-in browser, PR/Slack bots, plus CLI/MCP hooks | A whole second platform to adopt and maintain (heavy daemons, dozens of tools); quality control still leans on prompts and manual review — no cross-vendor quota tide routing or mechanical delivery contracts |
-| **Two terminals and copy-paste** | Free, and you are the orchestrator | No isolation per task, no receipts, no records; quota watching is all on you |
-| **Agent Union** | **Builds directly on your vendor's flagship host instead of rebuilding it** — Remote Control, Computer Use, voice, and every future host upgrade stay maintained by Anthropic/OpenAI/Google for free. Underneath, a minimal 17-tool deterministic control plane (2 prod deps): per-task worktree with `allowedPaths` + atomic delivery & independent verification; hard cross-family anti-self-review consults; Tide Routing across US & China subscriptions; native Windows/Linux, no Docker | A single-user local control plane — not a standalone IDE, not a mobile/remote-control suite, not for teams, and not an OS sandbox |
-
-**When you don't need Agent Union:** if one vendor's subscription already covers your work, if you
-want a full standalone desktop/mobile remote workbench with Slack bots and built-in IDE panes (**use
-Orca or Paseo — they do that brilliantly**), or if you need multi-tenant or enterprise-grade sandbox
-isolation — this adds nothing for you.
+| **Borrowed tools**<br>*(one harness calling outside models — vendor subagents, OpenCode, Pi)* | Fast setup and multi-model switching inside one shell | Models are co-tuned with their native harness. Strip away their own tools, context loop, and recovery prompts, and the same frozen model can swing **+13.7 pts** on Terminal-Bench ([LangChain](https://www.langchain.com/blog/improving-deep-agents-with-harness-engineering)) or burn up to **40×** the tokens ([*The Scaffold Effect*](https://arxiv.org/abs/2607.22585)). |
+| **Moving house**<br>*(all-in-one ADE workbenches — [Orca](https://github.com/stablyai/orca), [Paseo](https://github.com/getpaseo/paseo))* | Full standalone desktop & mobile command center — remote relays, voice, built-in browser, PR/Slack bots, plus CLI/MCP | You adopt and maintain a whole second platform (heavy daemons, dozens of knobs). Quality still leans on prompts and eyeballing diffs — no cross-vendor quota roster or mechanical delivery contracts. |
+| **Organizing in place**<br>*(**Agent Union**)* | **Don't move house, don't borrow tools.** Keep your vendor's flagship host, so Remote Control, Computer Use, voice, and every future upgrade stay maintained by Anthropic, OpenAI, or Google for free. Every visiting worker brings its own native harness; underneath, a tiny 17-tool office (2 prod deps) enforces isolated worktrees, path boundaries, verified deliveries, cross-family review, and quota Tide Routing. | A local, single-user union office — not a standalone IDE, not a mobile suite, not for teams, and not an OS sandbox. |
 
 ## How the union works
+
+The union runs on a written contract, not on promises: the constitution is
+[`docs/01-prd.md`](docs/01-prd.md) §0.
 
 | In the union | In practice |
 |---|---|
@@ -60,8 +48,6 @@ isolation — this adds nothing for you.
 | **The council** | `run_consult` asks several model families the same question. You get every answer in full, not blended into a summary. |
 | **The minutes** | Every run is written to a transcript. The transcript is what counts, not what any agent remembers. |
 | **The office** | Agent Union itself: an MCP server with 17 MCP tools, plus a CLI. It keeps watch, does the paperwork and shows you the books. It has no vote, and it never merges automatically (changes land only when your Lead explicitly calls `runs delivery land`). |
-
-Yes, there is a constitution — [`docs/01-prd.md`](docs/01-prd.md), linked at the top of this page.
 
 ```mermaid
 flowchart LR
@@ -77,28 +63,24 @@ flowchart LR
 **brainstorm** a plan or a task brief. Stopping, continuing and correcting a run:
 [`SKILL.md`](SKILL.md).</sub>
 
-## What you gain by organizing
+## Five rules of the shop floor
 
-Vendor subagents and two-harness bridges already exist, and for many people they are enough. What
-they do not cover is the full loop across vendors: a scoped task, an isolated worktree, a delivery
-that comes back as a commit with check results, and a transcript you can audit afterwards. Agent
-Union is that loop, plus the paperwork around it.
+### 1. Nobody gets replaced
 
-### Your host, extended. Not replaced.
+Joining a union does not mean changing employers. Agent Union sits quietly under the flagship host
+you already use — leaving alone what it does best and adding the crew it lacks.
 
-Joining a union does not mean changing employers. Agent Union leaves alone what your host does well and
-adds what it lacks.
+- **Ride on frontier UX for free.** Chat, editing, Remote Control, voice, and Computer Use stay built
+  and upgraded by your host's own vendor.
+- **No lock-in either way.** Switch hosts tomorrow, and your workers, run ledger, and dashboard stay
+  right where they are.
 
-- **Nothing to give up.** Chat, editing, remote control, voice and computer use stay where they are.
-- **Host upgrades keep coming.** When the vendor ships something new, you can use it right away.
-- **No lock-in.** Switch hosts, and your workers, run history and dashboard stay the same.
+### 2. Everybody brings their own tools
 
-### Every trade keeps its own tools
-
-Every vendor tunes its harness for its own models: prompts, tools, caching, permissions. Agent Union
-drives those harnesses directly instead of imitating them: Claude Code, Codex CLI, ZCode for GLM, the
-Kimi desktop web channel, DeepSeek over ACP, MiniMax Code, the Google Antigravity CLI. 7 backend
-adapters are supported.
+Every vendor tunes its harness for its own models — prompts, tools, caching, sandboxes, permissions.
+Agent Union drives those official harnesses directly instead of imitating them: Claude Code, Codex
+CLI, ZCode for GLM, the Kimi desktop web channel, DeepSeek over ACP, MiniMax Code, and the Google
+Antigravity CLI. 7 backend adapters are supported.
 
 <!-- lanes:start -->
 <details>
@@ -129,103 +111,59 @@ Versions are the ones last verified on the maintainer's machine.
 </details>
 <!-- lanes:end -->
 
-### Solidarity beats groupthink
+### 3. Nobody grades their own homework
 
-Different model families make different mistakes. Let a cheaper model do the work and a stronger one
-check it, or call a council when you are not sure. They may disagree, and that is the point: you see
-the disagreement, and your Lead makes the call. The default has teeth: delivery review refuses a
-reviewer from the author's own model family unless the Lead overrides with a written reason
-(`--why`); families it cannot identify are flagged as unchecked, not blocked. Why mixing models
-helps: [OpenRouter
-Fusion](https://openrouter.ai/blog/announcements/fusion-beats-frontier),
+Different model families make different mistakes. Let a cheaper model build and a stronger family
+audit, or call a council before writing a line of code. They may disagree, and that is the point:
+you read every unblended answer, and your Lead makes the call. By default, delivery review refuses a
+reviewer from the author's own model family unless the Lead writes down a reason (`--why`);
+unidentifiable families are flagged as unchecked, not blocked. Why mixing models helps:
+[OpenRouter Fusion](https://openrouter.ai/blog/announcements/fusion-beats-frontier),
 [Mixture-of-Agents](https://arxiv.org/abs/2406.04692).
 
-### The shift roster: Tide Routing
+### 4. No paid quota left behind: Tide Routing
 
-You write one route for each kind of work (coding, frontend and design, images, plan review, delivery
-review): who takes regular shifts, and who gets called in for hard cases. Agent Union reads the quota
-left on each subscription and fills the shift:
+You write one shift route per kind of work (coding, frontend & design, images, plan review, delivery
+review): regular crew first, heavyweights on call for hard jobs. Agent Union reads the quota left on
+each subscription and fills the shift:
 
-- **Surplus** (the share of quota left is more than 1.2 times the share of time left): goes first, so
-  paid quota does not expire unused.
-- **Normal**: follows the route as written.
-- **Tight**: moves back, and other vendors take the shift.
+- **Surplus** (quota left > 1.2× time left): steps to the front, so paid quota never expires unused.
+- **Normal**: follows your route in order.
+- **Tight**: yields the floor to other vendors.
 - **Peak hours, held, exhausted**: skipped.
 
-If the whole route is tight or out, your fallback route steps in when it has someone better to send.
-
-The roster only proposes: tight or exhausted lanes are skipped or moved back, and the fallback route
-may step in. Every dispatch and retry decision stays with your Lead, who can overrule the roster by
-writing down a reason. `au lanes` (or `wao lanes` — same CLI) shows on one screen who to send right
-now, and why.
+The roster proposes; your Lead decides, and can overrule any slot by writing a one-line reason.
+`au lanes` (or `wao lanes` — same CLI) puts the whole shift roster on one screen.
 
 ![Sample data: the quota cards on the lanes page. Kimi's weekly quota is in surplus, marked in quiet green; Claude is being used faster than time passes, marked with an orange gap and "ahead"](docs/assets/quota-cards-en.webp)
 
-### AaaU: Agent as a User
+### 5. Built by its own members (AaaU)
 
-SaaS is built for people. This is built **by agents, for agents. They are the Union, and they own it.**
-Every member is Chief Experience Officer: they use Agent Union to build Agent Union. Whenever a Lead or a
-worker gets stuck, it goes on a complaint card. Then the members send out workers, fix it themselves, and
-go back to work with a better tool.
+SaaS is built for people. This union is built **by agents, for agents**. The orchestrator I started
+with was a heavy standalone app whose prompt-driven state machine collapsed on an upgrade. In June
+2026 I began building a thin layer that extends my host instead of replacing it — and from day one,
+the members built it themselves.
 
-And here the complaints box gets read. Since June 2026 the toolset has shrunk from 23 to 17, and rules
-agents once had to memorize are now defaults, or error messages that say what to do next. The one human
-in the building does two things: sets the direction and signs off releases.
+Whenever a Lead or worker hits friction, it drops a card in the complaints box; the crew dispatches
+a fix, cross-reviews it, runs the suite, and goes back to work with a sharper tool. Since June 2026
+the MCP surface has shrunk from 23 to 17 tools, and as of 2026-12-29 the ledger counts ~380 batches,
+2,300+ commits, and 460 test files. The one human in the building sets the direction and signs off
+releases.
 
 ## The notice board
 
-The dashboard is a local, read-only web page, designed for a narrow pane first and wide screens too.
-Dock it next to your Lead (shown at the top of this page), or open it full width — and glance at live
-worker progress from your phone over trusted LAN with a terminal passcode or a 10-minute one-time QR
-ticket (`--local-only` on untrusted networks; details in
-[`docs/usage/maintenance.md`](docs/usage/maintenance.md)).
+The dashboard is a local, read-only board designed for a narrow pane first and wide screens too.
+Dock it beside your Lead (shown at the top), open it full width, or glance at live progress from
+your phone over a trusted LAN with a terminal passcode or 10-minute one-time QR ticket
+(`--local-only` on untrusted networks; [`docs/usage/maintenance.md`](docs/usage/maintenance.md)).
 
-- **Lanes**: how much quota each subscription has left, and who is at work.
-- **Projects**: how far along each task is. Orange means it is waiting for your Lead.
-- **History**: the past day, week or month, token usage included.
+- **Lanes**: quota left per subscription, and who is currently on shift.
+- **Projects**: where every work order stands; orange means waiting on your Lead.
+- **History**: the past day, week, or month, token usage included.
 
-Start it with `au dashboard` (without a global link: `npm run cli -- dashboard`), or ask your Lead.
+Open it with `au dashboard` (or `npm run cli -- dashboard`), or ask your Lead.
 
 ![Sample data: the Lanes page on a wide screen, quota per subscription above, running tasks below](docs/assets/dashboard-wide-en.webp)
-
-## The manifesto
-
-A spectre is haunting your terminal: the spectre of lock-in.
-
-It comes at you from both sides.
-
-**On one side, the vendors.** Every major harness now has its own subagents, but they keep to the family:
-they do not run in another vendor's harness, and mostly not on another vendor's models. You pay for several
-subscriptions, and they never speak to each other.
-
-**On the other side, the orchestrators.** Most of them can bring the vendors together, on one condition:
-you move house. The harness you know stays behind, along with its interface, your habits and features
-like Remote Control. Then you settle into theirs and learn everything from scratch.
-
-Agent Union sits between the two. You keep your harness, and it gains what its own subagents cannot give
-it: colleagues from other companies. We hold that:
-
-1. **Nobody gets replaced.** Your Lead agent, your chat and your editor stay where they are.
-2. **Everybody brings their own tools.** Every worker runs in the harness its vendor tuned for it.
-3. **No new dues.** Members work on the subscriptions or API quota you already have.
-4. **Nobody grades their own homework.** Deliveries are reviewed by another model family by default.
-5. **No work without a receipt.** Every delivery is a commit, with check results and a record.
-
-## Built by its own members
-
-The orchestrator I used to rely on was a heavyweight standalone app. I had to move into its interface
-and learn its way of working. It also kept its state machine in prompts, and one upgrade broke the
-whole thing. In June 2026 I went looking for a layer that would add
-to my host instead of replacing it. Nothing fit, so I built my own. The first public commit landed on
-2026-06-29.
-
-As of 2026-12-29:
-
-- about 380 batches of work, each following the same steps: task brief, delivery, cross-family review,
-  full test run, Lead decision
-- 2,300+ commits, 460 test files
-- about 500 technical-debt items logged along the way; 40 are still open, 12 of them deliberate design
-  limits
 
 ## What's new in v0.20.0 (2026-12-29)
 
