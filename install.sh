@@ -97,7 +97,7 @@ while [ $# -gt 0 ]; do
             exit 0
             ;;
         *)
-            die "未知参数：$1（用法见 --help）。"
+            die "未知参数：${1}（用法见 --help）。"
             ;;
     esac
 done
@@ -179,7 +179,7 @@ require_node() {
             if node_version_supported "$ver"; then
                 NODE_EXE="$WAO_NODE"
                 NODE_SOURCE="env WAO_NODE"
-                info "Node $ver @ $NODE_EXE（$NODE_SOURCE 命中）"
+                info "Node $ver @ ${NODE_EXE}（${NODE_SOURCE} 命中）"
                 return 0
             fi
             die "env WAO_NODE 指向的 node 不可用（版本不在支持区间或无法探测）。
@@ -197,7 +197,7 @@ require_node() {
         if node_version_supported "$ver"; then
             NODE_EXE="$(command -v node)"
             NODE_SOURCE="PATH"
-            info "Node $ver @ $NODE_EXE（PATH 命中；可用 env WAO_NODE 固定该路径）"
+            info "Node $ver @ ${NODE_EXE}（PATH 命中；可用 env WAO_NODE 固定该路径）"
             return 0
         fi
         die "PATH 上的 node 是 ${ver:-（无法探测版本）} @ $(command -v node)——不在支持区间，被拒绝。
@@ -219,7 +219,7 @@ RESOLVED_REF=""
 
 resolve_ref() {
     if [ -n "$REF" ]; then
-        info "--ref $REF（命令行指定）"
+        info "--ref ${REF}（命令行指定）"
         RESOLVED_REF="$REF"
         return 0
     fi
@@ -253,7 +253,7 @@ out.sort((a, b) => a.key[0] - b.key[0] || a.key[1] - b.key[1] || a.key[2] - b.ke
 if (out.length) process.stdout.write(out[out.length - 1].tag);
 ' <<<"$tags" 2>/dev/null || true)"
     if [ -n "$top" ]; then
-        info "最新 stable tag：$top（仓库无 stable tag 时会回退 main）"
+        info "最新 stable tag：${top}（仓库无 stable tag 时会回退 main）"
         RESOLVED_REF="$top"
         return 0
     fi
@@ -328,7 +328,7 @@ clone_or_update() {
     case "$DEST_STATE" in
         absent)
             # 全新 clone：完整 clone（不用 --depth 1）；--ref 只在这里生效。
-            step "git clone（--branch $RESOLVED_REF，全量 clone）"
+            step "git clone（--branch ${RESOLVED_REF}，全量 clone）"
             if ! run_or_dryrun "git clone --branch $RESOLVED_REF $WAO_REPO_URL -> $DEST" \
                 git clone --branch "$RESOLVED_REF" "$WAO_REPO_URL" "$DEST"; then
                 die "git clone 失败。
@@ -368,7 +368,7 @@ clone_or_update() {
        文档：$WAO_DOC_ONBOARDING §4a。"
             ;;
         remote-mismatch)
-            die "$DEST 是 git 仓库但 origin 不指向本仓（$WAO_REPO_URL，新旧仓名都不匹配）。
+            die "$DEST 是 git 仓库但 origin 不指向本仓（${WAO_REPO_URL}，新旧仓名都不匹配）。
        怎么做：确认目录内容；如非本仓请换一个 --dest。
        文档：$WAO_DOC_ONBOARDING §4a。"
             ;;
@@ -412,7 +412,7 @@ run_upgrade_migration() {
     out="$(cd "$DEST" && "$NODE_EXE" scripts/wao-node.cjs scripts/migration/registry-lane-overrides.mjs --apply 2>&1)" || rc=$?
     printf '%s\n' "$out"
     if [ "$rc" -ne 0 ]; then
-        warn "迁移未完成（exit $rc）——原文件未动（已生成的备份路径见上方输出）。"
+        warn "迁移未完成（exit ${rc}）——原文件未动（已生成的备份路径见上方输出）。"
         info "处理后重跑 install.sh。"
         return 0
     fi
@@ -470,7 +470,7 @@ run_in_dest() {
 run_npm_ci() {
     # npm ci 前先打印预期管理（不用 --no-audit，让告警原样呈现）。
     info "npm ci 尾部可能出现 N vulnerabilities 告警（MCP SDK 传递依赖，WAO stdio 运行无暴露面）——预期内，不阻塞。"
-    if ! run_in_dest "npm ci （目录 $DEST）" "$NPM_EXE" ci; then
+    if ! run_in_dest "npm ci （目录 ${DEST}）" "$NPM_EXE" ci; then
         die "npm ci 失败。
        怎么做：删除 $DEST 下的 node_modules 后重跑；网络问题可先检查代理。
        文档：$WAO_DOC_ONBOARDING §4a。"
@@ -485,7 +485,7 @@ run_doctor_advisory() {
     fi
     step "安装自检：wao doctor（advisory——只打印输出，FAIL 项不阻塞安装）"
     # 目标项目用 WAO 仓自身（AGENT_ONBOARDING §4d：新机器无其它项目时可临时用本仓）。
-    if ! run_in_dest "wao doctor （目录 $DEST）" "$NPM_EXE" run cli --silent -- wao doctor --cwd "$DEST"; then
+    if ! run_in_dest "wao doctor （目录 ${DEST}）" "$NPM_EXE" run cli --silent -- wao doctor --cwd "$DEST"; then
         warn "wao doctor 未运行成功（不影响安装结果）。"
     fi
 }
@@ -507,7 +507,7 @@ print_next_steps() {
 
 # ── 安装主流程 ────────────────────────────────────────────────────────────────
 install_flow() {
-    step "前置检查（只检测不安装；WAO -> $DEST）"
+    step "前置检查（只检测不安装；WAO -> ${DEST}）"
     require_git
     require_node
     resolve_ref
@@ -528,22 +528,28 @@ install_flow() {
 backup_then_delete() {
     # 数据目录备份（transcript 是事实来源，默认绝不删除）：runs/ runs-archive/ .wao/ config/agents.json
     # 移动到 <dest>-backup-<时间戳>/（同级，用户显式安装区内）。--purge 跳过。
+    # 用 item_count 计数而非直接展开空数组，兼容 macOS 自带 Bash 3.2 的 set -u。
     local items=()
+    local item_count=0
     if [ -e "$DEST/runs" ]; then
         items+=("$DEST/runs")
+        item_count=$((item_count + 1))
     fi
     if [ -e "$DEST/runs-archive" ]; then
         items+=("$DEST/runs-archive")
+        item_count=$((item_count + 1))
     fi
     if [ -e "$DEST/.wao" ]; then
         items+=("$DEST/.wao")
+        item_count=$((item_count + 1))
     fi
     if [ -e "$DEST/config/agents.json" ]; then
         items+=("$DEST/config/agents.json")
+        item_count=$((item_count + 1))
     fi
     if [ "$PURGE" -eq 1 ]; then
         warn "--purge：跳过备份，直接删除（runs/.wao/agents.json 将不可恢复）。"
-    elif [ "${#items[@]}" -gt 0 ]; then
+    elif [ "$item_count" -gt 0 ]; then
         local stamp backup it
         stamp="$(date +%Y%m%d%H%M%S)"
         backup="$DEST-backup-$stamp"
@@ -582,7 +588,7 @@ uninstall_flow() {
     if [ -f "$DEST/package.json" ]; then
         step "skill unlink --all --apply（只摘目标=本检出的技能链接）"
         if [ "$DRY_RUN" -eq 1 ]; then
-            info "[dry-run] 跳过: skill unlink --all --apply （目录 $DEST）"
+            info "[dry-run] 跳过: skill unlink --all --apply （目录 ${DEST}）"
         else
             if ! NPM_UNLINKED="$(find_npm)"; then
                 die "PATH 与 WAO_NODE 同目录都没有 npm，无法运行 skill unlink --all ——已中止卸载（未删除任何文件）。
@@ -591,14 +597,14 @@ uninstall_flow() {
             out="$(cd "$DEST" && "$NPM_UNLINKED" run cli --silent -- skill unlink --all --apply 2>&1)" || rc=$?
             printf '%s\n' "$out"
             if [ "$rc" -ne 0 ]; then
-                die "skill unlink --all 失败（exit $rc）——已中止卸载（仓库未删除；已摘掉的技能链接不会恢复）。
+                die "skill unlink --all 失败（exit ${rc}）——已中止卸载（仓库未删除；已摘掉的技能链接不会恢复）。
        原因：有技能链接没能安全摘除，先删仓会留下断链；按上方输出人工处理后重跑。"
             fi
         fi
         # npm unlink -g（失败容忍：从未 link 过会失败——预期内，警告后继续）。
         step "npm unlink -g（未 link 过会失败——预期内，继续）"
         if [ "$DRY_RUN" -eq 1 ]; then
-            info "[dry-run] 跳过: npm unlink -g （目录 $DEST）"
+            info "[dry-run] 跳过: npm unlink -g （目录 ${DEST}）"
         elif NPM_UNG="$(find_npm)"; then
             ( cd "$DEST" && "$NPM_UNG" unlink -g ) || warn "npm unlink -g 失败（容忍，继续）。"
         else

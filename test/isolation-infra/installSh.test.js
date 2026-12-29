@@ -93,6 +93,25 @@ test("install.sh 静态不变量：无 sudo / 无 shell rc 字面量 / 无 sort 
   assert.match(raw, /DrDexter6000\/agent-union/, "origin 应接受新仓名 agent-union");
   assert.match(raw, /DrDexter6000\/windows-agent-orchestrator(?!-poc)/, "origin 应接受改名前旧仓名 windows-agent-orchestrator");
   assert.match(raw, /DrDexter6000\/windows-agent-orchestrator-poc/, "origin 应接受历史仓名 windows-agent-orchestrator-poc");
+  // macOS 自带 Bash 3.2 在 set -u 下会把 $VAR 后紧跟的非 ASCII 字节（如全角括号/逗号）
+  // 吞进变量名导致 unbound variable；必须统一写成 ${VAR}。跳过注释与单引号 heredoc 正文。
+  const unbracedNonAscii = [];
+  let inQuotedHeredoc = false;
+  for (const [idx, line] of raw.split("\n").entries()) {
+    if (inQuotedHeredoc) {
+      if (line.trim() === "EOF") inQuotedHeredoc = false;
+      continue;
+    }
+    if (/<<'EOF'\s*$/.test(line)) {
+      inQuotedHeredoc = true;
+      continue;
+    }
+    if (line.trim().startsWith("#")) continue;
+    if (/(?<!\\)\$[A-Za-z0-9_@*#?!-]+[^\x00-\x7F]/.test(line)) {
+      unbracedNonAscii.push(`line ${idx + 1}: ${line.trim()}`);
+    }
+  }
+  assert.deepEqual(unbracedNonAscii, [], `install.sh 不得出现紧贴非 ASCII 字符的裸 $VAR（macOS Bash 3.2 会报 unbound variable）：${unbracedNonAscii.join(" | ")}`);
 });
 
 test("install.sh 静态不变量：可执行行不出现 npm link（结尾提示与帮助文案不算执行体）", () => {
