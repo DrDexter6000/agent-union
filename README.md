@@ -21,33 +21,67 @@ They do the work and check each other's; your agent has the final say.
 
 **Keep your agent. Hire the rest.**
 
+The union runs on a written contract, not on promises: the constitution is
+[`docs/01-prd.md`](docs/01-prd.md) §0.
+
+Windows and Linux, no Docker · macOS experimental ([what runs where](#platform-support)) · two direct production dependencies, zero devDependencies
+
 > **Join in one sentence:** point your agent at this repo and say *"install Agent Union by following
 > [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md)"*. One worker is enough to found a chapter.
 
-Windows and Linux, no Docker · macOS experimental ([what runs where](#platform-support)) · two production dependencies
+## Quick start
 
-## The manifesto
+Prerequisites, one line: Node 22, or 24 ≥ 24.23.0 · Git · at least one vendor harness you are already
+signed into on this machine (such as `claude` or `codex`).
 
-A spectre is haunting your terminal: the spectre of lock-in.
+1. **Install.** Windows:
+   `powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1` (installs to `%USERPROFILE%\wao`;
+   other flags and the one-liner form: [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md) §4a).
+   Linux/macOS: download the script, read it, then run it —
+   `curl -fsSL https://raw.githubusercontent.com/DrDexter6000/agent-union/main/install.sh -o /tmp/install.sh && less /tmp/install.sh && bash /tmp/install.sh`.
+   By hand works too: `git clone` this repo, then `npm ci` inside the checkout.
+2. **Expose the CLI.** `npm link` in the checkout — you get both `au` and `wao` (same program; `wao`
+   keeps its seat for compatibility).
+3. **Enable one lane.** `au onboarding --agent <lane> --apply` asks three questions and writes your
+   first lane into the worker registry.
+4. **Check, then connect.** `au doctor` (advisory environment self-check), then
+   `au mcp bind --host <host>` to get the exact registration step for your MCP host.
+5. **First read-only canary.**
+   `au run <lane> --read-only --prompt "Read package.json and report the package name. One sentence."`
+   — an advisory observation run: no delivery, no writes.
 
-It comes at you from both sides.
+The fuller path, and the *"one sentence, let your agent install it"* entry, live in
+[`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md): §3 prerequisites, §4a install, §4b install the skill
+into your agent, §4c answer three questions and enable a lane, §4d validate, §4e connect your MCP
+host, §4f run a first read-only canary. (The full onboarding doc is currently in Chinese; the
+5-step quick start above works directly in English.)
 
-**On one side, the vendors.** Every major harness now has its own subagents, but they keep to the family:
-they do not run in another vendor's harness, and mostly not on another vendor's models. You pay for several
-subscriptions, and they never speak to each other.
+### Trust, permissions, and uninstall — three lines
 
-**On the other side, the orchestrators.** Most of them can bring the vendors together, on one condition:
-you move house. The harness you know stays behind, along with its interface, your habits and features
-like Remote Control. Then you settle into theirs and learn everything from scratch.
+- **Your OS user, your files.** Everything runs under your OS account, and edits land in an isolated
+  git worktree. That is change isolation, **not** an OS security sandbox.
+- **Code goes to the vendors you enable.** Files a worker reads are sent to that lane's model vendor.
+- **Clean exit anytime.** `powershell -NoProfile -File install.ps1 -Uninstall` (Windows) or
+  `bash install.sh --uninstall` (Linux/macOS) removes the install and keeps a data backup by default.
+  Boundaries in detail: [`docs/02-architecture.md`](docs/02-architecture.md) §2.5 & §4.6 and
+  [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md) §6.
 
-Agent Union sits between the two. You keep your harness, and it gains what its own subagents cannot give
-it: colleagues from other companies. We hold that:
+## How it compares, and when not to use it
 
-1. **Nobody gets replaced.** Your Lead agent, your chat and your editor stay where they are.
-2. **Everybody brings their own tools.** Every worker runs in the harness its vendor tuned for it.
-3. **No new dues.** Members work on the subscriptions or API quota you already have.
-4. **Nobody grades their own homework.** Let one model family do the work and another review it.
-5. **No work without a receipt.** Every delivery is a commit, with check results and a record.
+Good options already exist at every size, and for some people they are the right answer. Where this
+one sits, so you can pick with open eyes:
+
+| Approach | What it does well | What it does not give you |
+|---|---|---|
+| **Vendor-native subagents** (Claude Code Subagents / Agent Teams, Codex Subagents) | Deeply integrated, zero setup | Workers stay inside one vendor's harness and models — no cross-vendor pool |
+| **Official & lightweight bridges** (such as OpenAI's `codex-plugin-cc`, PAL MCP) | The shortest path between two harnesses | Point-to-point only: no delivery contract, no ledger, no quota roster across vendors |
+| **Heavyweight standalone orchestrators** | A rich, dedicated workbench | You move house: their interface, their way of working, and your harness stays behind |
+| **Two terminals and copy-paste** | Free, and you are the orchestrator | No isolation per task, no receipts, no records; quota watching is all on you |
+| **Agent Union** | Keeps your host; drives each vendor's own harness; per-task worktree with atomic delivery; cross-family review by default; the transcript as the ledger; tide routing on quota; native Windows/Linux, no Docker | A single-user local tool — not for teams, and not a sandbox |
+
+**When you don't need Agent Union:** if one vendor's subscription already covers your work, if you
+prefer managing two terminals by hand, or if you need multi-tenant or enterprise-grade sandbox
+isolation — this adds nothing for you.
 
 ## How the union works
 
@@ -61,7 +95,7 @@ it: colleagues from other companies. We hold that:
 | **The minutes** | Every run is written to a transcript. The transcript is what counts, not what any agent remembers. |
 | **The office** | Agent Union itself: an MCP server with 17 MCP tools, plus a CLI. It keeps watch, does the paperwork and shows you the books. It has no vote, and it never merges for you. |
 
-Yes, there is a constitution. It is in [`docs/01-prd.md`](docs/01-prd.md) §0.
+Yes, there is a constitution — [`docs/01-prd.md`](docs/01-prd.md), linked at the top of this page.
 
 ```mermaid
 flowchart LR
@@ -78,6 +112,11 @@ flowchart LR
 [`SKILL.md`](SKILL.md).</sub>
 
 ## What you gain by organizing
+
+Vendor subagents and two-harness bridges already exist, and for many people they are enough. What
+they do not cover is the full loop across vendors: a scoped task, an isolated worktree, a delivery
+that comes back as a commit with check results, and a transcript you can audit afterwards. Agent
+Union is that loop, plus the paperwork around it.
 
 ### Your host, extended. Not replaced.
 
@@ -128,7 +167,10 @@ Versions are the ones last verified on the maintainer's machine.
 
 Different model families make different mistakes. Let a cheaper model do the work and a stronger one
 check it, or call a council when you are not sure. They may disagree, and that is the point: you see
-the disagreement, and your Lead makes the call. Why mixing models helps: [OpenRouter
+the disagreement, and your Lead makes the call. The default has teeth: delivery review refuses a
+reviewer from the author's own model family unless the Lead overrides with a written reason
+(`--why`); families it cannot identify are flagged as unchecked, not blocked. Why mixing models
+helps: [OpenRouter
 Fusion](https://openrouter.ai/blog/announcements/fusion-beats-frontier),
 [Mixture-of-Agents](https://arxiv.org/abs/2406.04692).
 
@@ -146,8 +188,10 @@ left on each subscription and fills the shift:
 
 If the whole route is tight or out, your fallback route steps in when it has someone better to send.
 
-`wao lanes` shows on one screen who to send right now, and why. Your Lead can overrule the roster, but
-has to write down a reason.
+The roster only proposes: tight or exhausted lanes are skipped or moved back, and the fallback route
+may step in. Every dispatch and retry decision stays with your Lead, who can overrule the roster by
+writing down a reason. `au lanes` (or `wao lanes` — same CLI) shows on one screen who to send right
+now, and why.
 
 ![Sample data: the quota cards on the lanes page. Kimi's weekly quota is in surplus, marked in quiet green; Claude is being used faster than time passes, marked with an orange gap and "ahead"](docs/assets/quota-cards-en.webp)
 
@@ -173,9 +217,33 @@ built-in browser: talk to your Lead on the left, see where the work stands on th
 - **Projects**: how far along each task is. Orange means it is waiting for your Lead.
 - **History**: the past day, week or month, token usage included.
 
-Wide screens work too. Start it with `npm run cli -- dashboard` in the install folder, or ask your Lead.
+Wide screens work too. Start it with `au dashboard` (without a global link: `npm run cli -- dashboard`)
+in the install folder, or ask your Lead.
 
 ![Sample data: the Lanes page on a wide screen, quota per subscription above, running tasks below](docs/assets/dashboard-wide-en.webp)
+
+## The manifesto
+
+A spectre is haunting your terminal: the spectre of lock-in.
+
+It comes at you from both sides.
+
+**On one side, the vendors.** Every major harness now has its own subagents, but they keep to the family:
+they do not run in another vendor's harness, and mostly not on another vendor's models. You pay for several
+subscriptions, and they never speak to each other.
+
+**On the other side, the orchestrators.** Most of them can bring the vendors together, on one condition:
+you move house. The harness you know stays behind, along with its interface, your habits and features
+like Remote Control. Then you settle into theirs and learn everything from scratch.
+
+Agent Union sits between the two. You keep your harness, and it gains what its own subagents cannot give
+it: colleagues from other companies. We hold that:
+
+1. **Nobody gets replaced.** Your Lead agent, your chat and your editor stay where they are.
+2. **Everybody brings their own tools.** Every worker runs in the harness its vendor tuned for it.
+3. **No new dues.** Members work on the subscriptions or API quota you already have.
+4. **Nobody grades their own homework.** Deliveries are reviewed by another model family by default.
+5. **No work without a receipt.** Every delivery is a commit, with check results and a record.
 
 ## Built by its own members
 
@@ -200,12 +268,6 @@ As of 2026-12-24:
 - **Better quota calls** — every subscription is judged by quota left against time left; when every candidate lane is tight, the one with the most left is picked. `wao lanes` says which quota window is tight and when it resets.
 - **Steadier dispatch** — two dispatches at the same moment, or a file briefly held by antivirus, no longer fail a dispatch.
 - Upgrade notes and full changelog: [`docs/changelog-2026-12-24-v0.19.0.md`](docs/changelog-2026-12-24-v0.19.0.md). Restart your MCP hosts and the dashboard after upgrading.
-
-## Quick start
-
-Follow [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md): §3 prerequisites, §4a install, §4b install the
-skill into your agent, §4c answer three questions and enable a lane, §4d validate, §4e connect your MCP
-host, §4f run a first read-only canary.
 
 ## Platform support
 
@@ -242,6 +304,8 @@ checkouts pick up `au` on the next `npm link`). The project used to be Windows A
 `wao` keeps its seat for compatibility and as a fallback if another tool already claims `au`. These
 days it stands for *Workers, All Origins*.
 
+**Does this violate vendor subscription terms or risk account bans?** Agent Union spawns the official vendor CLIs you already installed and signed into locally (such as `claude`, `codex`, `agy`) — it never scrapes, extracts, or proxies OAuth tokens into third-party endpoints. Still, each vendor's terms for automated CLI runs evolve independently; check the plan terms for the lanes you enable, and never assume one vendor's rule covers another.
+
 **Is this political?** No. We just think Claude and Codex should be able to work the same shift.
 
 ## Documentation map
@@ -253,6 +317,7 @@ days it stands for *Workers, All Origins*.
 | **Configure and run it by hand** | [`docs/usage.md`](docs/usage.md) · [`docs/surface/`](docs/surface/) (generated reference) · [`docs/releases.md`](docs/releases.md) |
 | **Understand the design** | [`docs/02-architecture.md`](docs/02-architecture.md) · [`docs/01-prd.md`](docs/01-prd.md) · [`docs/roadmap.md`](docs/roadmap.md) |
 | **Contribute** | [`AGENTS.md`](AGENTS.md) · [`docs/testing.md`](docs/testing.md) · [`docs/certification-runbook.md`](docs/certification-runbook.md) |
+| **Report an issue** | [install-problem.yml](.github/ISSUE_TEMPLATE/install-problem.yml) (install and setup) · [harness-compat.yml](.github/ISSUE_TEMPLATE/harness-compat.yml) (a broken or changed upstream CLI) |
 
 ## License
 

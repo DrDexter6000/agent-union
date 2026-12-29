@@ -1,0 +1,64 @@
+name: Harness or lane compatibility / 上游 Harness 兼容问题
+description: Report a broken or changed upstream CLI (Claude Code, Codex, Kimi, ZCode, dsh, MiniMax, agy).
+labels: ["harness"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Upstream CLIs change without notice, and Agent Union drives them directly — if a lane
+        suddenly stopped working, this is the right place.
+
+        **Redact before you paste: no tokens, no API keys, no credentials.**
+        （提交前先脱敏：不要贴任何密钥、token 或凭据。）
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system / 操作系统
+      options:
+        - Windows
+        - Linux
+        - macOS
+    validations:
+      required: true
+  - type: dropdown
+    id: lane
+    attributes:
+      label: Affected lane / harness / 受影响的车道
+      options:
+        - Claude Code
+        - Codex
+        - Antigravity
+        - ZCode (GLM)
+        - Kimi
+        - DeepSeek (dsh)
+        - MiniMax
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: harness-version
+    attributes:
+      label: Harness CLI version / harness 版本
+      description: "For example from `claude --version` or `codex --version`"
+      placeholder: "2.1.356"
+    validations:
+      required: false
+  - type: input
+    id: agent-union-version
+    attributes:
+      label: Agent Union version / Agent Union 版本
+      description: "Output of `au --version`"
+      placeholder: "0.19.0"
+    validations:
+      required: true
+  - type: textarea
+    id: symptoms
+    attributes:
+      label: Symptoms and diagnostics / 症状与诊断
+      description: |
+        What broke, since when, and what the lane did — plus the sanitized output of
+        `au runs diagnose <runId>` for a failing run. （症状、从何时开始，并附一条失败运行的
+        `au runs diagnose <runId>` 脱敏结果。）
+      render: shell
+    validations:
+      required: false

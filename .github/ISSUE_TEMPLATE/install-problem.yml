@@ -1,0 +1,68 @@
+name: Install or setup problem / 安装与上手卡点
+description: Stuck installing Agent Union, linking a host, or running your first canary.
+labels: ["onboarding"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before filing: `au doctor` answers most environment questions, and
+        [`AGENT_ONBOARDING.md`](../../AGENT_ONBOARDING.md) collects the known fixes per step.
+
+        **Redact before you paste: no tokens, no API keys, no credentials.**
+        （提交前先脱敏：不要贴任何密钥、token 或凭据。）
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system / 操作系统
+      options:
+        - Windows
+        - Linux
+        - macOS
+    validations:
+      required: true
+  - type: input
+    id: node-version
+    attributes:
+      label: Node version / Node 版本
+      description: "Output of `node --version`"
+      placeholder: "v22.21.1"
+    validations:
+      required: true
+  - type: input
+    id: host-runtime
+    attributes:
+      label: Host runtime / 宿主
+      description: "The agent you use as your Lead (Claude Code / Codex / Antigravity / …)"
+      placeholder: "Claude Code"
+    validations:
+      required: false
+  - type: dropdown
+    id: stuck-step
+    attributes:
+      label: Where are you stuck? / 卡在哪一步
+      options:
+        - Prerequisites / 前置条件
+        - Install script / 安装脚本
+        - npm link
+        - Onboarding / 启用车道
+        - mcp bind / 接宿主
+        - First canary / 首次只读试跑
+    validations:
+      required: true
+  - type: textarea
+    id: doctor-output
+    attributes:
+      label: "`au doctor` output / `au doctor` 输出"
+      description: |
+        Run `au doctor` in the Agent Union checkout and paste the output here.
+        Redact secrets first — no tokens, no keys. （先脱敏再贴：不要贴任何密钥。）
+      render: shell
+    validations:
+      required: false
+  - type: textarea
+    id: symptoms
+    attributes:
+      label: What happened? / 现象描述
+      description: "What you ran, what you expected, what you saw — paste the exact error text. （你跑了什么、期望什么、看到了什么，附上原始报错。）"
+    validations:
+      required: true

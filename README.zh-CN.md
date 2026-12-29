@@ -19,28 +19,46 @@ Agent Union 让它把活派给别家的 agent：Claude Code、Codex、Antigravit
 
 **主控用你顺手的，干活请别家的。**
 
+工会靠一部成文宪法运转，不靠口头承诺：宪法在 [`docs/01-prd.md`](docs/01-prd.md) §0。
+
+Windows、Linux 都能用，不要 Docker · macOS 实验性（[各平台支持到哪一步](#平台支持)） · 仅两个直接生产依赖、零开发依赖
+
 > **一句话入会：**把这个仓库丢给你的 agent，说"按
 > [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md) 装好 Agent Union"。有一个 worker 就能成立分会。
 
-Windows、Linux 都能用，不要 Docker · macOS 实验性（[各平台支持到哪一步](#平台支持)） · 只有两个生产依赖
+## 快速开始
 
-## 宣言
+前置条件一行：Node 22，或 24 ≥ 24.23.0 · Git · 本机至少有一家你已官方登录的原厂 harness（如 `claude` 或 `codex`）。
 
-一个幽灵，厂商锁定的幽灵，在你的终端里游荡。
+1. **安装。** Windows：`powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1`（默认装到 `%USERPROFILE%\wao`；其余参数与一行式见 [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md) §4a）。Linux/macOS：先下载审阅、再运行——
+   `curl -fsSL https://raw.githubusercontent.com/DrDexter6000/agent-union/main/install.sh -o /tmp/install.sh && less /tmp/install.sh && bash /tmp/install.sh`。
+   手动装也行：`git clone` 本仓库，进检出目录 `npm ci`。
+2. **暴露全局命令。** 检出目录里 `npm link`——同时装上 `au` 和 `wao`（同一个程序，`wao` 为兼容保留）。
+3. **启用一条车道。** `au onboarding --agent <lane> --apply`：回答三个问题，把第一条车道写进 worker registry。
+4. **体检、接宿主。** `au doctor`（建议性环境自检），再 `au mcp bind --host <host>` 拿到你宿主的准确注册步骤。
+5. **首条只读试跑。** `au run <lane> --read-only --prompt "Read package.json and report the package name. One sentence."`——只读观察 run：不交付、不落盘。
 
-它从两头堵你。
+更细的步骤和"一句话让你的 agent 装"入口都在 [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md)：§3 前置条件，§4a 安装，§4b 给你的 agent 装 skill，§4c 回答三个问题、启用车道，§4d 自检，§4e 接上 MCP host，§4f 跑一次只读试跑。
 
-**一头是厂商。** 主流 harness 都有了自己的 subagent，但只认自家人：进不了别家的 harness，多半也用不了别家的大模型。你买了好几份订阅，它们却老死不相往来。
+### 信任、权限与卸载，三行说清
 
-**另一头是编排工具。** 它们大多能把各家凑到一起，条件是你先搬家：用惯的厂商 harness 得放下，顺手的界面、养成的操作习惯、Remote Control 这类功能，也都带不走；住进它那套新界面，一切从头学起。
+- **同账号运行。** 一切都在你的本机系统账号下跑，改动落在隔离的 git worktree——这是改动隔离，**不是** OS 安全沙箱。
+- **代码发给谁由车道决定。** worker 读到的项目文件会发给对应车道的模型厂商。
+- **随时干净退场。** Windows 用 `powershell -NoProfile -File install.ps1 -Uninstall`，Linux/macOS 用 `bash install.sh --uninstall`——默认先备份数据、再卸载。边界细节见 [`docs/02-architecture.md`](docs/02-architecture.md) §2.5、§4.6 与 [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md) §6。
 
-Agent Union 就坐在这两头中间。harness 还用你手上那个，我们只给它补上自家 subagent 给不了的：别家的工友。我们主张：
+## 对比与不适用场景
 
-1. **谁也不被取代。** 你的 lead agent（主控）、对话、编辑器，原来在哪还在哪。
-2. **各带各的家伙。** 每个 worker 都在自家厂商调好的 harness 里干活。
-3. **不另收会费。** 会员用的是你已有的订阅或 API 额度。
-4. **谁也别给自己批作业。** 一家干活，换另一家来审。
-5. **没有凭据不算交活。** 每次交付都是一个提交，附检查结果，有记录可查。
+各个尺寸的好选择都存在，对一部分人来说它们就是对的答案。先说清 Agent Union 排在哪一格，你再决定要不要它：
+
+| 方案 | 强在哪 | 缺什么 |
+|---|---|---|
+| **厂商原生子代理**（Claude Code Subagents / Agent Teams、Codex Subagents） | 集成深、零配置 | worker 出不了本厂的 harness 和模型——凑不出跨厂商阵容 |
+| **官方与轻量桥接**（如 OpenAI 的 `codex-plugin-cc`、PAL MCP） | 连通两家 harness 的最短路径 | 只做点对点：没有交付合同、持久账本，也不跨厂商排额度班 |
+| **重型独立编排客户端** | 自带完整工作台 | 要你搬家：用它的界面、学它的操作方式，你顺手的 harness 留在门外 |
+| **手开两个终端复制粘贴** | 免费，编排者是你自己 | 没有按任务隔离、没有凭据、没有记录；额度全靠自己盯 |
+| **Agent Union** | 不换宿主；直接驱动各厂原厂 harness；每任务独立 worktree、原子交付落地；默认跨家族复核；transcript 就是账本；按额度潮汐排班；Windows/Linux 原生、不要 Docker | 单人本地工具——不面向团队，也不是沙箱 |
+
+**什么时候不需要它：** 一家订阅已经够用、就喜欢自己开两个终端手管、或者需要多租户/企业级强隔离沙箱——那这套东西帮不上你。
 
 ## 工会怎么运转
 
@@ -54,7 +72,7 @@ Agent Union 就坐在这两头中间。harness 还用你手上那个，我们只
 | **会议记录** | 每次运行都写进 transcript。以这份文件为准，不以哪个 agent 的记忆为准。 |
 | **办公室** | Agent Union 自己：一个带 17 个 MCP 工具的 MCP server，外加一套 CLI。它负责盯进度、办手续、公开账目；没有投票权，也从不替你合并。 |
 
-对，我们有宪法，写在 [`docs/01-prd.md`](docs/01-prd.md) §0。
+对，我们有宪法——[`docs/01-prd.md`](docs/01-prd.md)，链接在本页开头。
 
 ```mermaid
 flowchart LR
@@ -70,6 +88,8 @@ flowchart LR
 [`SKILL.md`](SKILL.md)。</sub>
 
 ## 组织起来有什么好处
+
+厂商自家 subagent 和两家 harness 之间的小桥接已经有了，对很多人来说也够用。它们补不上的是跨厂商的完整闭环：一份有边界的任务、一个隔离工作树、一次以提交形式落地并附检查结果的交付、一本事后可查的账。Agent Union 就是这条闭环，加上围绕它的全部手续。
 
 ### 不是替代宿主，是补充和赋能宿主
 
@@ -115,7 +135,7 @@ Google Antigravity CLI。共支持 7 个 backend 适配器。
 
 ### 团结，但不必一致
 
-不同家族的模型，犯的错不一样。让便宜的模型干活、强的模型把关；拿不准的事，开一场理事会。它们会吵起来，这正是用处所在：分歧摆在你面前，由主控拍板。几家模型混着用为什么管用：
+不同家族的模型，犯的错不一样。让便宜的模型干活、强的模型把关；拿不准的事，开一场理事会。它们会吵起来，这正是用处所在：分歧摆在你面前，由主控拍板。默认是有牙齿的：交付审查会拒绝与被审作者同族系的复核者，除非主控写明理由（`--why`）硬派；认不出的族系只标注"未核对"，不拦。几家模型混着用为什么管用：
 [OpenRouter Fusion](https://openrouter.ai/blog/announcements/fusion-beats-frontier)、
 [Mixture-of-Agents](https://arxiv.org/abs/2406.04692)。
 
@@ -131,7 +151,7 @@ Agent Union 看每份订阅还剩多少额度，再来排班：
 
 整条路线都紧张或都用不了时，备用路线有更合适的人，就由它顶上。
 
-`wao lanes` 一屏告诉你此刻该派谁、为什么。主控可以不听排班表的，但要写一句理由。
+排班表只提建议：紧张或用尽的车道会被跳过或后移，备用路线合适时会顶上。最终派发与重试决定始终归主控——它想不听排班表也行，但要写一句理由。`au lanes`（或 `wao lanes`——同一个 CLI）一屏告诉你此刻该派谁、为什么。
 
 ![示例数据：车道页的额度卡片。Kimi 的周额度富余，标暗绿色；Claude 用得比时间快，标橙色缺口和"超前"](docs/assets/quota-cards-zh.webp)
 
@@ -152,9 +172,27 @@ agent，而是全体会员：它们天天用 Agent Union 开发 Agent Union，�
 - **项目**：每件事走到哪一站；橙色的，是在等主控处理。
 - **历史**：过去一天、一周或一个月，token 用量也在里面。
 
-也支持宽屏。在安装目录跑 `npm run cli -- dashboard` 打开，或者让主控替你开。
+宽屏也支持。在安装目录跑 `au dashboard`（没做全局 link 就用 `npm run cli -- dashboard`）打开，或者让主控替你开。
 
 ![示例数据：宽屏看板的车道页，上面是每份订阅的额度，下面是工作中的任务](docs/assets/dashboard-wide-zh.webp)
+
+## 宣言
+
+一个幽灵，厂商锁定的幽灵，在你的终端里游荡。
+
+它从两头堵你。
+
+**一头是厂商。** 主流 harness 都有了自己的 subagent，但只认自家人：进不了别家的 harness，多半也用不了别家的大模型。你买了好几份订阅，它们却老死不相往来。
+
+**另一头是编排工具。** 它们大多能把各家凑到一起，条件是你先搬家：用惯的厂商 harness 得放下，顺手的界面、养成的操作习惯、Remote Control 这类功能，也都带不走；住进它那套新界面，一切从头学起。
+
+Agent Union 就坐在这两头中间。harness 还用你手上那个，我们只给它补上自家 subagent 给不了的：别家的工友。我们主张：
+
+1. **谁也不被取代。** 你的 lead agent（主控）、对话、编辑器，原来在哪还在哪。
+2. **各带各的家伙。** 每个 worker 都在自家厂商调好的 harness 里干活。
+3. **不另收会费。** 会员用的是你已有的订阅或 API 额度。
+4. **谁也别给自己批作业。** 交付默认换一家模型族系来复核。
+5. **没有凭据不算交活。** 每次交付都是一个提交，附检查结果，有记录可查。
 
 ## 会员自己盖起来的
 
@@ -173,11 +211,6 @@ agent，而是全体会员：它们天天用 Agent Union 开发 Agent Union，�
 - **额度判断更准**——每份订阅都拿剩余额度比剩余时间；候选车道都紧张时，选剩得最多的那条。`wao lanes` 写明哪个额度窗口紧张、什么时候重置。
 - **派发更稳**——同时派发两个任务，或文件被杀毒软件短暂占用，都不再让派发失败。
 - 升级须知与完整变更：[`docs/changelog-2026-12-24-v0.19.0.md`](docs/changelog-2026-12-24-v0.19.0.md)。升级后重启 MCP 宿主与看板。
-
-## 快速开始
-
-照 [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md) 做：§3 前置条件，§4a 安装，§4b 给你的 agent
-装 skill，§4c 回答三个问题、启用车道，§4d 自检，§4e 接上 MCP host，§4f 跑一次只读试跑。
 
 ## 平台支持
 
@@ -211,6 +244,8 @@ Agent Union 面向**单人开发者在自己电脑上使用**，不是多租户�
 `npm link` 即可用上 `au`）。这个项目原来叫 Windows Agent Orchestrator，`wao` 保留兼容，也在别的工具
 占了 `au` 时作退路——现在它代表 *Workers, All Origins*：不问出身，都是工友。
 
+**会违反厂商订阅条款或导致封号吗？** Agent Union 只在本机拉起你已经安装并官方登录的原厂 CLI 进程（如 `claude`、`codex`、`agy`），绝不抓包、提取或中转 OAuth 凭据到第三方代理。不过各家厂商对自动化调用 CLI 的套餐条款各自演进，启用哪条车道前请自行留意该厂商的现行条款，不要假设所有套餐边界完全一致。
+
 **这有政治立场吗？** 没有。我们只是觉得 Claude 和 Codex 应该能上同一个班。
 
 ## 文档地图
@@ -222,6 +257,7 @@ Agent Union 面向**单人开发者在自己电脑上使用**，不是多租户�
 | **手动配置和使用** | [`docs/usage.md`](docs/usage.md) · [`docs/surface/`](docs/surface/)（生成的参考） · [`docs/releases.md`](docs/releases.md) |
 | **了解设计** | [`docs/02-architecture.md`](docs/02-architecture.md) · [`docs/01-prd.md`](docs/01-prd.md) · [`docs/roadmap.md`](docs/roadmap.md) |
 | **参与开发** | [`AGENTS.md`](AGENTS.md) · [`docs/testing.md`](docs/testing.md) · [`docs/certification-runbook.md`](docs/certification-runbook.md) |
+| **反馈安装或车道问题** | [install-problem.yml](.github/ISSUE_TEMPLATE/install-problem.yml)（安装与上手卡点） · [harness-compat.yml](.github/ISSUE_TEMPLATE/harness-compat.yml)（上游 harness 兼容问题） |
 
 ## 许可
 
