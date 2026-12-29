@@ -183,6 +183,16 @@ test("(b1) 没有 LOCALAPPDATA、PATH 无 node → exit 127，不查当前目录
   }
 });
 
+// ===== (b3) 兜底指引附 nvm/WAO_NODE 英文 Tip（Linux/macOS 新用户的最短出路）=====
+test("(b3) 全不命中的指引尾部附 nvm / WAO_NODE 英文 Tip；stdout 仍纯净", () => {
+  const r = runShim(minimalEnv({}), ["-e", "console.log('should-not-run')"]);
+  assert.equal(r.status, 127, `应 exit 127，实际 ${r.status}；stderr: ${r.stderr}`);
+  assert.equal(r.stdout, "", "Tip 不得进 stdout");
+  assert.match(r.stderr, /Tip: nvm install 22 && nvm use 22/, "应给出 nvm 指引");
+  assert.match(r.stderr, /set WAO_NODE=\/path\/to\/node/, "应给出 WAO_NODE 指引");
+  assert.match(r.stderr, /WAO 需要 Node 22 或 Node 24/, "中文指引原文保持不变");
+});
+
 // ===== (b2) WAO_NODE 指向不存在的文件 → 补救只建议改指/清掉它，不建议往约定目录装 =====
 test("(b2) WAO_NODE 指向不存在的文件、PATH 无 node → exit 127，补救不建议约定目录（它们没参与查找）", () => {
   const tmp = mkdtempSync(join(tmpdir(), "wao-shim-envmiss-"));

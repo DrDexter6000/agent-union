@@ -80,3 +80,15 @@ test("坏版本字符串 → ok:false（不抛错）", () => {
     assert.ok(r.reason, "坏输入也应有 reason");
   }
 });
+
+// ===== 拒绝文案的英文可操作提示（非 Windows 新用户的最短出路）=====
+test("两种拒绝 reason 末尾附英文提示（nvm / WAO_NODE），中文原文与 .nvmrc 负断言不受影响", () => {
+  for (const r of [checkNodeVersion("v24.13.1"), checkNodeVersion("garbage")]) {
+    assert.match(r.reason, /Requires Node 22 or Node 24 >=24\.23\.0/, "英文提示应在 reason 末尾");
+    assert.match(r.reason, /nvm use 22/, "应给出 nvm 指引");
+    assert.match(r.reason, /set WAO_NODE/, "应给出 WAO_NODE 指引");
+    assert.match(r.reason, /Node 22 或 Node 24（≥24\.23\.0）/, "中文区间原文保持不变");
+    assert.match(r.reason, /package\.json 的 engines\.node/, "中文指向 engines.node 保持不变");
+    assert.doesNotMatch(r.reason, /\.nvmrc/, "英文提示也不得引入 .nvmrc");
+  }
+});

@@ -71,6 +71,17 @@ powershell -NoProfile -File install.ps1 -Uninstall   # runs/ .wao/ agents.json �
 
 `-Ref` 只在目标目录**尚不存在**（首次 clone）时决定检出；已存在的干净检出只做 `git pull --ff-only`、从不 checkout 到 `-Ref`，tag 检出（detached HEAD）连 pull 也跳过——已装检出要换 ref 走下面的「升级与回滚」。
 
+**一条命令（Linux / macOS，可选）**：`install.sh` 与 `install.ps1` 同一定位——薄壳、不改 PATH、不写 shell rc、不提权、不自动安装 Node/git、不执行 `npm link`、默认装到 `~/wao`（即 `$HOME/wao`）；`--uninstall` 删仓前先在目标仓跑 `skill unlink --all --apply`（失败即中止），非 `--purge` 时先备份 `runs/`、`.wao/`、`config/agents.json`。先下载审阅再运行：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/DrDexter6000/agent-union/main/install.sh -o /tmp/install.sh
+less /tmp/install.sh                           # 先审阅：这是要在你机器上跑的脚本
+bash /tmp/install.sh --help                    # 用法与安全边界
+bash /tmp/install.sh --dry-run --dest ~/wao    # 预检照跑，clone/npm ci 等落盘动作只打印
+bash /tmp/install.sh --dest ~/wao              # 安装/升级（--ref 省略=自动取最新 stable tag）
+bash /tmp/install.sh --uninstall               # runs/ .wao/ agents.json 先备份再删仓；--purge 跳过备份
+```
+
 手动步骤（Linux、macOS 用这一条，命令相同；升级见下面的手工等价）：
 
 ```powershell

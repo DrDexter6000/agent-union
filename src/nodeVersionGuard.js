@@ -31,6 +31,12 @@
 // 受支持版本的对外说法（拒绝文案只此一份）。
 const SUPPORTED_NODE_TEXT = "Node 22 或 Node 24（≥24.23.0）";
 
+// 非 Windows 新用户（默认 Node 20 LTS / Homebrew Node 25 等）的一行英文补救提示，
+// 追加在各拒绝 reason 末尾——中文原文语义不变，英文给一条立即可执行的最短出路
+// （不支持区间本身仍以 SUPPORTED_NODE_TEXT 与 engines.node 为唯一权威）。
+const EN_REMEDY_TEXT =
+  "(Requires Node 22 or Node 24 >=24.23.0; e.g. nvm use 22 or set WAO_NODE.)";
+
 // Node 24 的最低放行小版本。
 const MIN_V24 = Object.freeze({ major: 24, minor: 23, patch: 0 });
 
@@ -69,7 +75,7 @@ export function checkNodeVersion(version) {
     return {
       ok: false,
       blocked: true,
-      reason: `无法解析 Node 版本 "${version}"。WAO 支持 ${SUPPORTED_NODE_TEXT}（见 package.json 的 engines.node）。`,
+      reason: `无法解析 Node 版本 "${version}"。WAO 支持 ${SUPPORTED_NODE_TEXT}（见 package.json 的 engines.node）。${EN_REMEDY_TEXT}`,
     };
   }
 
@@ -79,6 +85,6 @@ export function checkNodeVersion(version) {
   return {
     ok: false,
     blocked: true,
-    reason: `Node ${verStr} 不受支持：WAO 支持 ${SUPPORTED_NODE_TEXT}（见 package.json 的 engines.node）。`,
+    reason: `Node ${verStr} 不受支持：WAO 支持 ${SUPPORTED_NODE_TEXT}（见 package.json 的 engines.node）。${EN_REMEDY_TEXT}`,
   };
 }

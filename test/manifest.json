@@ -410,6 +410,7 @@
       "isolation-infra/cliEntryGuard.test.js",
       "isolation-infra/gitLocalExcludeCloseout.test.js",
       "isolation-infra/installPs1.test.js",
+      "isolation-infra/installSh.test.js",
       "isolation-infra/installSmoke.test.js",
       "run-lifecycle/kimiTokenFileDoctorCheck.test.js",
       "run-lifecycle/doctorPanelHold.test.js",

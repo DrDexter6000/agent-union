@@ -89,19 +89,25 @@ function probeVersion(nodeExe) {
 
 // 补救行：WAO_NODE 设了（指向不存在的文件）时约定目录不参与查找，不建议往那里装，
 // 只建议改指或清掉它；没设时列出约定目录。pathHint 是 PATH 那一步的补救。
+// 尾部附一行中英通用可执行提示（nvm 不分平台，Linux/macOS/Windows 新用户都给
+// 一眼可执行的最短出路；WAO_NODE 覆盖所有平台的显式指定方式）。
 function remedyLines(pathHint) {
+  const tip = `Tip: nvm install 22 && nvm use 22 (or set WAO_NODE=/path/to/node).\n`;
   if (process.env.WAO_NODE) {
     return `\n请把 env WAO_NODE 改指向受支持的 node，\n` +
       `或清掉 WAO_NODE${CONVENTIONAL_DIRS.length ? "（清掉后才会查约定目录 nodejs-v22 / nodejs-v24）" : ""}，\n` +
-      `或${pathHint}。\n`;
+      `或${pathHint}。\n` +
+      tip;
   }
   if (CONVENTIONAL_DIRS.length === 0) {
-    return `\n请${pathHint}，\n或设 env WAO_NODE 指向受支持的 node。\n`;
+    return `\n请${pathHint}，\n或设 env WAO_NODE 指向受支持的 node。\n` +
+      tip;
   }
   return `\n请把受支持的 Node 装到 ${join(LOCALAPPDATA, "Programs", "nodejs-v22")}\n` +
     `或 ${join(LOCALAPPDATA, "Programs", "nodejs-v24")}，\n` +
     `或设 env WAO_NODE 指向受支持的 node.exe，\n` +
-    `或${pathHint}。\n`;
+    `或${pathHint}。\n` +
+    tip;
 }
 
 // 兜底指引（exit 127）。detailLines 是本次实际查过的位置及其结果——
