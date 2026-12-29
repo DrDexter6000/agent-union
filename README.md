@@ -21,6 +21,8 @@ They do the work and check each other's; your agent has the final say.
 
 **Keep your agent. Hire the rest.**
 
+![Sample data: three host windows, each with the dashboard docked on the right (Lanes, Projects, History)](docs/assets/dashboard-in-host-en.webp)
+
 The union runs on a written contract, not on promises: the constitution is
 [`docs/01-prd.md`](docs/01-prd.md) §0.
 
@@ -28,46 +30,6 @@ Windows and Linux, no Docker · macOS experimental ([what runs where](#platform-
 
 > **Join in one sentence:** point your agent at this repo and say *"install Agent Union by following
 > [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md)"*. One worker is enough to found a chapter.
-
-## Quick start
-
-Prerequisites, one line: Node 22, or 24 ≥ 24.23.0 · Git · at least one vendor harness you are already
-signed into on this machine (such as `claude` or `codex`).
-
-1. **Install.** Windows (one-liner; installs to `%USERPROFILE%\wao`, other flags in [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md) §4a):
-   `powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/DrDexter6000/agent-union/main/install.ps1 | iex"`.
-   Linux/macOS (download, inspect, then run):
-   `curl -fsSL https://raw.githubusercontent.com/DrDexter6000/agent-union/main/install.sh -o /tmp/install.sh && less /tmp/install.sh && bash /tmp/install.sh`.
-   By hand works too: `git clone` this repo, then `npm ci` inside the checkout.
-2. **Expose the CLI.** `npm link` in the checkout — you get both `au` and `wao` (same program; `wao`
-   keeps its seat for compatibility).
-3. **Enable one lane.** `au onboarding --agent <lane> --apply` probes that harness and writes your
-   first lane into `config/agents.json` (when an agent installs for you via §4c, it asks three quick
-   routing questions first).
-4. **Check, then connect.** `au doctor` (advisory environment self-check), then
-   `au mcp bind --host <host> --cwd <your-project>` (prints the exact MCP registration snippet; for
-   `codex`, writes `<your-project>/.codex/config.toml`).
-5. **First read-only canary.**
-   `au run <lane> --read-only --cwd <your-project> --prompt "Read package.json and report the package name. One sentence."`
-   — an advisory read-only run in an isolated clone (no delivery; transcript recorded).
-
-The fuller path, and the *"one sentence, let your agent install it"* entry, live in
-[`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md): §3 prerequisites, §4a install, §4b install the skill
-into your agent, §4c answer three questions and enable a lane, §4d validate, §4e connect your MCP
-host, §4f run a first read-only canary. (The full onboarding doc is currently in Chinese; the
-5-step quick start above works directly in English.)
-
-### Trust, permissions, and uninstall — three lines
-
-- **Your OS user, your files.** Everything runs under your OS account; delivery runs isolate edits
-  in a git worktree. That is change isolation, **not** an OS security sandbox.
-- **Code goes to the vendors you enable.** Files a worker reads are sent to that lane's model vendor.
-- **Clean exit anytime.** Stop any running dashboard (`au dashboard stop`), then uninstall from your
-  install folder (Windows: `powershell -NoProfile -ExecutionPolicy Bypass -File %USERPROFILE%\wao\install.ps1 -Uninstall`;
-  Linux/macOS: `bash ~/wao/install.sh --uninstall`) — backs up `runs/`, `runs-archive/`, `.wao/`,
-  and `config/agents.json` by default. Uninstall details: [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md)
-  §4a; security boundaries: [`docs/02-architecture.md`](docs/02-architecture.md) §2.5 & §4.6 and
-  [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md) §6.
 
 ## How it compares, and when not to use it
 
@@ -127,7 +89,7 @@ Union is that loop, plus the paperwork around it.
 Joining a union does not mean changing employers. Agent Union leaves alone what your host does well and
 adds what it lacks.
 
-- **Nothing to give up.** Chat, editing, remote control and computer use stay where they are.
+- **Nothing to give up.** Chat, editing, remote control, voice and computer use stay where they are.
 - **Host upgrades keep coming.** When the vendor ships something new, you can use it right away.
 - **No lock-in.** Switch hosts, and your workers, run history and dashboard stay the same.
 
@@ -212,19 +174,17 @@ in the building does two things: sets the direction and signs off releases.
 
 ## The notice board
 
-The dashboard is a local, read-only web page, designed for a narrow pane first. Open it in your host's
-built-in browser: talk to your Lead on the left, see where the work stands on the right.
-
-![Sample data: three host windows, each with the dashboard docked on the right (Lanes, Projects, History)](docs/assets/dashboard-in-host-en.webp)
+The dashboard is a local, read-only web page, designed for a narrow pane first and wide screens too.
+Dock it next to your Lead (shown at the top of this page), or open it full width — and glance at live
+worker progress from your phone over trusted LAN with a terminal passcode or a 10-minute one-time QR
+ticket (`--local-only` on untrusted networks; details in
+[`docs/usage/maintenance.md`](docs/usage/maintenance.md)).
 
 - **Lanes**: how much quota each subscription has left, and who is at work.
 - **Projects**: how far along each task is. Orange means it is waiting for your Lead.
 - **History**: the past day, week or month, token usage included.
 
-Wide screens work too. Start it with `au dashboard` (without a global link: `npm run cli -- dashboard`)
-in the install folder, or ask your Lead. By default it opens password-free on `127.0.0.1` and shares
-read-only over LAN with a terminal passcode and a 10-minute one-time QR ticket; pass `--local-only`
-on untrusted networks (details: [`docs/usage/maintenance.md`](docs/usage/maintenance.md)).
+Start it with `au dashboard` (without a global link: `npm run cli -- dashboard`), or ask your Lead.
 
 ![Sample data: the Lanes page on a wide screen, quota per subscription above, running tasks below](docs/assets/dashboard-wide-en.webp)
 
@@ -275,6 +235,22 @@ As of 2026-12-29:
 - **Cost-aware consults & streaming ZCode progress** — non-surplus escalate seats now require `--why` on consults with clearer cost ratios in `au lanes`, and ZCode streams mid-turn assistant speech and thinking incrementally.
 - Upgrade notes and full changelog: [`docs/changelog-2026-12-29-v0.20.0.md`](docs/changelog-2026-12-29-v0.20.0.md). Restart your MCP hosts and dashboard (`au dashboard restart`), and re-run `npm link` once if you want the global `au` alias.
 
+## Quick start
+
+Prerequisites: Node 22 (or 24 ≥ 24.23.0), Git, and at least one vendor harness already signed in on
+this machine (such as `claude` or `codex`).
+
+- **Let your agent install it:** point your agent at this repo and say *"install Agent Union by
+  following [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md)"*.
+- **Or install the checkout yourself:**
+  - **Windows:** `powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/DrDexter6000/agent-union/main/install.ps1 | iex"`
+  - **Linux / macOS:** `curl -fsSL https://raw.githubusercontent.com/DrDexter6000/agent-union/main/install.sh -o /tmp/install.sh && less /tmp/install.sh && bash /tmp/install.sh`
+
+Full step-by-step setup, lane activation, MCP host binding, first canary run, and clean uninstall live
+in one place — [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md): §3 prerequisites, §4a install & uninstall,
+§4b link the skill, §4c enable a lane, §4d validate (`au doctor`), §4e bind your MCP host, §4f first
+read-only canary.
+
 ## Platform support
 
 > [!WARNING]
@@ -286,13 +262,13 @@ As of 2026-12-29:
 > - **macOS** (experimental): all tests pass, and no harness has been tried yet.
 
 <details>
-<summary>Trust & security boundary (local single-user tool)</summary>
+<summary>Trust, security boundary & clean uninstall (local single-user tool)</summary>
 
 Agent Union is built for **one developer on their own machine**, not multi-tenant teams or untrusted sandboxes:
 
 - **Your OS user, your files.** Workers run under your OS account. For delivery runs, Agent Union isolates edits in a git worktree, passes only each lane's allowlisted environment variables, and redacts known secrets from transcripts — it cannot stop a local process from reading other files your account can read. Preventing malicious writes is the job of each harness's own OS sandbox (such as Codex's `workspace-write`).
 - **Code goes to the vendors you enable.** Files a worker reads are sent to that lane's model vendor; keep code offline if your policy forbids external model calls.
-- **Unattended runs.** Read [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md) §6 first (check `stopVerified`, watch `ALERTS.log`). Technical details: [`docs/02-architecture.md`](docs/02-architecture.md) §2.5 & §4.6.
+- **Clean exit anytime.** Both `install.ps1 -Uninstall` and `install.sh --uninstall` unlink skills and back up `runs/`, `runs-archive/`, `.wao/`, and `config/agents.json` before removing the checkout — exact commands and unattended safety rules: [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md) §4a & §6; architecture details: [`docs/02-architecture.md`](docs/02-architecture.md) §2.5 & §4.6.
 
 </details>
 

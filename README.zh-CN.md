@@ -19,34 +19,14 @@ Agent Union 让它把活派给别家的 agent：Claude Code、Codex、Antigravit
 
 **主控用你顺手的，干活请别家的。**
 
+![示例数据：三个宿主窗口，右侧都嵌着看板（车道、项目、历史）](docs/assets/dashboard-in-host-zh.webp)
+
 工会靠一部成文宪法运转，不靠口头承诺：宪法在 [`docs/01-prd.md`](docs/01-prd.md) §0。
 
 Windows、Linux 都能用，不要 Docker · macOS 实验性（[各平台支持到哪一步](#平台支持)） · 仅两个直接生产依赖、零开发依赖
 
 > **一句话入会：**把这个仓库丢给你的 agent，说"按
 > [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md) 装好 Agent Union"。有一个 worker 就能成立分会。
-
-## 快速开始
-
-前置条件一行：Node 22，或 24 ≥ 24.23.0 · Git · 本机至少有一家你已官方登录的原厂 harness（如 `claude` 或 `codex`）。
-
-1. **安装。** Windows（一行命令，默认装到 `%USERPROFILE%\wao`，其余参数见 [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md) §4a）：
-   `powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/DrDexter6000/agent-union/main/install.ps1 | iex"`。
-   Linux/macOS（先下载审阅、再运行）：
-   `curl -fsSL https://raw.githubusercontent.com/DrDexter6000/agent-union/main/install.sh -o /tmp/install.sh && less /tmp/install.sh && bash /tmp/install.sh`。
-   手动装也行：`git clone` 本仓库，进检出目录 `npm ci`。
-2. **暴露全局命令。** 检出目录里 `npm link`——同时装上 `au` 和 `wao`（同一个程序，`wao` 为兼容保留）。
-3. **启用一条车道。** `au onboarding --agent <lane> --apply`：探测该 harness 并把第一条车道写进 `config/agents.json`（走 §4c 让 agent 代装时，agent 会先问三个派工偏好问题）。
-4. **体检、接宿主。** `au doctor`（建议性环境自检），再 `au mcp bind --host <host> --cwd <目标项目>`（打印对应宿主的 MCP 注册片段；`codex` 会写入 `<目标项目>/.codex/config.toml`）。
-5. **首条只读试跑。** `au run <lane> --read-only --cwd <目标项目> --prompt "Read package.json and report the package name. One sentence."`——隔离克隆里的只读观察 run（advisory，不交付、保留 transcript）。
-
-更细的步骤和"一句话让你的 agent 装"入口都在 [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md)：§3 前置条件，§4a 安装，§4b 给你的 agent 装 skill，§4c 回答三个问题、启用车道，§4d 自检，§4e 接上 MCP host，§4f 跑一次只读试跑。
-
-### 信任、权限与卸载，三行说清
-
-- **同账号运行。** 一切都在你的本机系统账号下跑；交付任务把改动落在隔离的 git worktree——这是改动隔离，**不是** OS 安全沙箱。
-- **代码发给谁由车道决定。** worker 读到的项目文件会发给对应车道的模型厂商。
-- **随时干净退场。** 先停常驻看板（`au dashboard stop`），再从安装目录卸载——Windows：`powershell -NoProfile -ExecutionPolicy Bypass -File %USERPROFILE%\wao\install.ps1 -Uninstall`，Linux/macOS：`bash ~/wao/install.sh --uninstall`；默认先备份 `runs/`、`runs-archive/`、`.wao/`、`config/agents.json` 再删仓。卸载细则见 [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md) §4a，安全边界见 [`docs/02-architecture.md`](docs/02-architecture.md) §2.5、§4.6 与 [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md) §6。
 
 ## 对比与不适用场景
 
@@ -97,7 +77,7 @@ flowchart LR
 
 入会不用换东家：宿主做得好的一样不碰，只补它缺的。
 
-- **什么都不用放弃。** 对话、编辑、远程操作、computer use，原来在哪用，现在还在哪用。
+- **什么都不用放弃。** 对话、编辑、远程操作、语音输入、computer use，原来在哪用，现在还在哪用。
 - **宿主升级，照样享受。** 厂商推出的新功能，立即就能用上。
 - **不绑死在一个宿主上。** 换个宿主，worker、运行记录和看板都还是原来那套。
 
@@ -166,15 +146,13 @@ agent，而是全体会员：它们天天用 Agent Union 开发 Agent Union，�
 
 ## 公告栏
 
-看板是一个本地只读网页，优先按竖屏设计。在宿主的内置浏览器里打开：左边和主控说话，右边看活干到哪了。
-
-![示例数据：三个宿主窗口，右侧都嵌着看板（车道、项目、历史）](docs/assets/dashboard-in-host-zh.webp)
+看板是一个本地只读网页，竖屏嵌进宿主侧栏（见本页顶部截图）和宽屏浏览都支持；默认本机 `127.0.0.1` 免密直进，同时支持可信局域网下手机扫码随时瞄一眼进度（终端口令 + 10 分钟一次性票据二维码；公共或不可信网络加 `--local-only`，详见 [`docs/usage/maintenance.md`](docs/usage/maintenance.md)）。
 
 - **车道**：每份订阅还剩多少额度，谁在干活。
 - **项目**：每件事走到哪一站；橙色的，是在等主控处理。
 - **历史**：过去一天、一周或一个月，token 用量也在里面。
 
-宽屏也支持。在安装目录跑 `au dashboard`（没做全局 link 就用 `npm run cli -- dashboard`）打开，或者让主控替你开。默认本机 `127.0.0.1` 免密直进，同时开启局域网只读访问（终端打印口令与 10 分钟一次性扫码二维码）；公共或不可信网络请加 `--local-only`（详见 [`docs/usage/maintenance.md`](docs/usage/maintenance.md)）。
+跑 `au dashboard`（没做全局 link 用 `npm run cli -- dashboard`）即可打开，或者让主控替你开。
 
 ![示例数据：宽屏看板的车道页，上面是每份订阅的额度，下面是工作中的任务](docs/assets/dashboard-wide-zh.webp)
 
@@ -214,6 +192,17 @@ Agent Union 就坐在这两头中间。harness 还用你手上那个，我们只
 - **会审加码席门控与 ZCode 过程表达**——非富余加码席会审须写明 `--why` 并在 `au lanes` 显露成本倍差；ZCode（GLM）改为轮内增量上报进展。
 - 升级须知与完整变更：[`docs/changelog-2026-12-29-v0.20.0.md`](docs/changelog-2026-12-29-v0.20.0.md)。升级后请重启 MCP 宿主与看板（`au dashboard restart`），老环境重跑一次 `npm link` 即可启用 `au`。
 
+## 快速开始
+
+前置条件：Node 22（或 24 ≥ 24.23.0）、Git，以及本机至少一家已官方登录的原厂 harness（如 `claude` 或 `codex`）。
+
+- **让你的 agent 代装：** 把这个仓库丢给你的 agent，说"按 [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md) 装好 Agent Union"。
+- **或者手动装好本机检出：**
+  - **Windows：** `powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/DrDexter6000/agent-union/main/install.ps1 | iex"`
+  - **Linux / macOS：** `curl -fsSL https://raw.githubusercontent.com/DrDexter6000/agent-union/main/install.sh -o /tmp/install.sh && less /tmp/install.sh && bash /tmp/install.sh`
+
+完整的安装、启用车道、接宿主、首条只读试跑与干净卸载步骤都在同一处维护——[`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md)：§3 前置条件，§4a 安装与卸载，§4b 链接 skill，§4c 启用车道，§4d 自检（`au doctor`），§4e 接入 MCP host，§4f 首次只读试跑。
+
 ## 平台支持
 
 > [!WARNING]
@@ -224,13 +213,13 @@ Agent Union 就坐在这两头中间。harness 还用你手上那个，我们只
 > - **macOS**（实验性）：测试已通过，harness 还没试。
 
 <details>
-<summary>安全与信任边界（单人本地工具）</summary>
+<summary>安全、信任边界与干净卸载（单人本地工具）</summary>
 
 Agent Union 面向**单人开发者在自己电脑上使用**，不是多租户或强隔离沙箱：
 
 - **同账号运行，靠各自沙箱拦恶意写。** worker 以你的本机系统账号运行。对交付任务，Agent Union 用独立 git worktree 隔离代码改动、按车道白名单传环境变量、并对已知密钥做日志脱敏，但挡不住本机进程读取你账号本来就能读的文件；真正拦截恶意写入靠各 harness 自己的系统沙箱（例如 Codex 的 `workspace-write`）。
 - **代码发给哪家由你选的车道决定。** worker 读到的项目文件会发给对应模型厂商；若项目政策不允许代码出网，请勿启用云端模型车道。
-- **无人值守先看守则。** 长跑前先读 [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md) §6（核验 `stopVerified`、留意 `ALERTS.log`）。机制细节见 [`docs/02-architecture.md`](docs/02-architecture.md) §2.5、§4.6。
+- **随时干净退场。** `install.ps1 -Uninstall` 与 `install.sh --uninstall` 都会先摘技能链接并默认备份 `runs/`、`runs-archive/`、`.wao/`、`config/agents.json` 再删仓；卸载命令与无人值守守则见 [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md) §4a、§6，机制细节见 [`docs/02-architecture.md`](docs/02-architecture.md) §2.5、§4.6。
 
 </details>
 
