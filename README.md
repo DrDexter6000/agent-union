@@ -63,19 +63,20 @@ flowchart LR
 **brainstorm** a plan or a task brief. Stopping, continuing and correcting a run:
 [`SKILL.md`](SKILL.md).</sub>
 
-## Five rules of the shop floor
+## Why Agent Union
 
-### 1. Nobody gets replaced
+### 1. Empower your Lead agent, don't replace it
 
 Joining a union does not mean changing employers. Agent Union sits quietly under the flagship host
-you already use — leaving alone what it does best and adding the crew it lacks.
+you already use — empowering your Lead agent with what it lacks while leaving alone what it does
+best.
 
 - **Ride on frontier UX for free.** Chat, editing, Remote Control, voice, and Computer Use stay built
   and upgraded by your host's own vendor.
 - **No lock-in either way.** Switch hosts tomorrow, and your workers, run ledger, and dashboard stay
   right where they are.
 
-### 2. Everybody brings their own tools
+### 2. Every trade keeps its own tools
 
 Every vendor tunes its harness for its own models — prompts, tools, caching, sandboxes, permissions.
 Agent Union drives those official harnesses directly instead of imitating them: Claude Code, Codex
@@ -111,7 +112,7 @@ Versions are the ones last verified on the maintainer's machine.
 </details>
 <!-- lanes:end -->
 
-### 3. Nobody grades their own homework
+### 3. Solidarity beats groupthink
 
 Different model families make different mistakes. Let a cheaper model build and a stronger family
 audit, or call a council before writing a line of code. They may disagree, and that is the point:
@@ -121,7 +122,7 @@ unidentifiable families are flagged as unchecked, not blocked. Why mixing models
 [OpenRouter Fusion](https://openrouter.ai/blog/announcements/fusion-beats-frontier),
 [Mixture-of-Agents](https://arxiv.org/abs/2406.04692).
 
-### 4. No paid quota left behind: Tide Routing
+### 4. The shift roster: Tide Routing
 
 You write one shift route per kind of work (coding, frontend & design, images, plan review, delivery
 review): regular crew first, heavyweights on call for hard jobs. Agent Union reads the quota left on

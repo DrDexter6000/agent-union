@@ -59,16 +59,16 @@ flowchart LR
 <sub>这只是标准流程，不是规定动作。动手之前，也可以先开理事会，对方案或任务书**头脑风暴**。中途停止、续接、纠偏：见
 [`SKILL.md`](SKILL.md)。</sub>
 
-## 车间五条铁律
+## 为什么选择 Agent Union
 
-### 1. 谁也不被取代
+### 1. 赋能主控（Lead Agent），而不是取代它
 
-入会不用换东家：Agent Union 安静叠在你顺手的大厂原厂宿主下面，宿主拿手的一样不碰，只给它补上别家的工友。
+入会不用换东家：Agent Union 安静叠在你顺手的大厂原厂宿主下面，只给主控补上它缺的别家工友，它原本拿手的一样不碰。
 
 - **白享大厂一线体验。** 对话、编辑、Remote Control、语音输入、Computer Use 继续由原厂持续维护和进化，新功能一出立即用上。
 - **两头都不绑死。** 哪天你想换宿主，你的工友、运行账本和看板原封不动跟着走。
 
-### 2. 各带各的家伙（原汤化原食）
+### 2. 原汤化原食：各带各的家伙
 
 每家厂商都为自家模型调过自家的 harness：提示词、工具、缓存、权限。Agent Union 直接驱动这些原厂 harness，不去模仿：Claude Code、Codex CLI、ZCode 跑 GLM、Kimi 桌面 web 通道、DeepSeek 走 ACP、MiniMax Code、Google Antigravity CLI。共支持 7 个 backend 适配器。
 
@@ -101,11 +101,11 @@ flowchart LR
 </details>
 <!-- lanes:end -->
 
-### 3. 谁也别给自己批作业
+### 3. 团结，但不必一致
 
 不同家族的模型，犯的错不一样。让便宜的模型干活、换一家强模型把关；拿不准的事先开一场理事会。它们吵起来正是用处所在：每一席原话完整摆在面前，由主控拍板。规矩带牙齿：交付审查默认拒绝与作者同族系的复核者，除非主控写明理由（`--why`）硬派；认不出的族系只标"未核对"，不拦。为什么跨族混用管用：[OpenRouter Fusion](https://openrouter.ai/blog/announcements/fusion-beats-frontier)、[Mixture-of-Agents](https://arxiv.org/abs/2406.04692)。
 
-### 4. 不浪费一份买好的额度：潮汐派工（Tide Routing）
+### 4. 排班表：潮汐派工（Tide Routing）
 
 每类活（写代码、前端与设计、生图、方案会审、交付审查）写一条排班路线：常规班先上，硬骨头留给加码席。Agent Union 盯住每份订阅的剩余额度自动换班：
 
