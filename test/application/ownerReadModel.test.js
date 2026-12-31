@@ -2744,10 +2744,15 @@ test("会审席位：按有无 reviewedRunId 把 plan_review / delivery_review �
       { agentId: "seat_a", taskType: "delivery_review", readOnly: true },
       { agentId: "seat_b", taskType: "delivery_review", readOnly: true },
     ], "被审 run 在场 → 交付会审");
-    assert.deepEqual(await invoke({ reviewedRunId: "" }), [
+    assert.deepEqual(await invoke({ reviewedRunId: null }), [
       { agentId: "seat_a", taskType: "plan_review", readOnly: true },
       { agentId: "seat_b", taskType: "plan_review", readOnly: true },
-    ], "空串等于没有");
+    ], "显式 null 等于没有");
+    await assert.rejects(
+      () => invoke({ reviewedRunId: "" }),
+      (e) => e?.name === "ReviewedRunNotFoundError",
+      "空串显式传入必须失败闭锁，不静默降级为方案会审",
+    );
   } finally {
     rmrfRetry(dir);
   }
