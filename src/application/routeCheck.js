@@ -13,7 +13,8 @@
 //   - 静态硬门禁：车道被暂停（dispatchHold），或不在允许池里（实际采纳链上的 order
 //     格 ∪ 进了候选的富余加码格 ∪ 本用途 escalate）。普通 why、路线不 firm 都不
 //     放行；唯一豁免是当轮用户明文指定（why 以"用户指定："开头），照派记
-//     off_route_why、不记轮换。暂停门禁不依赖路线表：没写路线表、只读派发也生效。
+//     off_route_why、不记轮换。暂停门禁不依赖路线表：没写路线表、只读派发、闭集
+//     外的用途都生效。
 //   - 环 1（免理由）：所选车道在 pick 所在的那一格里（同组未暂停成员都算——格成员
 //     由 routePlan 的"实际采纳的格"内部派生给出，多跳 fallback 也一路带下来；公共
 //     lanePlan 形状不带内部派生字段）；pick 是富余加码提上来的时，常规首选格里的
@@ -28,8 +29,10 @@
 //   - 降级：路线表没写（或表在场但该用途没写）→ 只核暂停（其余无行、无事实、不记
 //     轮换）。路线表结构损坏（顶层 routes 不是对象 / 当前用途或 fallback 链上用途
 //     被作废；只看 routes().meta 的结构化结果，不解析中文文案）→ 允许池无法确定，
-//     拒派。路线表读得出、只是算路/额度备料失败 → 暂停与池外照样硬拒，池内车道记
-//     unsure + "路线不可用，未核对"、不记轮换。当前用途（或采纳链上）只有非结构
+//     拒派。路线表读得出、只是算路/额度备料失败 → 暂停与池外照样硬拒；不依赖算路
+//     的规矩照样核（路线表 escalate 里的加码车道证明不了富余、要 why；delivery-review
+//     的同族系），其余池内车道记 unsure + "路线不可用，未核对"、一律不记轮换。当前
+//     用途（或采纳链上）只有非结构
 //     issue（车道被剔出格、escalate 被去掉、fallback 边被切断）→ 照常核对剩下的
 //     路线，仅加一行"路线有剔除项，已按剩余路线核对"；拒派错误里也带同一条。顶层
 //     notes/quota 的 issue 与别的用途的 issue 不影响核对。
@@ -62,7 +65,8 @@ export const LANE_OFF_ROUTE_CODE = "lane_off_route";
 export const DEFAULTED_PURPOSE_NOTE_CLI = "（没写 --purpose，按 worker 算；会审请用 wao consult run，其他用途写 --purpose）";
 export const DEFAULTED_PURPOSE_NOTE_MCP = "（没写 purpose，按 worker 算；会审请用 run_consult，其他用途写 purpose）";
 
-/** 当轮用户明文指定：闭集前缀 + 冒号后有实质内容（只认形状，不解析语义）。 */
+/** 当轮用户明文指定：闭集前缀 + 冒号后有实质内容。只做前缀与非空字符的形状校验，
+ *  不校验语义真实性（用户是否真的说过，归 Lead；控制面不读对话）。 */
 export const USER_DIRECTIVE_PREFIX_RE = /^(?:用户指定|user[- ]?(?:specified|override))\s*[:：]\s*\S/i;
 
 /** why 是否是当轮用户明文指定（暂停/池外的唯一留痕豁免）。 */
@@ -507,7 +511,6 @@ export async function checkWorkerDispatchRoute({
 } = {}) {
   const routed = WORKER_ROUTE_PURPOSES.includes(purpose);
   const skipped = { status: "skipped", fact: null, line: null, rotationEligible: false, purpose, lane };
-  if (!routed && purpose !== null) return skipped;
   const holdOf = (id) => laneDispatchHold(laneHandle, id);
   const hold = holdOf(lane);
   const directive = isUserExplicitDirective(why);
@@ -526,6 +529,8 @@ export async function checkWorkerDispatchRoute({
     ...ladderFactsOf(checked, holdOf),
     ...fields,
   });
+  // 暂停门禁先于一切路线判定：路线表在场与否、用途合法与否（只读派发 purpose=null、
+  // 闭集外的用途）都挡住暂停车道——不借 skipped 跳过。
   if (hold && !directive) throw refusal({ hardBlock: true, blockKind: "paused", holdReason: hold });
   if (checked.status === "route_invalid") throw refusal({ hardBlock: true, blockKind: "route_invalid" });
   const outOfPool = checked.status !== "skipped" && !consultSeatRules({
@@ -561,7 +566,25 @@ export async function checkWorkerDispatchRoute({
     return result("off_route_why", withPrunedLine(line, pruned), { rotationEligible: false, factWhy: why });
   }
   if (checked.status === "skipped") return skipped;
-  if (checked.status === "unchecked") return result("unsure", UNCHECKED_LINE);
+  if (checked.status === "unchecked") {
+    // 算路失败证明不了加码车道富余：路线表原文 escalate 里的车道一律要理由（与真核对
+    // 下"不富余的 escalate 不论 firm 都要理由"同一口径）；常规车道照旧 unsure 放行。
+    if (!(Array.isArray(checked.route.escalate) && checked.route.escalate.includes(lane))) {
+      return result("unsure", UNCHECKED_LINE);
+    }
+    const note = `算路不可用，无法确认加码车道 ${lane} 是否富余`;
+    if (typeof why === "string" && why.length > 0) {
+      return result("off_route_why", `${withPrunedLine(`${note}，带理由照派`, pruned)}；${UNCHECKED_LINE}`, { factWhy: why });
+    }
+    // 文案里的"该派谁"给路线表第一格常规格（去掉暂停/未接线的）——静态顺位，不是算
+    // 出来的 pick（reason 里写明算路不可用）。
+    const firstCell = Array.isArray(checked.route.order?.[0]) ? checked.route.order[0] : [];
+    throw refusal({
+      expected: firstCell.filter((id) => !holdOf(id)),
+      reason: `${note}，按路线表静态常规顺位核对`,
+      inEscalate: true,
+    });
+  }
 
   const purposePlan = checked.purposePlan;
   const regularPick = checked.regularPickCell;
@@ -712,15 +735,22 @@ export async function checkConsultSeats({
     })
     : null;
   const held = seatList.filter((seat) => holdLookup(seat));
-  const hardSeats = seatList.filter((seat) => held.includes(seat)
-    || (seatRules !== null && !seatRules.allowed.includes(seat)));
+  const outOfPool = seatRules === null ? [] : seatList.filter((seat) => !seatRules.allowed.includes(seat));
+  const hardSeats = seatList.filter((seat) => held.includes(seat) || outOfPool.includes(seat));
+  // 每个硬违规席位独立核"暂停"与"池外"两因，同时命中就合并写清（不因先命中一项
+  // 漏掉另一项）；车道带 use 时一律附用途说明（只展示，不参与判定）。
+  const holdText = (seat) => {
+    const hold = holdLookup(seat);
+    return `被暂停（${typeof hold === "string" ? hold : "dispatchHold"}）`;
+  };
+  const offText = `不在 ${purpose} 路线的 order/escalate 里`;
   const hardOffenders = hardSeats.map((seat) => {
-    if (held.includes(seat)) {
-      const hold = holdLookup(seat);
-      return `${seat} 被暂停（${typeof hold === "string" ? hold : "dispatchHold"}）`;
-    }
     const use = laneUseOf(laneHandle, seat);
-    return `${seat} 不在 ${purpose} 路线的 order/escalate 里${use ? `（用途说明：${use}）` : ""}`;
+    const useText = use ? `（用途说明：${use}）` : "";
+    const isHeld = held.includes(seat);
+    if (isHeld && outOfPool.includes(seat)) return `${seat} ${holdText(seat)}且${offText}${useText}`;
+    if (isHeld) return `${seat} ${holdText(seat)}${useText}`;
+    return `${seat} ${offText}${useText}`;
   });
   const expected = seatRules === null ? [] : seatRules.allowed.filter((seat) => !holdLookup(seat));
   const refusal = (offenders, fields) => new LaneOffRouteError({
@@ -739,13 +769,12 @@ export async function checkConsultSeats({
     holdReason: held.length > 0 ? holdLookup(held[0]) : null,
     laneUse: laneUseOf(laneHandle, hardSeats[0]),
   });
-  const exemption = () => {
-    const kinds = [
-      hardSeats.length > held.length ? "池外" : null,
-      held.length > 0 ? "暂停" : null,
-    ].filter(Boolean).join("/");
-    return `用户指定豁免（${kinds}）：${hardOffenders.join("；")}`;
-  };
+  // 豁免类别按实际命中的两因拼出：单席同时暂停又池外时两样都标（不能靠"硬违规席位数
+  // 多于暂停席位数"反推池外——同一个席位同时命中两因时位数相等）。
+  const exemption = () => `用户指定豁免（${[
+    outOfPool.length > 0 ? "池外" : null,
+    held.length > 0 ? "暂停" : null,
+  ].filter(Boolean).join("/")}）：${hardOffenders.join("；")}`;
   const factOf = (verdict, factWhy) => buildRouteFact({
     verdict, purpose, expected, why: factWhy, redactString,
   });
@@ -759,37 +788,31 @@ export async function checkConsultSeats({
     if (!directive) throw refusal(hardOffenders, hardFields());
     return { ...skipped, fact: factOf("off_route_why", why), lines: [exemption()] };
   }
-  if (checked.status === "unchecked") {
-    if (hardSeats.length > 0 && !directive) throw refusal(hardOffenders, hardFields());
-    return {
-      status: "unchecked",
-      fact: hardSeats.length > 0 ? factOf("off_route_why", why) : factOf("unsure"),
-      lines: [...(hardSeats.length > 0 ? [exemption()] : []), UNCHECKED_LINE],
-      rotationEligible: false,
-      purpose,
-      seats: seatList,
-    };
-  }
 
-  const purposePlan = checked.purposePlan;
   // 加码席位的理由规矩与单席派发（checkWorkerDispatchRoute）同一套：本用途
   // escalate 里此刻**不富余**的席位要 --why；进了候选的富余加码席位免（TD-499——
-  // 常规席够用时误选高成本加码席要有理由，不再零摩擦放行）。
-  const surplusEscalateSet = new Set(Array.isArray(purposePlan.escalateSurplus) ? purposePlan.escalateSurplus : []);
-  // 常规候选 = 候选里非"非富余加码席"的席位（富余加码席位免理由，算常规）。
-  const regularCandidates = (Array.isArray(purposePlan.candidates) ? purposePlan.candidates : [])
-    .filter((id) => !(seatRules.check(id, holdLookup).requiresWhy && !surplusEscalateSet.has(id)));
+  // 常规席够用时误选高成本加码席要有理由，不再零摩擦放行）。算路失败
+  // （unchecked）证明不了富余：静态 escalate 里的席位都要理由——不因算路失败放行。
+  const purposePlan = checked.status === "checked" ? checked.purposePlan : null;
+  const surplusEscalateSet = new Set(Array.isArray(purposePlan?.escalateSurplus) ? purposePlan.escalateSurplus : []);
+  const needsWhyOf = (seat) => seatRules.check(seat, holdLookup).requiresWhy && !surplusEscalateSet.has(seat);
+  // 常规候选 = 候选里非"要理由的加码席"的席位（富余加码席位免理由，算常规）；
+  // unchecked 没有候选，按静态允许池（order 在前）给可替代的常规席。
+  const regularCandidates = (purposePlan !== null
+    ? (Array.isArray(purposePlan.candidates) ? purposePlan.candidates : [])
+    : seatRules.allowed.filter((id) => !holdLookup(id)))
+    .filter((id) => !needsWhyOf(id));
+  const uncheckedNote = checked.status === "unchecked" ? "；算路不可用，无法确认富余" : "";
 
   // 环 2 的偏离（带理由可过）。有硬拒时不写"附 --why"，免得像是补理由就能过。
   const offenders = [];
   const rejectedSeats = new Set(hardSeats);
   for (const seat of seatList) {
-    const eligibility = seatRules.check(seat, holdLookup);
-    if (eligibility.accepted && eligibility.requiresWhy && !surplusEscalateSet.has(seat)) {
+    if (needsWhyOf(seat)) {
       const alternative = regularCandidates.length > 0
         ? `，常规席 ${regularCandidates.join("、")} 可替代`
         : "";
-      offenders.push(`${seat} 是 ${purpose} 路线的加码席（escalate${alternative}）${hardSeats.length > 0 ? "" : "，需附 --why"}`);
+      offenders.push(`${seat} 是 ${purpose} 路线的加码席（escalate${alternative}${uncheckedNote}）${hardSeats.length > 0 ? "" : "，需附 --why"}`);
       rejectedSeats.add(seat);
     }
   }
@@ -830,6 +853,26 @@ export async function checkConsultSeats({
       });
     if (seatFamilies.some((s) => !known(s.family)) || !known(authorFamily)) familyUnknown = true;
     offenders.push(...sameFamilySeats, ...authorMatches);
+  }
+
+  // 算路失败（unchecked）：硬拒（暂停/池外）与环 2（加码席要理由、同族系）照核——
+  // 静态表与族系都不依赖算路；没有偏离才按 unsure 放行。一律不记轮换。
+  if (checked.status === "unchecked") {
+    if (hardSeats.length > 0 && !directive) throw refusal([...hardOffenders, ...offenders], hardFields());
+    if (offenders.length > 0 && !(typeof why === "string" && why.length > 0)) throw refusal(offenders, {});
+    const deviated = hardSeats.length > 0 || offenders.length > 0;
+    return {
+      status: "unchecked",
+      fact: factOf(deviated ? "off_route_why" : "unsure", deviated ? why : undefined),
+      lines: [
+        ...(hardSeats.length > 0 ? [exemption()] : []),
+        ...(offenders.length > 0 ? [`路线偏离（带理由照派）：${offenders.join("；")}`] : []),
+        UNCHECKED_LINE,
+      ],
+      rotationEligible: false,
+      purpose,
+      seats: seatList,
+    };
   }
 
   if (hardSeats.length > 0 && !directive) throw refusal([...hardOffenders, ...offenders], hardFields());

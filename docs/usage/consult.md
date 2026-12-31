@@ -115,7 +115,7 @@ npm run cli -- consult show <consultId> --out-dir final/
 
 ### 名字与路线核对
 
-结果与 MCP 回执带 `label`（`[席位A+席位B] <任务书标题>`，随组记录保存）。派席位前按同一路线核对（规则权威见[车道](lanes.md)「Owner 的个人设定」）：有 `--reviewed-run` 按交付审查、否则按方案会审。席位被暂停或在该用途路线的允许池外，整场拒派 `lane_off_route`，只有用户本轮明文点名时 `--why "用户指定：<依据>"`（MCP `why`）豁免；非富余加码席（`escalate` 且未因富余进入候选），或交付审查时与作者或彼此同族系（族系未知不拦），没带 `--why` 同样整场拒派。结果的 `route`：没有可记的核对就省略，算路失败记 `unsure`。
+结果与 MCP 回执带 `label`（`[席位A+席位B] <任务书标题>`，随组记录保存）。派席位前按同一路线核对（规则权威见[车道](lanes.md)「Owner 的个人设定」）：有 `--reviewed-run` 按交付审查、否则按方案会审。席位被暂停或在该用途路线的允许池外，整场拒派 `lane_off_route`，只有用户本轮明文点名时 `--why "用户指定：<依据>"`（MCP `why`）豁免；非富余加码席（`escalate` 且未因富余进入候选），或交付审查时与作者或彼此同族系（族系未知不拦），没带 `--why` 同样整场拒派（算路失败时这两条照样核）。结果的 `route`：没有可记的核对就省略，算路失败记 `unsure`。`--reviewed-run` 缺值或指向的运行读不出自己的 `run.started`，以 `reviewed_run_not_found` 零派发拒绝，不会降级成方案会审。
 
 ## 场景 4e：审计席测试协议（WAO_ALLOW_NESTED_DISPATCH 命令级授权）
 

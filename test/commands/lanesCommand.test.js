@@ -1525,7 +1525,8 @@ test("一屏展示生效的锁定、让位和结构化加码条件，仍按显�
     });
     const [review, worker] = routeRowsOf(run.lines);
     assert.match(review, /→ astra.*锁定主力 sol 紧张，暂回轮替/);
-    assert.match(worker, /→ sol\s+常规依次：sol（紧张，剩 10%） → other；sol 剩 10%，强锁主力（直用至耗尽），紧张；/);
+    // astra 同时写在 order 组格与 escalate 里：常规顺位取"不提前加码"的口径，不丢它。
+    assert.match(worker, /→ sol\s+常规依次：sol（紧张，剩 10%） → astra → other；sol 剩 10%，强锁主力（直用至耗尽），紧张；/);
     assert.ok(!worker.includes("同组备用"));
     const summary = "加码（要理由）：astra（满足任一项：额度富余时自动用｜疑难，此刻富余，已进候选）、other（满足任一项：备注：单独核查）";
     for (const line of [review, worker]) {

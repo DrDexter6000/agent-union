@@ -105,9 +105,10 @@ export const RUN_CONSULT_INPUT = z.object({
   // 第 163 批（TD-371）：默认续接各席自己上一轮的 provider 会话；fresh:true 显式
   // 开新支（与 run_dispatch 的 fresh 同名同义），之后 follows 这场会审接这条支。
   fresh: z.boolean().optional(),
-  // 第 346 批：偏离路线的坚持理由（暂停席位/不在 order∪escalate/delivery-review
-  // 的同族系席位）。脱敏+限长后随组记录持久（record.route.why）；不给时偏离
-  // 路线的会审在任何席位派出之前被拒（lane_off_route）。
+  // 第 346 批：允许池内偏离路线的理由（本用途 escalate 里此刻不富余的加码席位、
+  // delivery-review 的同族系席位）。脱敏+限长后随组记录持久（record.route.why）；
+  // 不给时偏离路线的会审在任何席位派出之前被拒（lane_off_route）。暂停与池外席位
+  // 不认普通理由——只认以"用户指定："开头的 why。
   why: z.string().min(1).max(ROUTE_FACT_WHY_MAX).optional(),
   // 0051 读模式分页参数：seat 选席（省略=回执重渲染）、page 选页（默认 1）。
   // 仅 read 模式合法——create 模式携带任一 → 固定文案拒绝（派发计数为 0）。
@@ -701,7 +702,7 @@ export function registerRunConsult(ctx) {
           cwd: consultTarget.root,
           env: process.env,
           dispatchFn: countingDispatcher,
-          // 第 346 批：偏离路线的坚持理由与路线状态文件路径（旋转记录与路线
+          // 第 346 批：允许池内偏离路线的理由与路线状态文件路径（旋转记录与路线
           // 状态的读写都在注入路径上——测试绝不碰真实文件；缺省不在这里兜，
           // 由 routeCheck 一处统一走 defaultRouteStatePath()）。
           ...(typeof input.why === "string" && input.why.trim().length > 0 ? { routeWhy: input.why.trim() } : {}),

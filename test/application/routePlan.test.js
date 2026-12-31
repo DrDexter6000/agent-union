@@ -1211,3 +1211,17 @@ test("富余加码提前时给出常规首选格与常规顺位；没有加码�
   assert.deepEqual(borrowed.regularPickCells.worker, ["b"]);
   assert.deepEqual(borrowed.regularLadders.worker, ["a", "b"]);
 });
+
+test("富余加码车道同时也在 order 里：提前时它仍是常规顺位的成员（常规首选格与顺位都不丢它）", () => {
+  const result = computeRoutePlan({
+    routes: routesOf({ worker: route([["a"], ["b"], ["c"]], "first", { escalate: ["a"] }) }),
+    laneRows: rows({ a: { quota: quota("surplus") }, b: {}, c: {} }),
+    nowMs: NOW, includeAdoptedCells: true,
+  });
+  assert.equal(result.purposes.worker.pick, "a", "加码富余提前，pick 仍是它");
+  assert.deepEqual(result.adoptedCells.worker, ["a"]);
+  // 不提前加码时 order 的第一格就是 a——常规首选格不是被剔掉 a 之后的 b。
+  assert.deepEqual(result.regularPickCells.worker, ["a"], "常规首选格保留 order 里的 a");
+  assert.deepEqual(result.regularLadders.worker, ["a", "b", "c"], "常规顺位是 order 的完整成员");
+  assert.deepEqual(result.ladderCauses.worker, {}, "三条都能用");
+});

@@ -33,7 +33,7 @@ import { runCommand } from "../../src/commands/run.js";
 import { retryCommand } from "../../src/commands/lifecycle.js";
 import { resolveTranscriptPath } from "../../src/projectBuckets.js";
 import { readTranscript, JsonlTranscript } from "../../src/transcript.js";
-import { LANE_OFF_ROUTE_CODE } from "../../src/application/routeCheck.js";
+import { LANE_OFF_ROUTE_CODE, DispatchPurposeConflictError } from "../../src/application/routeCheck.js";
 import { continueRun } from "../../src/application/runContinue.js";
 import { quotaReadingOk, quotaWindow } from "../../src/backends/quotaRead.js";
 
@@ -565,6 +565,91 @@ test("CLI retry：暂停与池外车道不能借重派复活（零 spawn）；�
       assert.equal(started.retryOf, retryOf);
     }
     assert.equal(h.capture.spawned, 2);
+    assert.ok(!existsSync(h.routeStatePath), "retry 不记轮换");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  } finally { h.cleanup(); }
+});
+
+// ── CLI 生图标签：--tag type=image 按 image 用途核对（与 run.started.taskType 同源） ──
+
+const IMAGE_ROUTES = {
+  worker: { order: [["glm-a", "glm-b"]], mode: "first", escalate: [] },
+  image: { order: [["glm-a"]], mode: "first", escalate: [] },
+};
+
+test("CLI run --tag type=image：按 image 路线核对（不是 worker）；配 --purpose 或代码交付是用途冲突，零 spawn", async () => {
+  const h = await makeEnv({ routes: IMAGE_ROUTES });
+  const isConflict = (error) => error instanceof DispatchPurposeConflictError
+    && error.reasonCode === "dispatch_purpose_conflict";
+  try {
+    // glm-b 在 worker 的 order 里、不在 image 的 order 里：只有按 image 核对才会拒。
+    await assert.rejects(
+      () => runCommand(["glm-b", "--prompt", "t", "--tag", "type=image", "--format", "json"], h.cfg),
+      (error) => error.name === "LaneOffRouteError" && error.blockKind === "out_of_pool" && error.hardBlock === true,
+    );
+    assert.equal(h.capture.spawned, 0, "拒派零 spawn");
+
+    const { stdout } = await withCapturedConsole(async () => {
+      await runCommand(["glm-a", "--prompt", "t", "--tag", "type=image", "--format", "json"], h.cfg);
+    });
+    const parsed = JSON.parse(stdout.join("\n"));
+    assert.equal(parsed.route, "ok");
+    const started = await readStartedFact(h.cfg, parsed.runId);
+    assert.equal(started?.route?.purpose, "image", "核对事实按 image 用途");
+    assert.equal(started?.taskType, "image", "固化的任务类型与核对用途同源");
+    assert.equal(h.capture.spawned, 1);
+
+    await assert.rejects(
+      () => runCommand(["glm-a", "--prompt", "t", "--tag", "type=image", "--purpose", "worker"], h.cfg),
+      isConflict,
+    );
+    const specPath = join(h.dir, "delivery.json");
+    writeFileSync(specPath, JSON.stringify({ allowedPaths: ["src"], verificationCommands: ["node --test"] }), "utf8");
+    await assert.rejects(
+      () => runCommand(["glm-a", "--prompt", "t", "--tag", "type=image", "--isolate", "--delivery-spec-file", specPath], h.cfg),
+      isConflict,
+    );
+    assert.equal(h.capture.spawned, 1, "两次用途冲突都零 spawn");
+    // 受理的那一单照常记轮换（按 image 用途）；拒派与用途冲突不新增记录。
+    const doc = JSON.parse(readFileSync(h.routeStatePath, "utf8"));
+    assert.deepEqual(Object.keys(doc.rotation), ["image"]);
+    assert.equal(doc.rotation.image.runId, parsed.runId);
+  } finally { h.cleanup(); }
+});
+
+test("CLI retry --tag type=image：本次标签压过继承类型，按 image 路线核对；配别的用途是冲突", async () => {
+  const h = await makeEnv({ routes: IMAGE_ROUTES });
+  const config = { ...h.cfg, pollInterval: 10, waitTimeout: 5000, timeout: 5000, retries: 0 };
+  const retry = async (runId, ...extra) => {
+    const out = await withCapturedConsole(
+      () => retryCommand([runId, "--run-dir", h.cfg.runDir, ...extra], config),
+    );
+    const printed = out.stdout.join("\n");
+    const parsed = JSON.parse(printed.slice(printed.indexOf("{"), printed.lastIndexOf("}") + 1));
+    const started = (await readTranscript(parsed.transcript)).find((e) => e.type === "run.started");
+    return { parsed, started };
+  };
+  try {
+    await writeSourceRun(h, "run_src_code_b", "glm-b", { taskType: "code" });
+    await writeSourceRun(h, "run_src_code_a", "glm-a", { taskType: "code" });
+    // 原运行是 code（按 worker 核对时 glm-b 在 order 里会放行）；本次 --tag type=image
+    // → 按 image 核对 → glm-b 池外硬拒（普通理由不放行）。
+    await assert.rejects(
+      () => retry("run_src_code_b", "--tag", "type=image", "--why", "确有理由"),
+      (error) => error.name === "LaneOffRouteError" && error.blockKind === "out_of_pool" && error.hardBlock === true,
+    );
+    await assert.rejects(
+      () => retry("run_src_code_b", "--tag", "type=image", "--purpose", "worker"),
+      (error) => error instanceof DispatchPurposeConflictError && error.reasonCode === "dispatch_purpose_conflict",
+    );
+    assert.equal(h.capture.spawned, 0, "拒派与冲突都零 spawn");
+
+    // 放行的一单：核对事实与固化的任务类型都按本次标签（image），不按继承的 code。
+    const { started } = await retry("run_src_code_a", "--tag", "type=image");
+    assert.equal(started.route.purpose, "image");
+    assert.equal(started.route.verdict, "ok");
+    assert.equal(started.taskType, "image");
+    assert.equal(h.capture.spawned, 1);
     assert.ok(!existsSync(h.routeStatePath), "retry 不记轮换");
     await new Promise((resolve) => setTimeout(resolve, 200));
   } finally { h.cleanup(); }

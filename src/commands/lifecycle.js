@@ -21,7 +21,7 @@
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { findLatestBound, findFirstBound, findState, readTranscript, TERMINAL_STATES, inheritableOwnerTaskType } from "../transcript.js";
+import { findLatestBound, findFirstBound, findState, readTranscript, TERMINAL_STATES, inheritableOwnerTaskType, parseTags, persistedOwnerTaskType } from "../transcript.js";
 import { resolveTranscriptPath } from "../projectBuckets.js";
 // TD-341（第 89 批续修 4）：resume 接管的 runner stderr 证据文件（adapters →
 // application 下向）。
@@ -185,11 +185,15 @@ export async function retryCommand(args, config) {
     {},
     config?.readRegistry ?? readRegistry,
   );
-  // 重派同样按当前路线与暂停说明核对（用途按继承的任务类型推导：生图=image，
-  // 其余=worker；--purpose / --why 与 run 同义）——不能借 retry 复活已暂停或池外的
-  // 车道。拒派在 start 之前抛出，零副作用。
+  // 重派同样按当前路线与暂停说明核对（用途按任务类型推导：生图=image，其余=worker；
+  // --purpose / --why 与 run 同义）——不能借 retry 复活已暂停或池外的车道。拒派在
+  // start 之前抛出，零副作用。任务类型与 start 固化进 run.started.taskType 的判定
+  // 同一处（persistedOwnerTaskType）：本次 --tag type=image 压过继承的类型。
+  // retry **不推进派工轮换**：重跑同一单不算新一轮轮换——这里只核对、不记
+  // recordRouteRotation（新派 run / run_dispatch 受理后才记）。
+  const retryTaskType = persistedOwnerTaskType(options.tag !== undefined ? parseTags(options.tag) : undefined, inheritedTaskType);
   const retryPurpose = resolveDispatchPurpose({
-    purposeFlag: options.purpose, taskType: inheritedTaskType ?? undefined,
+    purposeFlag: options.purpose, taskType: retryTaskType ?? undefined,
   });
   const routeInfo = await checkWorkerDispatchRoute({
     purpose: retryPurpose?.purpose ?? null,

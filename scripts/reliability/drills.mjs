@@ -169,9 +169,9 @@ export function createDrills(deps) {
   }
 
   function runCli(cmdArgs, options = {}) {
-    // 派发带 --route-no-rotation（认证派发不推进派工轮换）与一句理由（照常进
-    // run.started.route；它不是用户指定，暂停车道照样拒派）。调用方自己写了的
-    // 都不重复。
+    // 派发带 --route-no-rotation（认证派发不推进派工轮换）与一句理由。认证注册表
+    // 已去掉顶层 routes → 路线核对 skipped：这句理由不进 run.started.route（没有
+    // 核对事实），它也不是用户指定，暂停车道照样拒派。调用方自己写了的都不重复。
     if (cmdArgs[0] === "run") {
       cmdArgs = [...cmdArgs,
         ...(!cmdArgs.includes("--why") ? ["--why", RELIABILITY_ROUTE_WHY] : []),

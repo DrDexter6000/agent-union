@@ -209,12 +209,14 @@ function planPurpose(name, route, ctx, fallbackOf, rotationName = name) {
       : `锁定主力 ${lockState.lane} ${lockState.cause}，暂回轮替；`;
   // 唯一格：当次进候选的富余加码车道从原组格拿出来单独成一格（原组剩下的成员保留），
   // 排在最前；order 里的重复车道按首次出现去重。首选、轮换指针、候选共用这一份。
+  // regularOnly（不提前加码的常规口径）不把加码车道从 order 格里拿出——它同时写在
+  // order 里时就仍是常规格的成员，常规首选格与常规顺位才不会丢掉它。
   const cells = regularOnly ? [] : escalateSurplus.map((id) => [id]);
   const seenLanes = new Set();
   for (const ids of orderCellsRaw) {
     const cleaned = [];
     for (const id of ids) {
-      if (escalateSurplusSet.has(id) || seenLanes.has(id)) continue;
+      if ((!regularOnly && escalateSurplusSet.has(id)) || seenLanes.has(id)) continue;
       seenLanes.add(id);
       cleaned.push(id);
     }
@@ -488,7 +490,7 @@ function planPurpose(name, route, ctx, fallbackOf, rotationName = name) {
  *   候选的富余加码单格），供核对层、会审席位允许集与一屏"多席依次"共用；另带
  *   lockStates、escalateRulesByPurpose，以及 `regularPickCells`（用途 → pick 是富余
  *   加码提上来的时，按常规 order 算出的首选格成员；否则 []）、`regularLadders`
- *   （用途 → 采纳链上常规格车道的完整顺位，不含提到最前的富余加码单格）与
+ *   （用途 → 不提前加码时采纳链上常规格车道的完整顺位，与 regularPickCells 同源）与
  *   `ladderCauses`（用途 → 顺位与加码名单里此刻不能用的车道 → 原因词）；缺省
  *   false——公共输出形状不变（purposes 的每个用途恰七键，顶层仍只有
  *   purposes/notes/issues 三键）。
@@ -578,10 +580,11 @@ export function computeRoutePlan({
       lockStates[name] = cached?.lockState ?? null;
       escalateRulesByPurpose[name] = cached?.escalateRules ?? [];
       baseReasons[name] = cached?.plan?.reason ?? "";
-      regularPickCells[name] = cached?.surplusBoost
-        ? [...(resolve(name, name, 0, true)?.adoptedCell ?? [])]
-        : [];
-      regularLadders[name] = [...new Set((cached?.regularCells ?? []).flat())];
+      // 常规首选格与常规顺位同源：都取"不提前加码"那一次解析（regularOnly）的采纳
+      // 链——未采纳 fallback 时是本用途的常规格，采纳时连它的常规格一起带下来。
+      const regular = resolve(name, name, 0, true);
+      regularPickCells[name] = cached?.surplusBoost ? [...(regular?.adoptedCell ?? [])] : [];
+      regularLadders[name] = [...new Set((regular?.regularCells ?? []).flat())];
       ladderCauses[name] = Object.fromEntries([...regularLadders[name], ...(cached?.plan?.escalate ?? [])]
         .filter((id) => !usable(rowOf(id)))
         .map((id) => [id, causeOf(rowOf(id))]));

@@ -726,6 +726,92 @@ test("算路线抛错（注入缝抛出）→ 池内车道 unsure 照派 + 一�
   } finally { h.cleanup(); }
 });
 
+test("算路失败（unchecked）：派静态 escalate 车道无 why 拒派（环 2，要理由）；带 why 照派 off_route_why、不记轮换；常规车道照旧 unsure", async () => {
+  const h = await makeHandle();
+  const check = (lane, why) => checkWorkerDispatchRoute({
+    ...checkBase(h.dir), peekFn: peekBroken, purpose: "worker", lane, why, redactString: (s) => s,
+    laneHandle: h.handle, lanesDoc: h.lanesDoc,
+  });
+  try {
+    await assert.rejects(() => check("exp-z"), (error) => {
+      assert.ok(error instanceof LaneOffRouteError);
+      assert.equal(error.hardBlock, false, "环 2：带理由可过，不是硬拒");
+      assert.equal(error.inEscalate, true);
+      assert.ok(error.message.includes("算路不可用"), error.message);
+      assert.ok(error.message.includes("无法确认加码车道"), error.message);
+      assert.ok(error.message.includes("--why"), error.message);
+      return true;
+    });
+    const deviated = await check("exp-z", "疑难需要加码席");
+    assert.equal(deviated.status, "unchecked");
+    assert.equal(deviated.fact.verdict, "off_route_why");
+    assert.equal(deviated.fact.why, "疑难需要加码席");
+    assert.equal(deviated.rotationEligible, false, "unchecked 不记轮换");
+    assert.ok(deviated.line.includes("路线不可用，未核对"), deviated.line);
+    // 常规车道：原有口径不变（unsure + 一行）。
+    const regular = await check("glm-a");
+    assert.equal(regular.fact.verdict, "unsure");
+    assert.equal(regular.line, "路线不可用，未核对");
+  } finally { h.cleanup(); }
+});
+
+test("算路失败（unchecked）：会审加码席无 why 拒派、带 why 照派不记轮换；常规席照旧 unsure + 一行", async () => {
+  const h = await makeEscalateConsultHandle();
+  const check = (seats, why) => checkConsultSeats({
+    ...checkBase(h.dir), peekFn: peekBroken, purpose: "plan-review", seats, why, redactString: (s) => s,
+    laneHandle: h.handle, lanesDoc: h.lanesDoc,
+  });
+  try {
+    const offender = "exp-z 是 plan-review 路线的加码席（escalate，常规席 rev-1、rev-2 可替代；算路不可用，无法确认富余）";
+    await assert.rejects(() => check(["exp-z"]), (error) => {
+      assert.ok(error instanceof LaneOffRouteError);
+      assert.equal(error.hardBlock, false, "环 2：带理由可过");
+      assert.ok(error.message.includes(`${offender}，需附 --why`), error.message);
+      return true;
+    });
+    const deviated = await check(["exp-z"], "疑难需要加码席");
+    assert.equal(deviated.status, "unchecked");
+    assert.equal(deviated.fact.verdict, "off_route_why");
+    assert.equal(deviated.fact.why, "疑难需要加码席");
+    assert.equal(deviated.rotationEligible, false, "unchecked 不记轮换");
+    assert.deepEqual(deviated.lines.filter((l) => l.includes("路线")), [
+      `路线偏离（带理由照派）：${offender}，需附 --why`,
+      "路线不可用，未核对",
+    ]);
+    const regular = await check(["rev-1"]);
+    assert.equal(regular.fact.verdict, "unsure");
+    assert.deepEqual(regular.lines, ["路线不可用，未核对"]);
+  } finally { h.cleanup(); }
+});
+
+test("算路失败（unchecked）：delivery-review 的族系核对不依赖算路——同族席无 why 拒派、带 why 照派不记轮换；跨族照旧 unsure", async () => {
+  const h = await makeHandle();
+  const check = (seats, why) => checkConsultSeats({
+    ...checkBase(h.dir), peekFn: peekBroken, purpose: "delivery-review", seats, why, redactString: (s) => s,
+    authorIdentity: { backend: "zcode", modelId: "bigmodel-api/GLM-5" },
+    laneHandle: h.handle, lanesDoc: h.lanesDoc, agentsById: AGENTS_BY_ID,
+  });
+  try {
+    // rev-1（GLM）与作者同族 → 拒（算路失败不放行同族席）。
+    await assert.rejects(() => check(["rev-1", "rev-2"]), (error) => {
+      assert.ok(error instanceof LaneOffRouteError);
+      assert.equal(error.hardBlock, false);
+      assert.ok(error.message.includes("rev-1 与被审作者同族系"), error.message);
+      return true;
+    });
+    const deviated = await check(["rev-1", "rev-2"], "确有理由");
+    assert.equal(deviated.status, "unchecked");
+    assert.equal(deviated.fact.verdict, "off_route_why");
+    assert.equal(deviated.fact.why, "确有理由");
+    assert.equal(deviated.rotationEligible, false);
+    // 跨族席（rev-2 GPT，作者 GLM；rev-3 也是 GLM 族，不能拿来当跨族席）：无违规 →
+    // 原有口径 unsure + 一行。
+    const cross = await check(["rev-2"]);
+    assert.equal(cross.fact.verdict, "unsure");
+    assert.deepEqual(cross.lines, ["路线不可用，未核对"]);
+  } finally { h.cleanup(); }
+});
+
 // ── 会审席位核对 ─────────────────────────────────────────────────────────────
 
 const AGENTS_BY_ID = {
@@ -1266,6 +1352,29 @@ test("暂停门禁不依赖路线表：没写 routes、只读派发（purpose=nu
   }
 });
 
+test("非法非空 purpose 同样挡住暂停车道（不借 skipped 跳过暂停门禁）；没暂停的照旧 skipped", async () => {
+  const h = await makeHandle({ holds: { "glm-a": { dispatchHold: "夹具：暂停" } } });
+  const check = (lane, why) => checkWorkerDispatchRoute({
+    ...checkBase(h.dir), purpose: "no-such-purpose", lane, why, redactString: (s) => s,
+    laneHandle: h.handle, lanesDoc: h.lanesDoc,
+  });
+  try {
+    await assert.rejects(() => check("glm-a", "有理由"), (error) => {
+      assert.equal(error.hardBlock, true);
+      assert.equal(error.blockKind, "paused");
+      return true;
+    });
+    const exempt = await check("glm-a", "用户指定：本轮点名");
+    assert.equal(exempt.status, "skipped", "用途非法：路线不核对，只留暂停豁免事实");
+    assert.equal(exempt.fact.verdict, "off_route_why");
+    assert.equal(exempt.rotationEligible, false);
+    assert.ok(exempt.line.startsWith("用户指定豁免（暂停）：glm-a"), exempt.line);
+    assert.deepEqual(await check("kimi-c"), {
+      status: "skipped", fact: null, line: null, rotationEligible: false, purpose: "no-such-purpose", lane: "kimi-c",
+    });
+  } finally { h.cleanup(); }
+});
+
 test("同组暂停成员不借格子放行：派它是暂停硬拒，expected 也不带它", async () => {
   const h = await makeHandle({ holds: { "glm-b": { dispatchHold: "夹具：暂停" } } });
   const check = (lane) => checkWorkerDispatchRoute({
@@ -1306,6 +1415,39 @@ test("富余加码提前时常规首选同样免理由；其余常规车道仍�
   } finally { h.cleanup(); }
 });
 
+test("富余加码车道同时也在 order 里：派 order 的下一格仍要理由（免理由的常规首选是 order 里的它，不是被剔它之后的下一格）", async () => {
+  const h = await makeHandle({
+    routes: { worker: { order: [["rev-1"], ["rev-2"], ["rev-3"]], mode: "first", escalate: ["rev-1"] } },
+  });
+  const peekFn = async () => ({
+    readings: new Map([["rev-1", quotaReadingOk(
+      { limits: [{ limitId: null, limitName: null, windows: [w(10080, 2, 1700000000000 + 2.5 * 86_400_000)] }], balances: [] },
+      new Date(1700000000000).toISOString(),
+      "fake-source",
+    )]]),
+    cacheKeys: new Map([["rev-1", "K-rev-1"]]),
+  });
+  const check = (lane, why) => checkWorkerDispatchRoute({
+    ...checkBase(h.dir), peekFn, purpose: "worker", lane, why, redactString: (s) => s,
+    laneHandle: h.handle, lanesDoc: h.lanesDoc,
+  });
+  try {
+    const free = await check("rev-1");
+    assert.equal(free.fact.verdict, "ok");
+    assert.deepEqual(free.fact.expected, ["rev-1"]);
+    await assert.rejects(() => check("rev-2"), (error) => {
+      assert.ok(error instanceof LaneOffRouteError);
+      assert.equal(error.hardBlock, false);
+      assert.deepEqual(error.regularPick, ["rev-1"], "常规首选格是 order 里的 rev-1");
+      assert.ok(error.message.includes("常规首选 rev-1 同样免理由"), error.message);
+      assert.ok(error.message.includes("常规顺位：1. rev-1 → 2. rev-2 → 3. rev-3"), error.message);
+      return true;
+    });
+    const deviated = await check("rev-2", "确有理由");
+    assert.equal(deviated.fact.verdict, "off_route_why", "带理由照派");
+  } finally { h.cleanup(); }
+});
+
 test("会审里池外与同族避险同时出现：按硬拒报，不提示普通 why 可放行", async () => {
   const h = await makeHandle();
   const check = (why) => checkConsultSeats({
@@ -1328,6 +1470,42 @@ test("会审里池外与同族避险同时出现：按硬拒报，不提示普�
     const exempt = await check("用户指定：本轮点名");
     assert.equal(exempt.fact.verdict, "off_route_why");
     assert.equal(exempt.rotationEligible, false);
+  } finally { h.cleanup(); }
+});
+
+test("会审硬拒文案：暂停席带 use 时附用途说明；单席既暂停又池外时硬拒文案与豁免行同时写清两因", async () => {
+  const h = await makeHandle({
+    holds: {
+      "rev-2": { dispatchHold: "夹具：暂停", use: "只做会审" },
+      "exp-z": { dispatchHold: "夹具：暂停加码席", use: "只做生图" },
+    },
+  });
+  const check = (seats, why) => checkConsultSeats({
+    ...checkBase(h.dir), purpose: "plan-review", seats, why, redactString: (s) => s,
+    laneHandle: h.handle, lanesDoc: h.lanesDoc, agentsById: AGENTS_BY_ID,
+  });
+  try {
+    // ① 暂停席 rev-2（在 order 里）带 use：硬拒文案含用途说明。
+    await assert.rejects(() => check(["rev-1", "rev-2"]), (error) => {
+      assert.equal(error.hardBlock, true);
+      assert.equal(error.blockKind, "paused");
+      assert.ok(error.message.includes("rev-2 被暂停（夹具：暂停）（用途说明：只做会审）"), error.message);
+      assert.ok(!error.message.includes("池外"), "只在 order 里被暂停，不误报池外");
+      return true;
+    });
+    // ② 单席 exp-z 既暂停又不在 order/escalate 里：两因都写清（旧实现只报暂停）。
+    const dual = "exp-z 被暂停（夹具：暂停加码席）且不在 plan-review 路线的 order/escalate 里（用途说明：只做生图）";
+    await assert.rejects(() => check(["exp-z"]), (error) => {
+      assert.equal(error.hardBlock, true);
+      assert.equal(error.blockKind, "paused");
+      assert.ok(error.message.includes(dual), error.message);
+      return true;
+    });
+    // 用户指定放行：豁免行同一条两因文案，豁免类别两样都标（旧实现漏标"池外"）；不记轮换。
+    const exempt = await check(["exp-z"], "用户指定：本轮点名 exp-z");
+    assert.equal(exempt.fact.verdict, "off_route_why");
+    assert.equal(exempt.rotationEligible, false);
+    assert.deepEqual(exempt.lines.filter((l) => l.startsWith("用户指定豁免")), [`用户指定豁免（池外/暂停）：${dual}`]);
   } finally { h.cleanup(); }
 });
 

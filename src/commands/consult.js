@@ -402,6 +402,11 @@ async function consultRunCommand(args, config, deps = {}) {
   if (options.why !== undefined && (typeof options.why !== "string" || options.why.trim().length === 0)) {
     throw new Error("--why expects a non-empty reason text, e.g. --why \"返工两轮未收敛\"");
   }
+  // --reviewed-run 缺值（parseOptions 记成 true）、空串或空白值一律拒绝：绝不静默
+  // 降级成方案会审（那会把本该审交付的会审派成方案会审）。固定文案，不回显入参。
+  if (options.reviewedRun !== undefined && (typeof options.reviewedRun !== "string" || options.reviewedRun.trim().length === 0)) {
+    throw new Error("--reviewed-run expects <runId> (the run to review); omit the flag for a plan review");
+  }
   const run = deps.runConsult ?? runConsult;
   // 一次调用恰读一次车道表——用来在入口合成**一次**注册表句柄（车道表随句柄走，
   // 席位解析/身份事实/每席派发共用）；服务不另收表/读取函数。
@@ -422,13 +427,13 @@ async function consultRunCommand(args, config, deps = {}) {
       ...(perspectives.has(agentId) ? { perspectiveText: perspectives.get(agentId) } : {}),
     })),
     ...(Object.keys(declaredFields).length > 0 ? { declaredFields } : {}),
-    ...(options.reviewedRun ? { reviewedRunId: options.reviewedRun } : {}),
+    ...(options.reviewedRun !== undefined ? { reviewedRunId: options.reviewedRun.trim() } : {}),
     ...(options.follows !== undefined ? { follows: options.follows } : {}),
     ...(options.waitTimeout !== undefined ? { budgetMs: Number(options.waitTimeout) } : {}),
     // 第 163 批：显式 fresh 开新支；workspaceRoot = 本命令的目标 cwd（会审开始时
     // 冻结它的 HEAD 作本轮目标提交，整场会审所有席位共用）。
     ...(options.fresh === true ? { fresh: true } : {}),
-    // 第 346 批：偏离路线的坚持理由（脱敏+限长在 routeCheck 的 fact 构造里做）。
+    // 第 346 批：允许池内偏离路线的理由（脱敏+限长在 routeCheck 的 fact 构造里做）。
     ...(typeof options.why === "string" && options.why.trim().length > 0 ? { routeWhy: options.why.trim() } : {}),
     workspaceRoot: resolveTargetCwd(options),
     registryPath: options.registry ?? config?.registry ?? "config/agents.json",

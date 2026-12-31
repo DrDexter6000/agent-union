@@ -334,7 +334,8 @@ export const LANES_PROJECTION_OUTPUT = z.object({
 // 344 批：lanePlan（派工路线）——与 `wao lanes --json` 的 lanePlan 同形、同源
 // （application/lanePlan.js 的同一个函数；这里只给 wire 形状）。purposes 的键是
 // 用途闭集（ROUTE_PURPOSES；路线表写了哪个用途哪个键在场），值 = 每个用途此刻
-// 该派谁（pick）+ 候选顺序（candidates，≤3 席供会审按序取席）+ 一行理由（reason，
+// 该派谁（pick）+ 候选顺序（candidates：会审两用途 ≤3 席供按序取席，单席用途
+// ≤8 条替补顺位）+ 一行理由（reason，
 // 含"为什么没取前面的格"与额度短语）+ skipped（全量不可用/紧张车道与原因）+
 // escalate/escalateSurplus（可加用与其中额度富余的）+ firm（额度是否全部已知
 // ——额度未知时 false）。lanePlan=null = worker 上下文 / 注册表没写路线表 /

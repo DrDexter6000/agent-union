@@ -28,7 +28,7 @@ import { randomUUID } from "node:crypto";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { readTranscript, findFirstBound } from "../transcript.js";
+import { readTranscript, findFirstBound, parseTags, persistedOwnerTaskType } from "../transcript.js";
 import { renderRunSummary } from "../cliRunSummary.js";
 // R18 (TD-128 W1)：scorecard 报表事实读取的绑定作用域——metrics.js 单一定义处
 // （boundReportScope；commands → core 下向边，与 runs.js 既有 metrics import 同款）。
@@ -487,7 +487,7 @@ export async function runCommand(args, config) {
   // run.started.route）。
   if (options.purpose !== undefined && (typeof options.purpose !== "string" || !WORKER_ROUTE_PURPOSES.includes(options.purpose))) {
     throw new Error(
-      `--purpose must be one of the closed set: ${WORKER_ROUTE_PURPOSES.join(" | ")} — omit it to default by dispatch kind (worker; --read-only dispatches are not checked)`,
+      `--purpose must be one of the closed set: ${WORKER_ROUTE_PURPOSES.join(" | ")} — omit it to default by dispatch kind (worker; --read-only dispatches check only paused lanes)`,
     );
   }
   if (options.why !== undefined && (typeof options.why !== "string" || options.why.trim().length === 0)) {
@@ -636,10 +636,13 @@ export async function runCommand(args, config) {
   // 第 346 批：派发时按路线核对（CLI 与 MCP 同一个核对函数；拒派 = typed
   // LaneOffRouteError，在任何 fork/start 之前抛出，零副作用）。用途缺省：
   // 带交付与普通派发都按 worker 算；只读派发不核对路线，只核暂停（purpose
-  // null）。核对行为本身不抛非拒派错（preflightLanePlan 整段降级）；注入缝
-  // checkDispatchRouteFn / 路线状态路径 routeStatePath（测试绝不碰真实文件）。
+  // null）。--tag type=image 按 image 算——与 start 固化进 run.started.taskType
+  // 的判定同一处（persistedOwnerTaskType），不另写一套标签解析。核对行为本身
+  // 不抛非拒派错（preflightLanePlan 整段降级）；注入缝 checkDispatchRouteFn /
+  // 路线状态路径 routeStatePath（测试绝不碰真实文件）。
+  const cliTaskType = persistedOwnerTaskType(options.tag !== undefined ? parseTags(options.tag) : undefined, null);
   const routePurposeInfo = resolveDispatchPurpose({
-    purposeFlag: options.purpose, readOnly, hasDelivery: Boolean(delivery),
+    purposeFlag: options.purpose, readOnly, taskType: cliTaskType ?? undefined, hasDelivery: Boolean(delivery),
   });
   const routeInfo = await (config?.checkDispatchRouteFn ?? checkWorkerDispatchRoute)({
     purpose: routePurposeInfo?.purpose ?? null,

@@ -50,7 +50,7 @@ import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promise
 
 import { withTransientRetryAsync } from "../atomicWriteSync.js";
 import { readTranscript, findState, TERMINAL_STATES, extractCanonicalAgentId, transcriptPathFor } from "../transcript.js";
-import { resolveTranscriptPath } from "../projectBuckets.js";
+import { resolveTranscriptPath, TranscriptResolutionError } from "../projectBuckets.js";
 // 第 163 批（TD-371）：会审席默认续接自己上一轮的 provider 会话。路由/认领/克隆
 // 合同在 consultLineage.js，每席接线与回执事实在 consultSeatRoute.js；本模块只调它们。
 import {
@@ -813,7 +813,7 @@ export async function runConsult({
   // 谱系槽存储注入缝（缺省真实 .consult-lineage；测试注入）。
   lineageStore,
   // 第 346 批：会审席位的路线核对缝与路线状态文件路径（测试一律注入临时路径；
-  // 缺省真实核对与生产路径）。routeWhy = --why 原文（偏离路线的坚持理由）。
+  // 缺省真实核对与生产路径）。routeWhy = --why 原文（允许池内偏离路线的理由）。
   // 额度借读缝/快照路径缝透传核对（缺省=真实快照借读）。
   routeCheckFn = checkConsultSeats,
   routeStatePath,
@@ -893,14 +893,21 @@ export async function runConsult({
   const createdAt = new Date(nowFn()).toISOString();
 
   // 带 reviewedRunId 就必须是读得出、且有它自己 run.started 的真实运行（在任何派发
-  // 之前核；读到的 run.started 同时是下面被审作者身份的来源）。
+  // 之前核；读到的 run.started 同时是下面被审作者身份的来源）。非非空字符串（CLI
+  // 缺值的 true、空串、程序化调用的坏形状）同样拒绝——绝不静默降级成方案会审。
+  // 转录多副本哈希冲突（TranscriptResolutionError）是存储层的具名硬错，原样上抛：
+  // 折成 reviewed_run_not_found 会把"该处理重复副本"误导成"runId 写错了"。
   let reviewedStarted = null;
-  if (typeof reviewedRunId === "string" && reviewedRunId.length > 0) {
+  if (reviewedRunId !== undefined && reviewedRunId !== null) {
+    if (typeof reviewedRunId !== "string" || reviewedRunId.length === 0) throw new ReviewedRunNotFoundError();
     try {
       const events = await readTranscriptFn(resolveTranscriptPath(resolvedRunDir, reviewedRunId));
       reviewedStarted = (Array.isArray(events) ? events : [])
         .find((e) => e?.type === "run.started" && e.runId === reviewedRunId) ?? null;
-    } catch { reviewedStarted = null; }
+    } catch (error) {
+      if (error instanceof TranscriptResolutionError && error.code !== "transcript-not-found") throw error;
+      reviewedStarted = null;
+    }
     if (reviewedStarted === null) throw new ReviewedRunNotFoundError();
   }
 
@@ -1067,9 +1074,9 @@ export async function runConsult({
       purpose: routePurpose,
       seats: seatLaneIds,
       ...(typeof routeWhy === "string" && routeWhy.trim().length > 0 ? { why: routeWhy.trim() } : {}),
-      holdOf: (laneId) => {
-        try { return laneDispatchHold(laneFactsHandle, laneId); } catch { return null; }
-      },
+      // 暂停视图读不出就让异常上来（fail-closed）：吞成 null 等于把"读不出"当成
+      // "没有暂停"，暂停的席位会被照派。
+      holdOf: (laneId) => laneDispatchHold(laneFactsHandle, laneId),
       agentsById,
       ...(routeAuthorIdentity !== null ? { authorIdentity: routeAuthorIdentity } : {}),
       redactString: createSecretRedactor(env).redactString,

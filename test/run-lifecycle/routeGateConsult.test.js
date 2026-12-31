@@ -422,3 +422,101 @@ test("会审拒派结构化加码席时在错误消息透出量化标尺、自�
     assert.equal(h.calls.length, 0, "拒派零副作用，无席位派出");
   } finally { h.cleanup(); }
 });
+
+// ── --reviewed-run 的形状：缺值/非字符串不静默降级；多副本冲突透传 ──────────────
+
+test("车道暂停视图读不出（dispatchHolds 抛错）：fail-closed 整场拒绝，不吞成\"没有暂停\"照派", async () => {
+  const h = await makeHarness();
+  try {
+    const broken = { dispatchHolds() { throw new Error("holds view exploded"); } };
+    await assert.rejects(
+      () => runConsult({ ...h.base, registryAttempt: { ...h.base.registryAttempt, laneFacts: broken } }),
+      (error) => error.message === "holds view exploded",
+    );
+    assert.equal(h.calls.length, 0, "零席位派出");
+    assert.ok(!existsSync(h.base.consultsDir), "零组记录");
+  } finally { h.cleanup(); }
+});
+
+test("--reviewed-run 是 true / 空串 / 非字符串：服务层具名拒绝 reviewed_run_not_found，零席位派出、零组记录（不降级成方案会审）", async () => {
+  for (const reviewedRunId of [true, "", 42, {}]) {
+    const h = await makeHarness();
+    try {
+      await assert.rejects(
+        () => runConsult({ ...h.base, reviewedRunId }),
+        (error) => error.name === "ReviewedRunNotFoundError" && error.reasonCode === "reviewed_run_not_found",
+        `reviewedRunId=${JSON.stringify(reviewedRunId)}`,
+      );
+      assert.equal(h.calls.length, 0, "零席位派出");
+      assert.ok(!existsSync(h.base.consultsDir), "零组记录");
+      assert.ok(!existsSync(h.routeStatePath));
+    } finally { h.cleanup(); }
+  }
+});
+
+test("被审 run 多副本哈希冲突：TranscriptResolutionError 原样透传（不误报成 reviewed_run_not_found），零席位派出", async () => {
+  const h = await makeHarness();
+  try {
+    // 两个项目桶里各有一份内容不同的同名转录 → 转录解析链判冲突（具名硬错）。
+    for (const [bucket, body] of [["bucket-a", "A"], ["bucket-b", "B"]]) {
+      mkdirSync(join(h.base.runDir, "projects", bucket), { recursive: true });
+      writeFileSync(join(h.base.runDir, "projects", bucket, "run_author_x.jsonl"), body, "utf8");
+    }
+    await assert.rejects(
+      () => runConsult({ ...h.base, reviewedRunId: "run_author_x" }),
+      (error) => {
+        assert.equal(error.name, "TranscriptResolutionError", error.message);
+        assert.equal(error.code, "transcript-resolution-conflict");
+        return true;
+      },
+    );
+    assert.equal(h.calls.length, 0, "零席位派出");
+    assert.ok(!existsSync(h.base.consultsDir), "零组记录");
+  } finally { h.cleanup(); }
+});
+
+test("CLI consult run：裸 --reviewed-run（缺值）或空白值具名拒绝，不回显入参，不调用会审服务；合法值去首尾空白后穿线", async () => {
+  const { consultCommand } = await import("../../src/commands/consult.js");
+  const dir = mkdtempSync(join(tmpdir(), "wao-consultroute-cli-"));
+  try {
+    const briefPath = join(dir, "brief.md");
+    writeFileSync(briefPath, "会审任务书\n\n## Q1 方案可行吗\n", "utf8");
+    let called = 0;
+    const cfg = {
+      registry: join(dir, "agents.json"),
+      readRegistry: async () => { throw new Error("stub: registry unused by stub service"); },
+      loadLanesConfigFn: () => LANES,
+    };
+    const stub = async () => {
+      called += 1;
+      return {
+        consultId: "consult_cli_stub", recordPath: join(dir, "consult.json"),
+        round: 1, questions: [], brief: { path: null, sha256: "a".repeat(64) },
+        budgetMs: 600000, elapsedMs: 1, seats: [], fieldDiff: [], fieldValues: {},
+        bricks: { runtimeFacts: [], authorInSeats: null, reviewedAgentId: null, sessionIndependence: "未提供" },
+      };
+    };
+    for (const argv of [
+      ["run", briefPath, "--seats", "rev-1", "--reviewed-run"],
+      ["run", briefPath, "--seats", "rev-1", "--reviewed-run", "  "],
+    ]) {
+      await assert.rejects(
+        () => consultCommand(argv, cfg, { runConsult: stub }),
+        (error) => {
+          assert.ok(error.message.includes("--reviewed-run expects"), error.message);
+          assert.ok(!error.message.includes("--seats"), "不回显入参");
+          return true;
+        },
+      );
+    }
+    assert.equal(called, 0, "拒在调用会审服务之前（零派发）");
+
+    const seen = [];
+    await withCapturedConsole(async () => {
+      await consultCommand(["run", briefPath, "--seats", "rev-1", "--reviewed-run", " run_author_x "], cfg, {
+        runConsult: async (input) => { seen.push(input); return stub(); },
+      });
+    });
+    assert.equal(seen[0]?.reviewedRunId, "run_author_x", "合法值去首尾空白后穿线会审服务");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
