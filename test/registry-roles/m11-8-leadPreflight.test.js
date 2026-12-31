@@ -2094,7 +2094,7 @@ test("344 lanePlan：额度读不出 → 预检照常、firm=false；路线表�
 // ── 344 续修二：MCP 入口的 lanePlan——非空过 LANE_PLAN_OUTPUT 校验；校验失败置
 // null + 一条观察（子校验独立沉降，绝不连累其余各节）。 ──────────────────────────
 
-test("344 续修二/三 MCP 入口：路线表夹具的非空 lanePlan 过 LANE_PLAN_OUTPUT 校验（工具入口，路径缝注入临时夹具）", async () => {
+test("MCP preflight：结构化加码与锁定经实际工具入口仍通过严格 lanePlan 校验", async () => {
   const { registerLeadPreflight, LANE_PLAN_OUTPUT } = await import("../../src/mcp/tools/lead_preflight.js");
   const dir = mkdtempSync(join(tmpdir(), "wao-m118-laneplan-mcp-"));
   try {
@@ -2108,7 +2108,10 @@ test("344 续修二/三 MCP 入口：路线表夹具的非空 lanePlan 过 LANE_
         sol: { binary: "C:/wao-test-zcode/zcode.cjs", cwd: "." },
         astra: { binary: "C:/wao-test-zcode/zcode.cjs", cwd: "." },
       },
-      routes: { worker: { order: ["sol", "astra"], mode: "rotate" } },
+      routes: { worker: {
+        order: ["sol", "astra"], mode: "rotate", lock: { lane: "sol", level: "until-tight" },
+        escalate: [{ lane: "astra", when: ["complex", "note"], note: "核对关键边界" }],
+      } },
     }), "utf8");
     const lanesDoc = {
       ok: true, path: "fixture", sha256: "ab".repeat(32), issues: [], rolesHint: [],
@@ -2136,12 +2139,15 @@ test("344 续修二/三 MCP 入口：路线表夹具的非空 lanePlan 过 LANE_
     assert.ok(!res.isError, "回包合法");
     const parsed = res.structuredContent;
     assert.ok(parsed.lanePlan, "MCP 工具入口的 lanePlan 在场（路线表写了）");
+    assert.deepEqual(Object.keys(parsed.lanePlan).sort(), ["issues", "notes", "purposes"]);
     assert.deepEqual(Object.keys(parsed.lanePlan.purposes.worker).sort(),
       ["candidates", "escalate", "escalateSurplus", "firm", "pick", "reason", "skipped"],
       "MCP lead_preflight 的 purposes.<purpose> 恰七键");
     const check = LANE_PLAN_OUTPUT.safeParse(parsed.lanePlan);
     assert.equal(check.success, true, `非空 lanePlan 过 LANE_PLAN_OUTPUT 校验（实际：${JSON.stringify(check.error?.issues?.slice(0, 3))}）`);
-    assert.equal(parsed.lanePlan.purposes.worker.pick, "sol", "rotate 无记录 → 第一格");
+    assert.equal(parsed.lanePlan.purposes.worker.pick, "sol");
+    assert.equal(parsed.lanePlan.purposes.worker.reason,
+      "sol 无数据源，已锁定主力（至紧张）；加码条件：astra（满足任一项：疑难｜备注：核对关键边界）");
     assert.equal(parsed.lanePlan.purposes.worker.firm, true, "contextOf null → no_source → untracked：结论照算，firm=true（续修三口径）");
     assert.equal(existsSync(join(dir, "route-state.json")), false, "路线状态走注入路径（本机真实文件未读，临时夹具未写）");
   } finally { cleanupDir(dir); }

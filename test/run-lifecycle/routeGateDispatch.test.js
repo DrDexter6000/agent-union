@@ -51,6 +51,26 @@ const ROUTES_RAW = {
 
 const peekEmpty = async () => ({ readings: new Map(), cacheKeys: new Map() });
 
+test("CLI run 拒派结构化加码时直接显示命中条件，worker 尚未启动", async () => {
+  const h = await makeEnv({
+    routes: { worker: { order: ["glm-a"], mode: "first", escalate: [
+      { lane: "exp-z", when: ["complex", "note"], note: "验证跨模块影响" },
+    ] } },
+  });
+  try {
+    await assert.rejects(
+      () => runCommand(["exp-z", "--prompt", "t"], h.cfg),
+      (error) => {
+        assert.equal(error.name, "LaneOffRouteError");
+        assert.match(error.message, /跨模块大改动（涉及 ≥10 个文件/);
+        assert.match(error.message, /自定义条件：验证跨模块影响。满足任一项即启用，请在 --why 中写明命中项。可替代常规席：glm-a$/);
+        return true;
+      },
+    );
+    assert.equal(h.capture.spawned, 0);
+  } finally { h.cleanup(); }
+});
+
 function makeGitRepo(dir) {
   execSync("git init", { cwd: dir, stdio: "pipe" });
   execSync("git config user.email t@t.com", { cwd: dir, stdio: "pipe" });

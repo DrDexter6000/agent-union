@@ -10,7 +10,7 @@
 //
 // 规则（Owner 定，任务书原话为准）：
 //   - 能用 = 没暂停、此刻不在高峰（没声明高峰的车道永远不在高峰）、不是 exhausted；
-//   - 加码富余格：某用途 escalate 里能用（没暂停、不在高峰、没用尽）且富余的车道，
+//   - 加码富余格：某用途 escalate 里启用了富余自动用、能用且富余的车道，
 //     先按车道去重后作为单独的格加进挑选与候选，排在最前（与 order 里富余格排最前
 //     同一套顺序；理由写"加码车道富余，优先"）；它同时出现在 order 组格里时从原组
 //     拿出来单独成格（原组剩下的成员保留）；首选、候选、轮换指针、核对都认这同一
@@ -45,6 +45,48 @@
 //     组格的其余车道）才进 reason；pick 是兜底来的就全列。skipped 字段仍是全量。
 
 import { ROUTE_PURPOSES } from "../registry.js";
+import { tightWordOf } from "./quotaState.js";
+
+export const COMPLEX_ESCALATE_CRITERIA = Object.freeze({
+  worker: Object.freeze([
+    "常规车道已执行或返工 ≥2 轮仍未收敛或验证反复未过",
+    "跨模块大改动（涉及 ≥10 个文件，或触及核心契约 / Schema / 安全权限边界）",
+    "并发竞态、跨平台兼容等复杂根因排查",
+  ]),
+  consult: Object.freeze([
+    "常规席位已审 ≥2 轮仍有分歧或关键风险未定论",
+    "高杠杆架构或创意方向拍板，或触及核心契约 / 安全边界的方案与交付",
+    "正式发版关口终审",
+  ]),
+  summary: "常规连跑/连审 ≥2 轮未收敛、跨模块大改动或触及核心契约/安全边界、重大架构/创意拍板或发版终审",
+});
+
+export function complexCriteriaForPurpose(purpose) {
+  return purpose === "plan-review" || purpose === "delivery-review"
+    ? COMPLEX_ESCALATE_CRITERIA.consult
+    : COMPLEX_ESCALATE_CRITERIA.worker;
+}
+
+export function formatEscalateConditions(rule) {
+  const descriptions = { surplus: "额度富余时自动用", complex: "疑难", note: `备注：${rule.note}` };
+  return `满足任一项：${rule.when.map((condition) => descriptions[condition]).join("｜")}`;
+}
+
+export const ESCALATE_REASON_SEPARATOR = "；加码条件：";
+const ROUTE_REASON_MAX_CHARS = 1024;
+
+function truncateReason(text, max) {
+  return text.length <= max ? text : `${text.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, "")}…`;
+}
+
+function withEscalateSummary(reason, rules) {
+  const summary = rules.filter((rule) => rule.legacy === false)
+    .map((rule) => `${rule.lane}（${formatEscalateConditions(rule)}）`).join("、");
+  if (!summary) return reason;
+  const available = ROUTE_REASON_MAX_CHARS - ESCALATE_REASON_SEPARATOR.length;
+  const base = truncateReason(reason, available - Math.min(summary.length, Math.floor(available / 2)));
+  return `${base}${ESCALATE_REASON_SEPARATOR}${truncateReason(summary, available - base.length)}`;
+}
 
 /** 公共 lanePlan.issues 的条数上限（lead_preflight 的 wire 上限是 16；留余量放
  *  汇总行，保证诊断再多也不会把整段 lanePlan 挤成 null）。完整诊断见
@@ -92,6 +134,19 @@ function causeOf(row) {
   return "不可用";
 }
 
+function lockStateOf(lock, row) {
+  if (lock == null) return null;
+  const { lane, level } = lock;
+  const state = (status, cause = null) => ({ lane, level, status, cause });
+  if (row == null) return state("yielded_missing", "不在本机车道行");
+  if (held(row)) return state("yielded_paused", "暂停");
+  if (exhausted(row)) return state("yielded_exhausted", "额度用尽");
+  if (level === "until-exhausted") return state(tight(row) ? "active_tight" : "active");
+  if (inPeak(row)) return state("yielded_peak", peakCause(row.peak));
+  if (tight(row)) return state("yielded_tight", "紧张");
+  return state("active");
+}
+
 /** 只换紧张车道之间的先后：在紧张行原来占的位置上按剩余百分比从多到少重排（稳定
  *  排序；读不出按 -1 排在读得出的后面），不紧张的原地不动。 */
 function tightByLeft(rows) {
@@ -112,7 +167,7 @@ function cellRowOf(ids, rowOf) {
 /**
  * 一个用途的路线计算（fallback 由 fallbackOf 递归给出，本函数决定采不采用）。
  * @param {string} name 用途
- * @param {object} route 解析后的路线 {order, mode, escalate, fallback}
+ * @param {object} route 解析后的路线 {order, mode, lock, escalate, escalateRules, fallback}
  * @param {object} ctx {rowOf, rotation, candidateCap}
  * @param {(name: string, rotationName: string) => object|null} fallbackOf 目标用途的结果（resolve 递归）
  * @param {string} rotationName 发起用途；fallback 整条链都读它的轮换记录
@@ -120,14 +175,26 @@ function cellRowOf(ids, rowOf) {
 function planPurpose(name, route, ctx, fallbackOf, rotationName = name) {
   const { rowOf, rotation, candidateCap } = ctx;
   const orderCellsRaw = Array.isArray(route.order) ? route.order : [];
-  const rawEscalateIds = Array.isArray(route.escalate) ? route.escalate : [];
-  const escalateIds = [...new Set(rawEscalateIds)]; // 先按车道去重（重复写的只认第一条）
-  const escalateRows = escalateIds.map(rowOf);
-  const escalate = escalateIds.filter((_, i) => escalateRows[i] != null);
-  const escalateSurplus = escalateIds.filter((_, i) => escalateRows[i] != null && surplus(escalateRows[i]) && usable(escalateRows[i]));
+  const escalateRules = Array.isArray(route.escalateRules) ? route.escalateRules
+    : [...new Set(Array.isArray(route.escalate) ? route.escalate : [])]
+      .map((lane) => ({ lane, when: ["surplus", "complex"], note: null, legacy: true }));
+  const presentEscalateRules = escalateRules.filter(({ lane }) => rowOf(lane) != null);
+  const escalate = presentEscalateRules.map(({ lane }) => lane);
+  const escalateSurplus = presentEscalateRules.filter(({ lane, when }) => {
+    const row = rowOf(lane);
+    return when.includes("surplus") && surplus(row) && usable(row);
+  }).map(({ lane }) => lane);
   const escalateSurplusSet = new Set(escalateSurplus);
   const escalateIdSet = new Set(escalate);
   const isEscalateRow = (row) => row != null && escalateSurplusSet.has(row.id);
+  const lockRow = route.lock == null ? null : rowOf(route.lock.lane);
+  const lockState = lockStateOf(route.lock, lockRow);
+  const lockActive = lockState !== null && lockState.cause === null;
+  const lockStrong = lockState?.level === "until-exhausted";
+  const yieldPrefix = lockState === null || lockActive ? ""
+    : lockStrong
+      ? `强锁主力 ${lockState.lane} ${lockState.cause}，切回轮替；`
+      : `锁定主力 ${lockState.lane} ${lockState.cause}，暂回轮替；`;
   // 唯一格：当次进候选的富余加码车道从原组格拿出来单独成一格（原组剩下的成员保留），
   // 排在最前；order 里的重复车道按首次出现去重。首选、轮换指针、候选共用这一份。
   const cells = escalateSurplus.map((id) => [id]);
@@ -167,17 +234,23 @@ function planPurpose(name, route, ctx, fallbackOf, rotationName = name) {
   ];
   const pool = rotIdxs.map((i) => cellRows[i]).filter((row) => row !== null);
 
-  const inner = route.fallback != null && route.fallback !== name
+  const inner = !lockActive && route.fallback != null && route.fallback !== name
     ? fallbackOf(route.fallback, rotationName)
     : null;
   let pickRow = null;
   let pickWhy = null;
   let pickKind = null; // 内部渲染类别："head" / "rotation" / "tight-all" / "keep-own" / "nonexhausted"
   let pickedFirstHead = false; // first 取了第一格（理由与候选按 scanIdxs；其余按轮换顺序 rotIdxs）
-  if (scanIdxs.length > 0) {
+  if (lockActive) {
+    pickRow = lockRow;
+    pickedFirstHead = route.mode === "first";
+    pickKind = "head";
+    pickWhy = lockStrong ? "强锁主力（直用至耗尽）" : "已锁定主力（至紧张）";
+    if (lockState.status === "active_tight") pickWhy += `，${tightWordOf(lockRow.quota)}`;
+  } else if (scanIdxs.length > 0) {
     // first 的第一格与轮换记录无关：第一格能用且不紧张就取它（"按首选"只在这里写）。
     const head = cellRows[scanIdxs[0]];
-    if (route.mode === "first" && usable(head) && !tight(head)) {
+    if (lockState === null && route.mode === "first" && usable(head) && !tight(head)) {
       pickRow = head;
       pickedFirstHead = true;
       pickWhy = isEscalateRow(head) ? "加码车道富余，优先" : surplus(head) ? "富余优先" : "按首选";
@@ -199,7 +272,8 @@ function planPurpose(name, route, ctx, fallbackOf, rotationName = name) {
       } else if (hasRecord && prevInRoute) {
         pickWhy = `上一单 ${prevLane}，轮到下一格`;
         pickKind = "rotation";
-      } else if (hasRecord && escalateIdSet.has(prevLane) && !surplus(rowOf(prevLane))) {
+      } else if (hasRecord && escalateIdSet.has(prevLane) && !surplus(rowOf(prevLane))
+        && escalateRules.some(({ lane, when }) => lane === prevLane && when.includes("surplus"))) {
         pickWhy = `上一单 ${prevLane} 是富余加码车道，已回落，从头开始`;
         pickKind = "rotation";
       } else if (hasRecord) {
@@ -266,6 +340,7 @@ function planPurpose(name, route, ctx, fallbackOf, rotationName = name) {
   // 一路带下来）。pick=null 时为空数组。
   const ownPickCell = pickRow === null
     ? []
+    : lockActive ? [pickRow.id]
     : pickKind === "nonexhausted"
       ? (cells.find((ids) => ids.includes(pickRow.id)) ?? [pickRow.id])
       : (cells[pickOrder.find((i) => cellRows[i] === pickRow)] ?? [pickRow.id]);
@@ -311,7 +386,7 @@ function planPurpose(name, route, ctx, fallbackOf, rotationName = name) {
       plan: {
         pick: adopted.inner.plan.pick,
         candidates: adopted.inner.plan.candidates,
-        reason: `${parts.length > 0 ? `${parts.join("；")}；` : ""}${adopted.head}，按 ${route.fallback} 路线（${adopted.inner.plan.reason}）`,
+        reason: `${yieldPrefix}${parts.length > 0 ? `${parts.join("；")}；` : ""}${adopted.head}，按 ${route.fallback} 路线（${adopted.inner.plan.reason}）`,
         skipped,
         escalate,
         escalateSurplus,
@@ -320,12 +395,14 @@ function planPurpose(name, route, ctx, fallbackOf, rotationName = name) {
       adoptedCell,
       adoptedChain,
       adoptedChainCells: [...cells, ...innerChainCells],
+      lockState,
+      escalateRules,
     };
   }
 
   const brief = pickRow === null ? "" : pickRow.quota?.brief ?? "";
   const briefText = brief !== "" ? `${pickRow.id} ${brief}` : pickRow?.id ?? "";
-  const partsPrefix = parts.length > 0 ? `${parts.join("；")}；` : "";
+  const partsPrefix = !lockActive && parts.length > 0 ? `${parts.join("；")}；` : "";
   let reason;
   if (pickRow === null) {
     // 三种无 pick 的情况措辞分清：车道行缺失 / 全部不可用（暂停或高峰）/ 全部用尽。
@@ -351,10 +428,12 @@ function planPurpose(name, route, ctx, fallbackOf, rotationName = name) {
   }
 
   return {
-    plan: { pick: pickRow === null ? null : pickRow.id, candidates, reason, skipped, escalate, escalateSurplus, firm },
+    plan: { pick: pickRow === null ? null : pickRow.id, candidates, reason: `${yieldPrefix}${reason}`, skipped, escalate, escalateSurplus, firm },
     adoptedCell,
     adoptedChain: [name],
     adoptedChainCells: cells,
+    lockState,
+    escalateRules,
   };
 }
 
@@ -373,7 +452,8 @@ function planPurpose(name, route, ctx, fallbackOf, rotationName = name) {
  *   为 true 时额外返回 `adoptedCells`（用途 → 实际采纳的格成员数组）、`adoptedChains`
  *   （用途 → 实际采纳链上的用途名数组，含当前用途；未采纳 fallback 时只有自己）与
  *   `adoptedChainCells`（用途 → 实际采纳链上的格数组，含进候选的富余加码单格），供
- *   核对层、会审席位允许集与一屏"多席依次"共用；缺省 false——公共输出形状不变
+ *   核对层、会审席位允许集与一屏"多席依次"共用；另带 lockStates 与
+ *   escalateRulesByPurpose；缺省 false——公共输出形状不变
  *   （purposes 的每个用途恰七键，顶层仍只有 purposes/notes/issues 三键）。
  * @returns {{purposes: object, notes: object[], issues: object[], adoptedCells?: object,
  *   adoptedChains?: object, adoptedChainCells?: object}}
@@ -397,6 +477,8 @@ export function computeRoutePlan({
       empty.adoptedCells = {};
       empty.adoptedChains = {};
       empty.adoptedChainCells = {};
+      empty.lockStates = {};
+      empty.escalateRulesByPurpose = {};
     }
     return empty;
   }
@@ -426,13 +508,18 @@ export function computeRoutePlan({
   for (const name of ROUTE_PURPOSES) {
     if (routes.purposes[name] == null) continue;
     const resolved = resolve(name, name);
-    purposes[name] = resolved === null ? null : resolved.plan;
+    purposes[name] = resolved === null ? null : {
+      ...resolved.plan,
+      reason: withEscalateSummary(resolved.plan.reason, resolved.escalateRules),
+    };
   }
   const output = { purposes, notes, issues };
   if (includeAdoptedCells === true) {
     const adoptedCells = {};
     const adoptedChains = {};
     const adoptedChainCells = {};
+    const lockStates = {};
+    const escalateRulesByPurpose = {};
     for (const name of Object.keys(purposes)) {
       const cached = cache.get(cacheKey(name, name));
       const cell = cached?.adoptedCell;
@@ -443,10 +530,14 @@ export function computeRoutePlan({
       adoptedChainCells[name] = Array.isArray(chainCells)
         ? chainCells.map((ids) => (Array.isArray(ids) ? [...ids] : []))
         : [];
+      lockStates[name] = cached?.lockState ?? null;
+      escalateRulesByPurpose[name] = cached?.escalateRules ?? [];
     }
     output.adoptedCells = adoptedCells;
     output.adoptedChains = adoptedChains;
     output.adoptedChainCells = adoptedChainCells;
+    output.lockStates = lockStates;
+    output.escalateRulesByPurpose = escalateRulesByPurpose;
   }
   return output;
 }

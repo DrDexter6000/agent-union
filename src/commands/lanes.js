@@ -48,6 +48,7 @@ import { buildLanesView, peakNowAt, beijingNowLabel } from "../application/lanes
 import { collectLaneQuota } from "../application/laneQuota.js";
 import { computeLanePlan, quotaReadingFor } from "../application/lanePlan.js";
 import { consultSeatRules, CONSULT_ROUTE_PURPOSES } from "../application/routeCheck.js";
+import { ESCALATE_REASON_SEPARATOR, formatEscalateConditions } from "../application/routePlan.js";
 import { tightWordOf } from "../application/quotaState.js";
 import { defaultRouteStatePath } from "../application/routeState.js";
 import { QUOTA_BRAND_LABELS } from "../application/quotaBoard.js";
@@ -275,13 +276,19 @@ function routePlanBlock(lanePlan, routesResult, width = 120, holdOf = null, quot
       }
       if (eligible.length > 0) parts.push(`多席依次：${eligible.join("、")}`);
     }
-    parts.push(plan.reason);
+    const rules = lanePlan.escalateRulesByPurpose?.[name] ?? [];
+    parts.push(rules.some((rule) => rule.legacy === false)
+      ? plan.reason.split(ESCALATE_REASON_SEPARATOR, 1)[0] : plan.reason);
     if (plan.escalate.length > 0) {
       // 加码一律要理由（会审的非富余加码席位也要 --why，与核对同一规矩）；
       // 此刻富余、进了候选的加码席位如实注明（对所有用途一视同仁）。
-      const escalateText = plan.escalate.map((id) => (
-        plan.escalateSurplus.includes(id) ? `${id}（此刻富余，已进候选）` : id
-      )).join("、");
+      const escalateText = plan.escalate.map((id) => {
+        const rule = rules.find((entry) => entry.lane === id);
+        const labels = [];
+        if (rule?.legacy === false) labels.push(formatEscalateConditions(rule));
+        if (plan.escalateSurplus.includes(id)) labels.push("此刻富余，已进候选");
+        return labels.length > 0 ? `${id}（${labels.join("，")}）` : id;
+      }).join("、");
       parts.push(`加码（要理由）：${escalateText}`);
     }
     return { label: purposeLabel(name), pickText, reason: parts.join("；") };

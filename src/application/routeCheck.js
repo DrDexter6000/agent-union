@@ -47,6 +47,7 @@ import { normalizeRouteFact, ROUTE_FACT_EXPECTED_MAX } from "../runManager.js";
 import { normalizeAgent } from "../registry.js";
 import { modelFamilyOf, UNKNOWN_FAMILY } from "./modelFamily.js";
 import { preflightLanePlan } from "./lanePlan.js";
+import { complexCriteriaForPurpose, ESCALATE_REASON_SEPARATOR } from "./routePlan.js";
 import { tightWordOf } from "./quotaState.js";
 import { recordRotation, defaultRouteStatePath } from "./routeState.js";
 import { DISPATCH_LABEL_MAX_CHARS } from "./dispatchLabel.js";
@@ -69,20 +70,24 @@ export const DEFAULTED_PURPOSE_NOTE_MCP = "（没写 purpose，按 worker 算；
  * MCP 用 purposeDefaulted 字段在 dispatchRouteOffText 里拼自己的版本）。
  */
 export class LaneOffRouteError extends Error {
-  constructor({ purpose, lane, expected, reason, inEscalate = false, seats = null, pruned = false, purposeDefaulted = false }) {
+  constructor({
+    purpose, lane, expected, reason, inEscalate = false, seats = null, pruned = false,
+    purposeDefaulted = false, escalateDetail = null,
+  }) {
     const expectedText = expected.length > 0 ? expected.join("、") : "路线此刻没有可用 pick";
     const prunedText = pruned === true ? `。${ROUTE_PRUNED_LINE}` : "";
+    const detailText = typeof escalateDetail === "string" ? `。${escalateDetail}` : "";
     const isDefaultedWorker = seats === null && purposeDefaulted === true;
     if (seats !== null) {
       super(
         `拒派（${LANE_OFF_ROUTE_CODE}）：${purpose} 会审席位不合格——${seats.join("；")}。`
-        + `按路线该用这些席位：${expectedText}。坚持本次席位请加 --why "<理由>"${prunedText}`,
+        + `按路线该用这些席位：${expectedText}。坚持本次席位请加 --why "<理由>"${prunedText}${detailText}`,
       );
     } else {
       const why = inEscalate ? `（${lane} 在路线的 escalate 里，同样要理由）` : "";
       super(
         `拒派（${LANE_OFF_ROUTE_CODE}）：按 ${purpose} 路线此刻该派 ${expectedText}——${reason}。`
-        + `坚持派 ${lane} 请加 --why "<理由>"${why}${prunedText}${isDefaultedWorker ? DEFAULTED_PURPOSE_NOTE_CLI : ""}`,
+        + `坚持派 ${lane} 请加 --why "<理由>"${why}${prunedText}${isDefaultedWorker ? DEFAULTED_PURPOSE_NOTE_CLI : ""}${detailText}`,
       );
     }
     this.name = "LaneOffRouteError";
@@ -95,6 +100,7 @@ export class LaneOffRouteError extends Error {
     this.seats = seats;
     this.pruned = pruned === true;
     this.purposeDefaulted = isDefaultedWorker;
+    this.escalateDetail = typeof escalateDetail === "string" ? escalateDetail : null;
   }
 }
 
@@ -314,6 +320,63 @@ function quotaReminderOf(lanes, quotaStates) {
   return notes.length > 0 ? `额度提醒：${notes.join("、")}` : null;
 }
 
+const LOCK_PULSE_PREFIX = "锁定主力 ";
+const SURPLUS_PULSE_PREFIX = "加码车道 ";
+
+/** 已受理回执的 nextStep 缺席或装不下时，补发尚未显示的增量提示。 */
+export function unreportedRoutePulses(lines, nextStep) {
+  return lines.filter((line) => typeof line === "string"
+    && (line.startsWith(LOCK_PULSE_PREFIX) || line.startsWith(SURPLUS_PULSE_PREFIX))
+    && !nextStep?.includes(line));
+}
+
+function routePulsesOf(checked, lanes) {
+  const { plan, purpose, adoptedChain } = checked;
+  const lines = [];
+  const lock = plan.lockStates?.[purpose];
+  if (lock?.status.startsWith("yielded_")) {
+    const tip = lock.status === "yielded_tight" ? "（如需继续用至耗尽可在看板强锁）" : "";
+    lines.push(`${LOCK_PULSE_PREFIX}${lock.lane} ${lock.cause}，本次暂回轮替${tip}`);
+  }
+  for (const lane of new Set(lanes)) {
+    const automatic = adoptedChain.some((name) => {
+      const adoptedLock = plan.lockStates?.[name];
+      if (adoptedLock?.lane === lane && adoptedLock.cause === null) return false;
+      return plan.purposes[name]?.escalateSurplus.includes(lane)
+        && plan.escalateRulesByPurpose?.[name]?.some((rule) => rule.lane === lane && rule.legacy === false);
+    });
+    if (automatic) lines.push(`${SURPLUS_PULSE_PREFIX}${lane} 当前富余且已启用富余自动用，本次免理由提前`);
+  }
+  return lines;
+}
+
+function escalateDetailOf({ purpose, rule, quotaState, automatic, regular }) {
+  if (rule?.legacy !== false) return null;
+  const conditions = [];
+  if (rule.when.includes("surplus")) {
+    const status = automatic ? "已进富余候选"
+      : quotaState === "surplus" ? "此刻未自动提前" : "当前不富余";
+    const onlySurplus = rule.when.length === 1 ? "仅配置" : "";
+    conditions.push(`${onlySurplus}「额度富余时自动用」，${status}`);
+  }
+  if (rule.when.includes("complex")) {
+    conditions.push(`疑难标尺：${complexCriteriaForPurpose(purpose).map((text, i) => `${i + 1}. ${text}`).join("｜")}`);
+  }
+  if (rule.when.includes("note")) conditions.push(`自定义条件：${rule.note}`);
+  const alternatives = regular.length > 0 ? `可替代常规席：${regular.join("、")}` : "当前无可替代常规席";
+  return `加码车道 ${rule.lane}：${conditions.join("；")}。满足任一项即启用，请在 --why 中写明命中项。${alternatives}`;
+}
+
+function rejectedEscalateDetail(checked, lane, regular) {
+  return escalateDetailOf({
+    purpose: checked.purpose,
+    rule: checked.plan.escalateRulesByPurpose?.[checked.purpose]?.find((rule) => rule.lane === lane),
+    quotaState: checked.quotaStates?.[lane]?.state,
+    automatic: checked.purposePlan.escalateSurplus.includes(lane),
+    regular: regular.filter((id) => !checked.route.escalate?.includes(id)),
+  });
+}
+
 /**
  * worker 类用途的派发核对（CLI run 与 MCP run_dispatch 共用同一函数）。
  * 拒派抛 LaneOffRouteError（零副作用）；其余返回核对结果。
@@ -375,7 +438,10 @@ export async function checkWorkerDispatchRoute({
     return {
       status: "checked",
       fact: buildRouteFact({ verdict: "ok", purpose, expected, why: undefined, redactString }),
-      line: withReminder(pruned ? ROUTE_PRUNED_LINE : null),
+      line: withReminder([
+        pruned ? ROUTE_PRUNED_LINE : null,
+        ...routePulsesOf(checked, [lane]),
+      ].filter(Boolean).join("；")),
       rotationEligible,
       purpose,
       lane,
@@ -417,16 +483,19 @@ export async function checkWorkerDispatchRoute({
       lane,
     };
   }
+  const rules = checked.plan.escalateRulesByPurpose[purpose];
+  const reason = rules.some((rule) => rule.legacy === false)
+    ? purposePlan.reason.split(ESCALATE_REASON_SEPARATOR, 1)[0]
+    : purposePlan.reason;
   throw new LaneOffRouteError({
     purpose,
     lane,
     expected,
-    reason: typeof purposePlan.reason === "string" && purposePlan.reason.length > 0
-      ? purposePlan.reason
-      : "路线给的理由缺席",
+    reason: reason || "路线给的理由缺席",
     inEscalate,
     pruned,
     purposeDefaulted,
+    escalateDetail: rejectedEscalateDetail(checked, lane, expected),
   });
 }
 
@@ -560,6 +629,7 @@ export async function checkConsultSeats({
 
   const lines = [];
   const offenders = [];
+  const rejectedSeats = new Set();
   for (const seat of seatList) {
     const eligibility = seatRules.check(seat, holdOf);
     if (eligibility.accepted) {
@@ -567,9 +637,11 @@ export async function checkConsultSeats({
         offenders.push(regularCandidates.length > 0
           ? `${seat} 是 ${purpose} 路线的加码席（escalate，常规席 ${regularCandidates.join("、")} 可替代），需附 --why`
           : `${seat} 是 ${purpose} 路线的加码席（escalate），需附 --why`);
+        rejectedSeats.add(seat);
       }
       continue;
     }
+    rejectedSeats.add(seat);
     if (eligibility.kind === "paused") {
       offenders.push(`${seat} 被暂停（${typeof eligibility.hold === "string" ? eligibility.hold : "dispatchHold"}）`);
     } else {
@@ -600,17 +672,23 @@ export async function checkConsultSeats({
         const b = seatFamilies[j];
         if (known(a.family) && a.family === b.family) {
           sameFamilySeats.push(`${a.seat} 与 ${b.seat} 同族系（${a.family}）`);
+          rejectedSeats.add(a.seat);
+          rejectedSeats.add(b.seat);
         }
       }
     }
     const authorMatches = seatFamilies
       .filter((s) => known(s.family) && known(authorFamily) && s.family === authorFamily)
-      .map((s) => `${s.seat} 与被审作者同族系（${s.family}）`);
+      .map((s) => {
+        rejectedSeats.add(s.seat);
+        return `${s.seat} 与被审作者同族系（${s.family}）`;
+      });
     if (seatFamilies.some((s) => !known(s.family)) || !known(authorFamily)) familyUnknown = true;
     offenders.push(...sameFamilySeats, ...authorMatches);
   }
 
   if (offenders.length > 0 && !(typeof why === "string" && why.length > 0)) {
+    const regular = regularCandidates.filter((id) => !rejectedSeats.has(id) && seatRules.check(id, holdOf).accepted);
     throw new LaneOffRouteError({
       purpose,
       lane: seatList.join("、"),
@@ -618,6 +696,8 @@ export async function checkConsultSeats({
       reason: offenders.join("；"),
       seats: offenders,
       pruned: checked.pruned === true,
+      escalateDetail: [...rejectedSeats].map((id) => rejectedEscalateDetail(checked, id, regular))
+        .filter(Boolean).join("；") || null,
     });
   }
 
@@ -634,6 +714,8 @@ export async function checkConsultSeats({
   if (offenders.length > 0) {
     lines.push(`路线偏离（带理由照派）：${offenders.join("；")}`);
   }
+  const verdict = offenders.length > 0 ? "off_route_why" : (familyUnknown ? "unsure" : "ok");
+  if (verdict === "ok") lines.push(...routePulsesOf(checked, seatList));
   const reminder = quotaReminderOf(seatList, checked.quotaStates);
   if (reminder !== null) lines.push(reminder);
   return {
@@ -641,7 +723,7 @@ export async function checkConsultSeats({
     fact: buildRouteFact({
       // 族系未知也是"没核全"：verdict 用 unsure（不拦、照派），回执看得出没核
       // 完整；轮换顺序提示仍只是提示行，不影响 verdict。
-      verdict: offenders.length > 0 ? "off_route_why" : (familyUnknown ? "unsure" : "ok"),
+      verdict,
       purpose,
       expected: allowed,
       ...(offenders.length > 0 ? { why } : {}),

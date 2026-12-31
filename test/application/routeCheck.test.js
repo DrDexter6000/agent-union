@@ -46,6 +46,7 @@ import {
 } from "../../src/application/routeCheck.js";
 import { normalizeRouteFact, ROUTE_FACT_VERDICTS } from "../../src/runManager.js";
 import { quotaReadingOk, quotaWindow as w } from "../../src/backends/quotaRead.js";
+import { complexCriteriaForPurpose } from "../../src/application/routePlan.js";
 
 // ── 夹具 ─────────────────────────────────────────────────────────────────────
 
@@ -966,6 +967,87 @@ function quotaPeek(used, nowMs = 1700000000000) {
   peek.calls = 0;
   return peek;
 }
+
+test("单派与会审：常态静默，锁定让位和结构化富余同时出现时各有一条提示", async () => {
+  const route = {
+    order: ["rev-1", "rev-2"], mode: "first", lock: { lane: "rev-1", level: "until-tight" },
+    escalate: [{ lane: "exp-z", when: ["surplus"] }],
+  };
+  const h = await makeHandle({ routes: { worker: route, "plan-review": route } });
+  try {
+    const base = { ...checkBase(h.dir), laneHandle: h.handle, lanesDoc: h.lanesDoc };
+    const worker = (lane, peekFn) => checkWorkerDispatchRoute({ ...base, purpose: "worker", lane, peekFn });
+    const consult = (seat, peekFn) => checkConsultSeats({ ...base, purpose: "plan-review", seats: [seat], peekFn });
+    assert.equal((await worker("rev-1", peekEmpty)).line, null);
+    assert.deepEqual((await consult("rev-1", peekEmpty)).lines, []);
+    const quotas = quotaPeek({ "rev-1": 90, "exp-z": 2 });
+    const yielded = "锁定主力 rev-1 紧张，本次暂回轮替（如需继续用至耗尽可在看板强锁）";
+    const automatic = "加码车道 exp-z 当前富余且已启用富余自动用，本次免理由提前";
+    const dispatch = await worker("exp-z", quotas);
+    assert.equal(dispatch.fact.verdict, "ok");
+    assert.equal(dispatch.line, `${yielded}；${automatic}`);
+    const review = await consult("exp-z", quotas);
+    assert.equal(review.fact.verdict, "ok");
+    assert.deepEqual(review.lines, [yielded, automatic]);
+    assert.equal(quotas.calls, 2);
+
+    const active = await consult("rev-1", quotaPeek({ "exp-z": 2 }));
+    assert.equal(active.fact.verdict, "ok");
+    assert.deepEqual(active.lines, [], "未选的加码席不产生脉搏");
+  } finally { h.cleanup(); }
+});
+
+test("单派和会审的 CLI 拒派文案逐项解释结构化加码，旧字符串文案逐字保留", async () => {
+  const route = { order: ["rev-1", "rev-2"], mode: "first", escalate: [
+    { lane: "exp-z", when: ["surplus"] },
+    { lane: "glm-a", when: ["complex", "note"], note: "需要独立交叉检查" },
+    "kimi-c",
+  ] };
+  const h = await makeHandle({ routes: {
+    worker: route, "plan-review": route,
+    image: { order: ["rev-1"], mode: "first", escalate: ["kimi-c"] },
+  } });
+  try {
+    const base = { ...checkBase(h.dir), laneHandle: h.handle, lanesDoc: h.lanesDoc };
+    const worker = (lane, purpose = "worker") => checkWorkerDispatchRoute({ ...base, purpose, lane });
+    const consult = (seat) => checkConsultSeats({ ...base, purpose: "plan-review", seats: [seat] });
+    for (const [check, purpose, alternatives] of [
+      [worker, "worker", "rev-1"], [consult, "plan-review", "rev-1、rev-2"],
+    ]) {
+      await assert.rejects(() => check("exp-z"), (error) => {
+        assert.equal(error.escalateDetail,
+          `加码车道 exp-z：仅配置「额度富余时自动用」，当前不富余。满足任一项即启用，请在 --why 中写明命中项。可替代常规席：${alternatives}`);
+        assert.ok(error.message.endsWith(error.escalateDetail));
+        return true;
+      });
+      await assert.rejects(() => check("glm-a"), (error) => {
+        const criteria = complexCriteriaForPurpose(purpose).map((text, i) => `${i + 1}. ${text}`).join("｜");
+        assert.equal(error.escalateDetail,
+          `加码车道 glm-a：疑难标尺：${criteria}；自定义条件：需要独立交叉检查。满足任一项即启用，请在 --why 中写明命中项。可替代常规席：${alternatives}`);
+        assert.ok(error.message.endsWith(error.escalateDetail));
+        return true;
+      });
+    }
+    await assert.rejects(() => worker("kimi-c", "image"), (error) => {
+      assert.equal(error.escalateDetail, null);
+      assert.equal(error.message,
+        '拒派（lane_off_route）：按 image 路线此刻该派 rev-1——rev-1 无数据源，按首选。坚持派 kimi-c 请加 --why "<理由>"（kimi-c 在路线的 escalate 里，同样要理由）');
+      return true;
+    });
+    await assert.rejects(() => worker("kimi-c"), (error) => {
+      assert.equal(error.escalateDetail, null);
+      assert.equal(error.message,
+        '拒派（lane_off_route）：按 worker 路线此刻该派 rev-1——rev-1 无数据源，按首选。坚持派 kimi-c 请加 --why "<理由>"（kimi-c 在路线的 escalate 里，同样要理由）');
+      return true;
+    });
+    await assert.rejects(() => consult("kimi-c"), (error) => {
+      assert.equal(error.escalateDetail, null);
+      assert.equal(error.message,
+        '拒派（lane_off_route）：plan-review 会审席位不合格——kimi-c 是 plan-review 路线的加码席（escalate，常规席 rev-1、rev-2 可替代），需附 --why。按路线该用这些席位：rev-1、rev-2、exp-z、glm-a、kimi-c。坚持本次席位请加 --why "<理由>"');
+      return true;
+    });
+  } finally { h.cleanup(); }
+});
 
 test("worker 额度提醒：所选车道紧张/用尽时多一段，verdict 与事实不变；不紧张没有", async () => {
   const h = await makeHandle();

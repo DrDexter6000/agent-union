@@ -82,7 +82,7 @@ function makeGitRepo(dir) {
 }
 
 /** 席位注册表：seat_a 走 providerID 形（model.providerID），seat_b 裸 backend 形。 */
-function makeRegistry(dir) {
+function makeRegistry(dir, routes) {
   const registryPath = join(dir, "agents.json");
   writeFileSync(registryPath, JSON.stringify({
     agents: {
@@ -94,6 +94,7 @@ function makeRegistry(dir) {
       },
       seat_b: { backend: "codex", cwd: dir, model: { id: "model-seat_b" } },
     },
+    ...(routes === undefined ? {} : { routes }),
   }), "utf8");
   return registryPath;
 }
@@ -1812,6 +1813,89 @@ test("第 163 批 MRC-L2: 创建回执带 targetSha + 每席 resumeOff；读取�
 //  嵌套派发门显式豁免——零真实向下派发。）
 // =====================================================================
 process.env.WAO_ALLOW_NESTED_DISPATCH = "1";
+
+test("MCP consult: structured escalation refusal comes from the real route check before fan-out", async () => {
+  for (const [rule, expected] of [
+    [{ when: ["surplus"] }, ["仅配置「额度富余时自动用」，当前不富余"]],
+    [{ when: ["complex", "note"], note: "专项复核" }, [
+      "常规席位已审 ≥2 轮仍有分歧或关键风险未定论",
+      "高杠杆架构或创意方向拍板，或触及核心契约 / 安全边界的方案与交付",
+      "正式发版关口终审",
+      "自定义条件：专项复核",
+    ]],
+  ]) {
+    const dir = mkdtempSync(join(tmpdir(), "wao-mrc-structured-route-"));
+    try {
+      makeGitRepo(dir);
+      const registryPath = makeRegistry(dir, {
+        "plan-review": { order: ["seat_a"], mode: "first", escalate: [{ lane: "seat_b", ...rule }] },
+      });
+      const h = await buildConsultClient({
+        dir, registryPath, runDir: join(dir, "runs"), consultsDir: join(dir, "consults"),
+        serverOptions: {
+          routeStatePath: join(dir, "route-state.json"),
+          laneQuotaPeekFn: async () => ({ readings: new Map(), cacheKeys: new Map() }),
+        },
+      });
+      try {
+        const { res } = await callConsult(h.client, { brief: BRIEF, seats: ["seat_b"], waitMs: 0, expectedWorkspaceRoot: dir });
+        assert.equal(res.isError, true);
+        assert.equal(res.structuredContent, undefined);
+        const text = errText(res);
+        for (const condition of expected) assert.ok(text.includes(condition), text);
+        assert.ok(text.endsWith("满足任一项即启用，请在 --why 中写明命中项。可替代常规席：seat_a"), text);
+        assert.equal(h.dispatchCalls.length, 0);
+      } finally {
+        await h.client.close();
+        await h.server.close();
+      }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+});
+
+test("MCP consult: yield and structured surplus pulses survive a terminal receipt without nextStep", async () => {
+  const { quotaReadingOk, quotaWindow } = await import("../../src/backends/quotaRead.js");
+  const dir = mkdtempSync(join(tmpdir(), "wao-mrc-structured-pulse-"));
+  try {
+    makeGitRepo(dir);
+    const runDir = join(dir, "runs");
+    const registryPath = makeRegistry(dir, {
+      "plan-review": {
+        order: ["seat_a"], mode: "first", lock: { lane: "seat_a", level: "until-tight" },
+        escalate: [{ lane: "seat_b", when: ["surplus"] }],
+      },
+    });
+    const now = Date.now();
+    const readings = new Map([["seat_a", 90], ["seat_b", 2]].map(([id, used]) => [id, quotaReadingOk(
+      { limits: [{ limitId: null, limitName: null, windows: [quotaWindow(10080, used, now + 5 * 86_400_000)] }], balances: [] },
+      new Date(now).toISOString(),
+      "fake-source",
+    )]));
+    const runId = "run_consult_stub_seat_b";
+    writeTranscript(runDir, runId, makeTranscript(runId));
+    const h = await buildConsultClient({
+      dir, registryPath, runDir, consultsDir: join(dir, "consults"),
+      serverOptions: {
+        routeStatePath: join(dir, "route-state.json"),
+        laneQuotaPeekFn: async () => ({ readings, cacheKeys: new Map() }),
+      },
+    });
+    try {
+      const { res } = await callConsult(h.client, { brief: BRIEF, seats: ["seat_b"], waitMs: 0, expectedWorkspaceRoot: dir });
+      assert.equal(res.isError, undefined, errText(res));
+      assert.equal(res.structuredContent.route, "ok");
+      assert.equal(res.structuredContent.nextStep, undefined);
+      assert.deepEqual(res.content.slice(1), [
+        { type: "text", text: "[wao] 锁定主力 seat_a 紧张，本次暂回轮替（如需继续用至耗尽可在看板强锁）" },
+        { type: "text", text: "[wao] 加码车道 seat_b 当前富余且已启用富余自动用，本次免理由提前" },
+      ]);
+      assert.equal(h.dispatchCalls.length, 1);
+    } finally {
+      await h.client.close();
+      await h.server.close();
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
 
 test("route gate: run_consult threads why to the service; a LaneOffRouteError refusal names the code, the expected seats, and the why escape", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-mrc-route-"));

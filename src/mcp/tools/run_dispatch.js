@@ -41,6 +41,7 @@ import {
   checkWorkerDispatchRoute,
   resolveDispatchPurpose,
   routeReceiptValue,
+  unreportedRoutePulses,
   recordRouteRotation,
   WORKER_ROUTE_PURPOSES,
   LANE_OFF_ROUTE_CODE,
@@ -160,9 +161,10 @@ export function dispatchRouteOffText(error) {
   const escalateNote = error.inEscalate === true ? "（在路线的 escalate 里，同样要理由）" : "";
   const prunedNote = error.pruned === true ? `。${ROUTE_PRUNED_LINE}` : "";
   const defaultedNote = error.purposeDefaulted === true ? DEFAULTED_PURPOSE_NOTE_MCP : "";
+  const detail = typeof error.escalateDetail === "string" ? ` ${error.escalateDetail}` : "";
   return `run_dispatch refused: ${LANE_OFF_ROUTE_CODE}. The ${error.purpose} route expects `
     + `${expectedText} right now (${error.reason ?? "route reason unavailable"}). `
-    + `To insist on ${error.lane}, pass why: "<your reason>".${escalateNote}${prunedNote}${defaultedNote}`;
+    + `To insist on ${error.lane}, pass why: "<your reason>".${escalateNote}${prunedNote}${defaultedNote}${detail}`;
 }
 
 // M12-6 (FR-03): fixed, actionable error when a supplied workspace/head
@@ -1162,6 +1164,11 @@ export function registerRunDispatch(ctx) {
         // 第 310 批：仅受理成功（accepted:true）在成功回执末尾附一次"等 Lead 收口"
         // 提醒；项目根=本条 handler 已证明的调用目标（不在这里再解析一次）。
         const content = [{ type: "text", text: JSON.stringify(parsed) }];
+        if (result.accepted === true && routeInfo?.fact?.verdict === "ok" && typeof routeInfo.line === "string") {
+          for (const pulse of unreportedRoutePulses(routeInfo.line.split("；"), parsed.nextStep)) {
+            content.push({ type: "text", text: `[wao] ${pulse}` });
+          }
+        }
         if (result.accepted === true) appendLeadReminderLine(content, { leadReminder, root: workspaceCwd });
         return {
           content,

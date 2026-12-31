@@ -2357,6 +2357,66 @@ async function makeRouteNextStepClient({ routes, peekFn, runId = "run_route_hint
   };
 }
 
+test("MCP dispatch: accepted route reports lock yield and structured surplus ahead", async () => {
+  const now = Date.now();
+  const peekFn = async () => ({
+    readings: new Map([["glm_a", 90], ["exp_z", 2]].map(([id, used]) => [id, quotaReadingOk(
+      { limits: [{ limitId: null, limitName: null, windows: [quotaWindow(10080, used, now + 5 * 86_400_000)] }], balances: [] },
+      new Date(now).toISOString(),
+      "fake-source",
+    )])),
+    cacheKeys: new Map(),
+  });
+  const h = await makeRouteNextStepClient({
+    routes: { worker: {
+      order: ["glm_a", "alt_b"], mode: "first", lock: { lane: "glm_a", level: "until-tight" },
+      escalate: [{ lane: "exp_z", when: ["surplus"] }],
+    } },
+    peekFn,
+  });
+  try {
+    const res = await h.client.callTool({
+      name: "run_dispatch", arguments: { agentId: "exp_z", prompt: "x", expectedWorkspaceRoot: h.dir },
+    });
+    assert.equal(res.isError, undefined);
+    assert.equal(res.structuredContent.route, "ok");
+    assert.ok(res.structuredContent.nextStep.includes(
+      "[wao] 锁定主力 glm_a 紧张，本次暂回轮替（如需继续用至耗尽可在看板强锁）；加码车道 exp_z 当前富余且已启用富余自动用，本次免理由提前",
+    ), res.structuredContent.nextStep);
+    assert.ok(res.structuredContent.nextStep.length <= NEXT_STEP_MAX_LEN);
+    for (const block of res.content.slice(1)) assert.ok(!block.text.includes("本次免理由提前"));
+  } finally { await h.cleanup(); }
+});
+
+test("MCP dispatch: structured escalation names available conditions and a regular alternative", async () => {
+  const h = await makeRouteNextStepClient({
+    routes: { worker: { order: ["glm_a"], mode: "first", escalate: [
+      { lane: "alt_b", when: ["surplus"] },
+      { lane: "exp_z", when: ["complex", "note"], note: "专项复核" },
+    ] } },
+  });
+  try {
+    for (const [agentId, expected] of [
+      ["alt_b", ["仅配置「额度富余时自动用」，当前不富余"]],
+      ["exp_z", [
+        "常规车道已执行或返工 ≥2 轮仍未收敛或验证反复未过",
+        "跨模块大改动（涉及 ≥10 个文件，或触及核心契约 / Schema / 安全权限边界）",
+        "并发竞态、跨平台兼容等复杂根因排查",
+        "自定义条件：专项复核",
+      ]],
+    ]) {
+      const res = await h.client.callTool({
+        name: "run_dispatch", arguments: { agentId, prompt: "x", expectedWorkspaceRoot: h.dir },
+      });
+      assert.equal(res.isError, true);
+      assert.equal(res.structuredContent, undefined);
+      const { text } = res.content[0];
+      for (const detail of expected) assert.ok(text.includes(detail), text);
+      assert.ok(text.endsWith("满足任一项即启用，请在 --why 中写明命中项。可替代常规席：glm_a"), text);
+    }
+  } finally { await h.cleanup(); }
+});
+
 test("route nextStep: unsure 照派 → nextStep 含路线提示行、≤上限、不含 why 原文", async () => {
   // glm_a 额度 unknown → firm=false；alt_b 偏离且不在 escalate、没带 why → unsure 照派。
   const peekFn = async () => ({

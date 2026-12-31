@@ -23,7 +23,7 @@ import { join } from "node:path";
 import { computeLanePlan, preflightLanePlan, quotaReadingFor } from "../../src/application/lanePlan.js";
 import { peekLaneQuotaFromSnapshot } from "../../src/application/laneQuota.js";
 import { createQuotaSnapshotStore } from "../../src/application/quotaSnapshot.js";
-import { makeLaneFactsHandle } from "../../src/registry.js";
+import { makeLaneFactsHandle, routesFromDoc } from "../../src/registry.js";
 import { noQuotaSource, quotaReadingFailed } from "../../src/backends/quotaRead.js";
 
 function cleanupDir(dir) {
@@ -72,6 +72,34 @@ function tmpEnv() {
   const dir = mkdtempSync(join(tmpdir(), "wao-laneplan-"));
   return { dir, routeStatePath: join(dir, "route-state.json"), snapshotPath: join(dir, "snapshot.json") };
 }
+
+test("computeLanePlan 内部透传锁与加码规则，公共形状和无路线口径兼容", async () => {
+  const { dir, routeStatePath } = tmpEnv();
+  const lock = { lane: "sol", level: "until-tight" };
+  try {
+    const base = { view: fakeView(), routeStatePath, nowMs: NOW, persist: false };
+    const routesResult = routesFromDoc({ worker: {
+      order: ["sol"], mode: "first", lock,
+      escalate: [{ lane: "astra", when: ["note"], note: "独立核对" }],
+    } });
+    const internal = await computeLanePlan({ ...base, routesResult, includeAdoptedCells: true });
+    assert.deepEqual(internal.plan.lockStates, { worker: { ...lock, status: "active", cause: null } });
+    assert.deepEqual(internal.plan.escalateRulesByPurpose, {
+      worker: [{ lane: "astra", when: ["note"], note: "独立核对", legacy: false }],
+    });
+    const publicPlan = await computeLanePlan({ ...base, routesResult, includeAdoptedCells: false });
+    assert.deepEqual(Object.keys(publicPlan.plan), ["purposes", "notes", "issues"]);
+    assert.deepEqual(publicPlan.plan.purposes, internal.plan.purposes);
+
+    const absent = await computeLanePlan({ ...base, routesResult: routesFromDoc(undefined), includeAdoptedCells: true });
+    assert.equal(absent.plan, null);
+    const malformed = await computeLanePlan({ ...base, routesResult: routesFromDoc(42), includeAdoptedCells: true });
+    assert.deepEqual(malformed.plan.lockStates, {});
+    assert.deepEqual(malformed.plan.escalateRulesByPurpose, {});
+    assert.equal(malformed.plan.issues.length, 1);
+    assert.equal(existsSync(routeStatePath), false);
+  } finally { cleanupDir(dir); }
+});
 
 test("computeLanePlan：没写路线表 → plan=null、额度状态照备（缺省规则）、不碰路线状态文件", async () => {
   const { dir, routeStatePath } = tmpEnv();

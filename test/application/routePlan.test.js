@@ -28,7 +28,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { computeRoutePlan, LANE_PLAN_ISSUES_MAX, LANE_PLAN_ISSUE_MAX_CHARS } from "../../src/application/routePlan.js";
+import {
+  computeRoutePlan, LANE_PLAN_ISSUES_MAX, LANE_PLAN_ISSUE_MAX_CHARS,
+  COMPLEX_ESCALATE_CRITERIA, complexCriteriaForPurpose, formatEscalateConditions,
+} from "../../src/application/routePlan.js";
 import { ROUTE_PURPOSES } from "../../src/registry.js";
 
 const NOW = Date.parse("2026-12-21T08:00:00.000Z");
@@ -52,6 +55,118 @@ const peak = { state: "peak", until: "2026-12-21T18:00:00+08:00", untilLocal: "1
 const quota = (state, brief = "剩 10%", reason = state) => ({ state, reason, brief, tight: state === "tight" ? true : null, rolling: false });
 const routesOf = (purposes, over = {}) => ({ purposes, quota: {}, notes: over.notes ?? [], ...over });
 const route = (order, mode, over = {}) => ({ order, mode, escalate: over.escalate ?? [], fallback: over.fallback ?? null });
+
+test("至紧张锁绑定同组主力，压过后排富余与富余加码，并按族系补齐候选", () => {
+  const lock = { lane: "a", level: "until-tight" };
+  const routes = routesOf({ worker: { ...route([["a", "peer"], ["b"]], "rotate", { escalate: ["x"] }), lock } });
+  const plan = computeRoutePlan({
+    routes, includeAdoptedCells: true,
+    laneRows: rows({
+      a: { family: "gpt" }, peer: { family: "claude", quota: quota("surplus") },
+      b: { family: "gpt", quota: quota("surplus") }, x: { family: "glm", quota: quota("surplus") },
+    }),
+  });
+  assert.equal(plan.purposes.worker.pick, "a");
+  assert.deepEqual(plan.purposes.worker.candidates, ["a", "x", "peer"]);
+  assert.deepEqual(plan.adoptedCells.worker, ["a"]);
+  assert.deepEqual(plan.lockStates.worker, { ...lock, status: "active", cause: null });
+  assert.match(plan.purposes.worker.reason, /已锁定主力（至紧张）/);
+});
+
+test("加码只在配置富余自动用时提前，结构化条件留在公共 reason 内", () => {
+  const escalateRules = [
+    { lane: "x", when: ["complex"], note: null, legacy: false },
+    { lane: "y", when: ["note"], note: "临时需求", legacy: false },
+    { lane: "z", when: ["surplus"], note: null, legacy: false },
+  ];
+  const routes = routesOf({ worker: { ...route([["a"]], "first"), escalate: ["x", "y", "z"], escalateRules } });
+  const surplusRow = { quota: quota("surplus") };
+  const plan = computeRoutePlan({ routes, laneRows: rows({ a: {}, x: surplusRow, y: surplusRow, z: surplusRow }) });
+  assert.deepEqual(Object.keys(plan), ["purposes", "notes", "issues"]);
+  assert.deepEqual(Object.keys(plan.purposes.worker), ["pick", "candidates", "reason", "skipped", "escalate", "escalateSurplus", "firm"]);
+  assert.equal(plan.purposes.worker.pick, "z");
+  assert.deepEqual(plan.purposes.worker.escalateSurplus, ["z"]);
+  assert.match(plan.purposes.worker.reason, /；加码条件：x（满足任一项：疑难）、y（满足任一项：备注：临时需求）、z（满足任一项：额度富余时自动用）$/);
+});
+
+test("至紧张锁按暂停、耗尽、高峰、紧张、缺失让位并恢复轮换", () => {
+  const lock = { lane: "a", level: "until-tight" };
+  const routes = routesOf({ worker: { ...route([["a", "peer"], ["b"], ["c"]], "first"), lock } });
+  for (const [a, status, cause] of [
+    [{ held: true, quota: quota("exhausted"), peak }, "yielded_paused", "暂停"],
+    [{ quota: quota("exhausted"), peak }, "yielded_exhausted", "额度用尽"],
+    [{ quota: quota("tight"), peak }, "yielded_peak", "高峰至北京 18:00（UTC 10:00）"],
+    [{ quota: quota("tight") }, "yielded_tight", "紧张"],
+    [null, "yielded_missing", "不在本机车道行"],
+  ]) {
+    const result = computeRoutePlan({
+      routes, laneRows: rows({ ...(a === null ? {} : { a }), peer: {}, b: {}, c: {} }),
+      includeAdoptedCells: true, rotation: { worker: { lane: "b" } },
+    });
+    assert.deepEqual(result.lockStates.worker, { ...lock, status, cause });
+    assert.equal(result.purposes.worker.pick, "c");
+    assert.deepEqual(result.adoptedCells.worker, ["c"]);
+    assert.ok(result.purposes.worker.reason.startsWith(`锁定主力 a ${cause}，暂回轮替；`));
+  }
+});
+
+test("直用至耗尽锁兼容高峰和紧张，暂停、0% 耗尽或缺行才让位", () => {
+  const lock = { lane: "a", level: "until-exhausted" };
+  const routes = routesOf({ worker: { ...route([["a", "peer"], ["b"]], "first"), lock } });
+  for (const [a, status, cause, pick] of [
+    [{ peak }, "active", null, "a"],
+    [{ peak, quota: { ...quota("tight"), leftPct: 1 } }, "active_tight", null, "a"],
+    [{ peak, quota: { ...quota("exhausted"), leftPct: 0 } }, "yielded_exhausted", "额度用尽", "peer"],
+    [{ held: true, quota: quota("exhausted") }, "yielded_paused", "暂停", "peer"],
+    [null, "yielded_missing", "不在本机车道行", "peer"],
+  ]) {
+    const result = computeRoutePlan({
+      routes, laneRows: rows({ ...(a === null ? {} : { a }), peer: {}, b: {} }), includeAdoptedCells: true,
+    });
+    assert.deepEqual(result.lockStates.worker, { ...lock, status, cause });
+    assert.equal(result.purposes.worker.pick, pick);
+    if (cause === null) {
+      assert.deepEqual(result.adoptedCells.worker, ["a"]);
+      assert.match(result.purposes.worker.reason, /强锁主力（直用至耗尽）/);
+      if (status === "active_tight") assert.match(result.purposes.worker.reason, /紧张，剩 1%/);
+    } else {
+      assert.ok(result.purposes.worker.reason.startsWith(`强锁主力 a ${cause}，切回轮替；`));
+    }
+  }
+});
+
+test("结构化 reason 上限保留锁定词和加码摘要，内部映射也覆盖空路线", () => {
+  const lock = { lane: "a", level: "until-tight" };
+  const escalateRules = Array.from({ length: 12 }, (_, i) => ({
+    lane: `extra-${i}`, when: ["complex", "note"], note: "注".repeat(100), legacy: false,
+  }));
+  const routes = routesOf({ worker: { ...route([["a"]], "first"), lock, escalateRules } });
+  const result = computeRoutePlan({ routes, laneRows: rows({ a: {} }), includeAdoptedCells: true });
+  const { reason, escalate } = result.purposes.worker;
+  assert.equal(reason.length, 1024);
+  assert.match(reason, /已锁定主力（至紧张）；加码条件：extra-0（满足任一项：疑难｜备注：注/);
+  assert.ok(reason.endsWith("…"));
+  assert.deepEqual(escalate, []);
+  assert.deepEqual(result.escalateRulesByPurpose.worker, escalateRules);
+  assert.deepEqual(computeRoutePlan({ includeAdoptedCells: true }), {
+    purposes: {}, notes: [], issues: [],
+    adoptedCells: {}, adoptedChains: {}, adoptedChainCells: {}, lockStates: {}, escalateRulesByPurpose: {},
+  });
+});
+
+test("量化标尺按执行与会审双用途切换，条件摘要按或规则列出", () => {
+  const { worker, consult, summary } = COMPLEX_ESCALATE_CRITERIA;
+  assert.ok(Object.isFrozen(COMPLEX_ESCALATE_CRITERIA) && Object.isFrozen(worker) && Object.isFrozen(consult));
+  for (const purpose of ["worker", "frontend-design", "image", undefined]) {
+    assert.equal(complexCriteriaForPurpose(purpose), worker);
+  }
+  for (const purpose of ["plan-review", "delivery-review"]) {
+    assert.equal(complexCriteriaForPurpose(purpose), consult);
+  }
+  assert.equal(summary, "常规连跑/连审 ≥2 轮未收敛、跨模块大改动或触及核心契约/安全边界、重大架构/创意拍板或发版终审");
+  assert.equal(formatEscalateConditions({ when: ["surplus", "complex", "note"], note: "本地条件" }),
+    "满足任一项：额度富余时自动用｜疑难｜备注：本地条件");
+});
 
 test("first：重排后的第一格能用且不紧张就按首选", () => {
   const plan = computeRoutePlan({

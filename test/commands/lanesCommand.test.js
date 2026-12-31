@@ -1503,6 +1503,41 @@ function routeRowsOf(lines) {
   return rows;
 }
 
+test("一屏展示生效的锁定、让位和结构化加码条件，仍按显示宽度折行", async () => {
+  const order = [["sol", "astra"], "other"];
+  const escalate = [
+    { lane: "astra", when: ["surplus", "complex"] },
+    { lane: "other", when: ["note"], note: "单独核查" },
+  ];
+  const env = makeRoutesEnv({
+    worker: { order, mode: "first", lock: { lane: "sol", level: "until-exhausted" }, escalate },
+    "plan-review": { order, mode: "first", lock: { lane: "sol", level: "until-tight" }, escalate },
+  });
+  const readers = fakeQuotaReaders((agent) => qOkReading({
+    limits: [{ limitId: "codex", limitName: "Codex", windows: [
+      { windowMins: 10080, usedPercent: agent.id === "sol" ? 90 : 2,
+        resetsAt: TBL_NOW / 1000 + Math.round(2.5 * 86_400), nextRegen: null },
+    ] }],
+  }), (agent) => agent.id);
+  try {
+    const run = await runLanes(env.dir, env.traitsResult, [], {
+      laneQuota: readers.laneQuota, routeStatePath: env.routeStatePath,
+    });
+    const [review, worker] = routeRowsOf(run.lines);
+    assert.match(review, /→ astra.*锁定主力 sol 紧张，暂回轮替/);
+    assert.match(worker, /→ sol.*强锁主力（直用至耗尽），紧张，剩 10%/);
+    assert.ok(!worker.includes("同组备用"));
+    const summary = "加码（要理由）：astra（满足任一项：额度富余时自动用｜疑难，此刻富余，已进候选）、other（满足任一项：备注：单独核查）";
+    for (const line of [review, worker]) {
+      assert.ok(line.endsWith(summary), line);
+      assert.ok(!line.includes("；加码条件："), line);
+    }
+    for (const line of run.lines.slice(3, run.lines.indexOf("", 3))) {
+      assert.ok(displayWidth(line) <= 120, line);
+    }
+  } finally { cleanupDir(env.dir); }
+});
+
 test("349 wao lanes 一屏：会审两用途列多席候选（candidates，含首选不重复）、加码文案与超宽折行", async () => {
   const env = makeRoutesEnv({
     "plan-review": { order: ["sol", "other"], mode: "rotate", escalate: ["astra"] },

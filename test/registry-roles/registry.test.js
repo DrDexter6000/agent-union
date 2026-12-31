@@ -3,7 +3,57 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readRegistry, normalizeAgent, unknownBackendGuidance, KNOWN_BACKENDS } from "../../src/registry.js";
+import { readRegistry, normalizeAgent, unknownBackendGuidance, KNOWN_BACKENDS, routesFromDoc } from "../../src/registry.js";
+
+test("routes 锁定绑定解析后首格的车道，坏锁只剪除自身", () => {
+  const laneIds = new Set(["a", "b", "c"]);
+  const parse = (lock) => routesFromDoc({
+    worker: { order: ["ghost", ["a", "b"], "c"], mode: "first", lock },
+  }, { laneIds });
+  for (const level of ["until-tight", "until-exhausted"]) {
+    const result = parse({ lane: "b", level, extra: true });
+    assert.deepEqual(result.routes.purposes.worker.lock, { lane: "b", level });
+    assert.deepEqual(result.infos, ['routes["worker"].lock.extra 是未知键（只认 lane/level），不生效']);
+  }
+  for (const lock of [null, ["a"], { lane: "", level: "until-tight" }, { lane: "ghost", level: "until-tight" },
+    { lane: "c", level: "until-tight" }, { lane: "a", level: "always" }]) {
+    const result = parse(lock);
+    assert.equal(result.routes.purposes.worker.lock, null);
+    assert.deepEqual(result.meta.invalidPurposes, []);
+    assert.deepEqual(
+      result.meta.issues.map(({ field, structural }) => [field, structural]),
+      [["order", false], ["lock", false]],
+    );
+  }
+  assert.equal(parse(undefined).routes.purposes.worker.lock, null);
+});
+
+test("routes 加码规则逐项归一，剔除坏条件并保持旧版车道数组", () => {
+  const result = routesFromDoc({ worker: { order: ["regular"], mode: "first", escalate: [
+    "old", { lane: "old", when: ["note"], note: "不覆盖旧规则" },
+    { lane: "single", when: ["surplus"], note: "不生效", extra: 1 },
+    { lane: "multi", when: ["complex", "note", "complex", "bogus", 1], note: "  特殊条件  " },
+    { lane: "max", when: ["note"], note: "合".repeat(100) },
+    { lane: "long", when: ["note", "complex"], note: "长".repeat(101) },
+    { lane: "control", when: ["note"], note: "含\n控制字符" },
+    { lane: "missing" }, { lane: "empty", when: [] },
+    { lane: "ghost", when: ["surplus"] }, { lane: "", when: ["complex"] },
+    { lane: "blank", when: ["note"], note: "   " },
+  ] } }, { laneIds: new Set(["regular", "old", "single", "multi", "max", "long", "control", "missing", "empty", "blank"]) });
+  const { escalate, escalateRules } = result.routes.purposes.worker;
+  assert.deepEqual(escalate, ["old", "single", "multi", "max", "long"]);
+  assert.deepEqual(escalateRules, [
+    { lane: "old", when: ["surplus", "complex"], note: null, legacy: true },
+    { lane: "single", when: ["surplus"], note: null, legacy: false },
+    { lane: "multi", when: ["complex", "note"], note: "特殊条件", legacy: false },
+    { lane: "max", when: ["note"], note: "合".repeat(100), legacy: false },
+    { lane: "long", when: ["complex"], note: null, legacy: false },
+  ]);
+  assert.deepEqual(result.meta.invalidPurposes, []);
+  assert.equal(result.issues.length, 11);
+  assert.ok(result.meta.issues.every(({ field, structural }) => field === "escalate" && !structural));
+  assert.deepEqual(result.infos, ['routes["worker"].escalate[2].extra 是未知键（只认 lane/when/note），不生效']);
+});
 
 test("reads agent registry and applies cwd override", async () => {
   const dir = await mkdtemp(join(tmpdir(), "wao-registry-"));

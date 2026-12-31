@@ -49,8 +49,8 @@ export function quotaReadingFor(quotaById, laneId, observedAtIso) {
  * preflightLanePlan 复用同一次 handle.routes() 读取；meta 是解析器的内部结构化
  * 结果，routeCheck 直接消费，本模块只原样带下去、不解析中文文案）；
  * `includeAdoptedCells` 透传 computeRoutePlan 的内部选项（routeCheck/一屏取实际
- * 采纳的格与采纳链；真算了路线时 plan 另带 quotaStates；公共调用不传、输出形状
- * 不变）。
+ * 采纳的格与采纳链、锁状态和加码规则；真算了路线时 plan 另带 quotaStates；
+ * 公共调用不传、输出形状不变）。
  */
 export async function computeLanePlan({
   laneHandle, view, quotaById, quotaCacheKeys, quotaObservedAt, nowMs, lockClock, routeStatePath, persist = true,
@@ -102,7 +102,7 @@ export async function computeLanePlan({
     includeAdoptedCells,
   });
   // 内部调用方的产物另带本次算好的额度状态（routeCheck 的额度提醒用，不另读额度）。
-  return { plan: includeAdoptedCells ? { ...plan, quotaStates } : plan, quotaStates };
+  return { plan: includeAdoptedCells === true ? { ...plan, quotaStates } : plan, quotaStates };
 }
 
 /** 没写路线表/整表降级时的额度状态：缺省规则、无上次标记（不读路线状态文件，

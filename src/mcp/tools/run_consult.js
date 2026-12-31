@@ -20,7 +20,7 @@ import {
 import { DISPATCH_LABEL_MAX_CHARS } from "../../application/dispatchLabel.js";
 // 第 346 批：会审席位路线核对（拒派 typed LaneOffRouteError 的具名文案；route
 // 回执值形状门经 runDispatch 转出的 core SSOT；路线状态路径测试缝）。
-import { LANE_OFF_ROUTE_CODE, ROUTE_PRUNED_LINE } from "../../application/routeCheck.js";
+import { LANE_OFF_ROUTE_CODE, ROUTE_PRUNED_LINE, unreportedRoutePulses } from "../../application/routeCheck.js";
 import { ROUTE_FACT_VERDICTS, ROUTE_FACT_PURPOSE_MAX, ROUTE_FACT_WHY_MAX, ROUTE_FACT_EXPECTED_MAX, ROUTE_FACT_LANE_MAX } from "../../application/runDispatch.js";
 import { TERMINAL_STATES } from "../../transcript.js";
 import {
@@ -352,6 +352,7 @@ export function registerRunConsult(ctx) {
     readRegistryOfRequest,
     resolveWorkspaceBinding,
     runConsultFn,
+    laneQuotaPeekFn,
     // 第 346 批：会审路线核对的路线状态文件路径缝（缺省生产路径；测试一律注入
     // 临时路径，绝不碰真实文件）。核对实现本身经 runConsultFn 缝替换。
     routeStatePath,
@@ -701,13 +702,20 @@ export function registerRunConsult(ctx) {
           // 由 routeCheck 一处统一走 defaultRouteStatePath()）。
           ...(typeof input.why === "string" && input.why.trim().length > 0 ? { routeWhy: input.why.trim() } : {}),
           ...(routeStatePath !== undefined ? { routeStatePath } : {}),
+          ...(typeof laneQuotaPeekFn === "function" ? { laneQuotaPeekFn } : {}),
         });
         // 0051：create 成功 → 机械回执（正文零携带；分页经读模式按席取）。
         const parsed = RUN_CONSULT_OUTPUT.parse(projectConsultReceipt(result, {
           pageMeasure: consultSeatPageMeasure(result.consultId),
         }));
+        const content = [{ type: "text", text: JSON.stringify(parsed) }];
+        if (parsed.route === "ok" && Array.isArray(result.routeNotes)) {
+          for (const pulse of unreportedRoutePulses(result.routeNotes, parsed.nextStep)) {
+            content.push({ type: "text", text: `[wao] ${pulse}` });
+          }
+        }
         return {
-          content: [{ type: "text", text: JSON.stringify(parsed) }],
+          content,
           structuredContent: parsed,
         };
       } catch (error) {
@@ -727,13 +735,14 @@ export function registerRunConsult(ctx) {
             ? error.seats.join("；")
             : String(error.reason ?? "route reason unavailable");
           const prunedNote = error.pruned === true ? ` ${ROUTE_PRUNED_LINE}.` : "";
+          const detail = typeof error.escalateDetail === "string" ? ` ${error.escalateDetail}` : "";
           return {
             isError: true,
             content: [{
               type: "text",
               text: `run_consult refused: ${LANE_OFF_ROUTE_CODE}. Consult seat(s) fail the ${error.purpose} route `
                 + `(${offenders}). Seats the route expects: ${expectedText}. `
-                + `To insist on these seats, pass why: "<your reason>".${prunedNote}`,
+                + `To insist on these seats, pass why: "<your reason>".${prunedNote}${detail}`,
             }],
           };
         }

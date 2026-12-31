@@ -1030,6 +1030,10 @@ export const ROUTE_PURPOSES = Object.freeze([
 ]);
 
 const ROUTE_MODES = Object.freeze(["first", "rotate"]);
+export const ROUTE_LOCK_LEVELS = Object.freeze(["until-tight", "until-exhausted"]);
+export const ESCALATE_WHEN_VALUES = Object.freeze(["surplus", "complex", "note"]);
+export const ESCALATE_NOTE_MAX_CHARS = 100;
+const ROUTE_ENTRY_KEYS = ["order", "mode", "lock", "escalate", "fallback"];
 /** notes 的条数与单条字数上限（Owner 的个人准则，只随 lanePlan 陈列）。 */
 export const ROUTE_NOTES_MAX = 5;
 export const ROUTE_NOTE_MAX_CHARS = 200;
@@ -1120,6 +1124,93 @@ function routeCellOf(cell, where, field, laneIds, addIssue) {
   return { bad: true };
 }
 
+function isRouteRuleObject(value) {
+  if (!isPlainObjectValue(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function isRouteRuleLane(lane, laneIds) {
+  return typeof lane === "string" && lane.trim().length > 0 && (laneIds === null || laneIds.has(lane));
+}
+
+function routeRuleUnknownKeys(value, where, keys, infos) {
+  for (const key of Object.keys(value)) {
+    if (!keys.includes(key)) {
+      infos.push(`${where}.${escapeControlChars(key)} 是未知键（只认 ${keys.join("/")}），不生效`);
+    }
+  }
+}
+
+function routeLockOf(value, where, firstCell, laneIds, infos, addIssue) {
+  if (value === undefined) return null;
+  if (isRouteRuleObject(value)) {
+    routeRuleUnknownKeys(value, where, ["lane", "level"], infos);
+    if (isRouteRuleLane(value.lane, laneIds) && ROUTE_LOCK_LEVELS.includes(value.level)
+      && firstCell?.includes(value.lane)) {
+      return { lane: value.lane, level: value.level };
+    }
+  }
+  addIssue("lock", false, `${where} 不合法（lane 须为首格的已知车道，level 只认 ${ROUTE_LOCK_LEVELS.join("/")}），去掉`);
+  return null;
+}
+
+function routeEscalateRulesOf(value, where, laneIds, infos, addIssue) {
+  if (value === undefined) return [];
+  const issue = (message) => addIssue("escalate", false, message);
+  if (!Array.isArray(value)) {
+    issue(`${where} 不合法（须为车道 id 或加码条件对象的数组），去掉`);
+    return [];
+  }
+  const rules = new Map();
+  for (const [index, item] of value.entries()) {
+    if (typeof item === "string") {
+      if (item.length === 0) {
+        issue(`${where}[${index}] 的车道 id 不能为空，去掉`);
+        continue;
+      }
+      const { ids } = routeCellOf(item, where, "escalate", laneIds, addIssue);
+      if (ids.length > 0 && !rules.has(item)) {
+        rules.set(item, { lane: item, when: ["surplus", "complex"], note: null, legacy: true });
+      }
+      continue;
+    }
+    const at = `${where}[${index}]`;
+    if (!isRouteRuleObject(item)) {
+      issue(`${at} 须为车道 id 或加码条件对象，去掉`);
+      continue;
+    }
+    routeRuleUnknownKeys(item, at, ["lane", "when", "note"], infos);
+    if (!isRouteRuleLane(item.lane, laneIds)) {
+      issue(`${at}.lane 须为非空的已知车道 id，去掉该规则`);
+      continue;
+    }
+    const when = new Set();
+    for (const condition of (Array.isArray(item.when) ? item.when : [])) {
+      if (ESCALATE_WHEN_VALUES.includes(condition)) when.add(condition);
+      else issue(`${at}.when 含无效启用条件（只认 ${ESCALATE_WHEN_VALUES.join("/")}），跳过该条件`);
+    }
+    let note = null;
+    if (when.has("note")) {
+      const trimmed = typeof item.note === "string" ? item.note.trim() : null;
+      if (isStr(trimmed, 1, ESCALATE_NOTE_MAX_CHARS) && !traitHasControlChars(trimmed)) {
+        note = trimmed;
+      } else {
+        issue(`${at}.note 须为 1–${ESCALATE_NOTE_MAX_CHARS} 字且无控制字符，去掉备注条件`);
+        when.delete("note");
+      }
+    }
+    if (when.size === 0) {
+      issue(`${at}.when 至少需要 1 项有效启用条件，去掉该规则`);
+      continue;
+    }
+    if (!rules.has(item.lane)) {
+      rules.set(item.lane, { lane: item.lane, when: [...when], note, legacy: false });
+    }
+  }
+  return [...rules.values()];
+}
+
 /**
  * 从（已解析的）注册表文档提取派工路线表——纯函数，坏值不抛。
  * @param {object} value 注册表顶层的 routes 值（undefined=没写）
@@ -1129,7 +1220,7 @@ function routeCellOf(cell, where, field, laneIds, addIssue) {
  * @returns {{routes: object|null, issues: string[], infos: string[], meta: object}}
  *   routes：null=没写或顶层 routes 不是对象（"读不出/写坏"与"没写"都走 null，靠
  *   issues/meta 区分）；非 null 时 = { purposes: { <用途>: { order: string[][], mode,
- *   escalate: string[], fallback: string|null } }, quota: object, notes: string[] }
+ *   lock, escalate: string[], escalateRules, fallback: string|null } }, quota: object, notes: string[] }
  *   ——仅含有效用途（结构坏/成环的用途按未给处理、不在场；fallback 指向已作废用途
  *   只切断那条 fallback 边、用途本身保留），order 的格
  *   只带合法车道 id（可被清空）。
@@ -1180,11 +1271,7 @@ export function routesFromDoc(value, { laneIds = null } = {}) {
       invalidPurposes.add(key);
       continue;
     }
-    for (const subKey of Object.keys(entry)) {
-      if (!["order", "mode", "escalate", "fallback"].includes(subKey)) {
-        infos.push(`${where}.${escapeControlChars(subKey)} 是未知键（只认 order/mode/escalate/fallback），不生效`);
-      }
-    }
+    routeRuleUnknownKeys(entry, where, ROUTE_ENTRY_KEYS, infos);
     if (!ROUTE_MODES.includes(entry.mode)) {
       addPurposeIssue("mode", true, `${where}.mode 不合法（只认 ${ROUTE_MODES.join("/")}），该用途按未给处理`);
       invalidPurposes.add(key);
@@ -1207,15 +1294,8 @@ export function routesFromDoc(value, { laneIds = null } = {}) {
       invalidPurposes.add(key);
       continue;
     }
-    let escalate = [];
-    if (entry.escalate !== undefined) {
-      if (!Array.isArray(entry.escalate) || !entry.escalate.every((id) => typeof id === "string" && id.length > 0)) {
-        addPurposeIssue("escalate", false, `${where}.escalate 不合法（须为非空字符串数组），去掉`);
-      } else {
-        escalate = entry.escalate.flatMap((id) => routeCellOf(id, `${where}.escalate`, "escalate", laneIds,
-          (field, structural, message) => addPurposeIssue(field, structural, message)).ids ?? []);
-      }
-    }
+    const lock = routeLockOf(entry.lock, `${where}.lock`, order[0], laneIds, infos, addPurposeIssue);
+    const escalateRules = routeEscalateRulesOf(entry.escalate, `${where}.escalate`, laneIds, infos, addPurposeIssue);
     if (entry.fallback !== undefined
       && (typeof entry.fallback !== "string" || !ROUTE_PURPOSES.includes(entry.fallback)
         || !Object.prototype.hasOwnProperty.call(value, entry.fallback))) {
@@ -1224,7 +1304,10 @@ export function routesFromDoc(value, { laneIds = null } = {}) {
       continue;
     }
     if (entry.fallback !== undefined) fallbacks.set(key, entry.fallback);
-    purposes[key] = { order, mode: entry.mode, escalate, fallback: entry.fallback ?? null };
+    purposes[key] = {
+      order, mode: entry.mode, lock, escalate: escalateRules.map(({ lane }) => lane),
+      escalateRules, fallback: entry.fallback ?? null,
+    };
   }
   // fallback 成环（含指向自己）：只作废环上的用途。闭集至多 5 个用途，沿链走
   // 一圈必见重复；每个环恰报一条 issue。
