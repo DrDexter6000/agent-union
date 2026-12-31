@@ -744,7 +744,7 @@ async function boot() {
       } else if (result.reason === "validation") {
         const errors = result.errors ?? [];
         const first = errors.find((error) => Object.hasOwn(state.policy.draft.routes.purposes, error.purpose));
-        state.policy = { ...state.policy, previewing: false, preview: null, errors, selected: first?.purpose ?? state.policy.selected };
+        state.policy = { ...state.policy, previewing: false, errors, selected: first?.purpose ?? state.policy.selected };
       } else {
         state.policy = { ...state.policy, previewing: false, status: { kind: "previewFailed" } };
       }
@@ -757,7 +757,7 @@ async function boot() {
     const dirty = !policyDraftsEqual(state.policy.baseline, draft);
     state.policy = {
       ...state.policy, draft, errors, dirty, status: null,
-      preview: errors.length > 0 ? null : dirty ? state.policy.preview : state.policy.body.preview,
+      preview: dirty ? state.policy.preview : state.policy.body.preview,
     };
     render();
     schedulePolicyPreview();

@@ -412,7 +412,8 @@ test("policy CSS keeps the 28px lock controls, five fixed columns, zero radius a
   assert.match(css, /\.policy-lock\s*\{[^}]*width:\s*28px;[^}]*height:\s*28px;/s);
   assert.match(css, /\.policy-purposes\s*\{[^}]*grid-template-columns:\s*repeat\(5,\s*minmax\(0,\s*1fr\)\)/s);
   assert.match(css, /\.policy-regular-row\s*\{[^}]*grid-template-columns:\s*26px\s+minmax\(0,\s*1fr\)\s+112px/s);
-  assert.match(css, /html\[data-policy="open"\]/);
+  assert.match(css, /html\[data-policy="open"\] #app > \.listcol\s*\{[^}]*grid-column:\s*1;[^}]*border-right:\s*0;/s);
+  assert.match(css, /\.policy-back,\s*\.policy-save\s*\{[^}]*height:\s*32px;/s);
 });
 
 test("regression: private agents outside policy.lanePolicy are kept out of lanePolicy payloads and advanced switches", () => {
