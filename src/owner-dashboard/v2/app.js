@@ -2,7 +2,7 @@
 //
 // Entry point of the v2 Owner dashboard (served at /v2). Wires the pieces and owns
 // the page state; every decision lives in model.js / workers.js / detail.js / activity.js, every
-// word in i18n.js, every DOM node in views.js / workersview.js / sidebarview.js / activityview.js,
+// word in i18n.js, every DOM node in views.js / workersview.js / sidebarview.js / activityview.js / policyview.js,
 // the network in api.js, the blob URLs of delivered images in artifacts.js.
 //
 // Boot order (batch 272): there is NO stored credential — any local browser (a fresh profile, no storage)
@@ -34,12 +34,10 @@
 // Each column remembers where the Owner was: back from a run restores the list's scroll, a page
 // switch starts at the top, a page's filters come back when the Owner returns to it.
 //
-// Read-only: the page only reads the /api routes (the list routes and the quota every 5 seconds, the open
-// run's detail with them, a delivered image when its tab is open, and the Activity tab's event
-// stream while that tab is open — its rows arrive as they happen, with the page after the cursor
-// polled again whenever the stream is not up) and shows them. There is no control that changes
-// anything on the server. The dials recount once a minute against the client clock (Owner 240e: no seconds
-// on screen); every other duration counts to the publication's own generatedAt.
+// The board reads the list routes and quota every 5 seconds, the open run's detail with them,
+// delivered images and the Activity stream. Dispatch policy is the one editor: its preview and
+// loopback-only save go through api.js; every other control remains observational. The dials recount
+// once a minute against the client clock; every other duration counts to the publication's generatedAt.
 
 import {
   INITIAL_NET, POLL_MS, applyCycle, buildMain, buildTopbar, emptyPageState, endpointsFor, isPeriodDays, parseHash, formatHash, parseStoredVisit, visitWindow,
@@ -47,7 +45,7 @@ import {
 import { LANG_STORAGE_KEY, THEME_STORAGE_KEY, formatDurationClock, isLang, isTheme, resolveLang, resolveTheme, t } from "./i18n.js";
 import { readStored, writeStored } from "./store.js";
 import {
-  activityPath, artifactPath, eventPath, lanPath, periodPath, postAuth, quotaPath, readStream, request, requestImage, streamPath, workerPath,
+  activityPath, artifactPath, eventPath, getPolicy, lanPath, periodPath, postAuth, previewPolicy, quotaPath, readStream, request, requestImage, savePolicy, streamPath, workerPath,
 } from "./api.js";
 import { activeTab, buildSidebar, createDetailFeed, imagesWanted } from "./detail.js";
 import { activityRef, buildActivityView, createActivityFeed } from "./activity.js";
@@ -56,6 +54,13 @@ import { buildPeriod, closesSidebar, evidenceSeqFor, mapPage, neighborRun, nowPa
 import { addContentIn, askQuote, focusCard, openFailuresQuote, placeThumbs, renderLockScreen, renderMain, renderQrModal, renderTabbar, renderTopbar, selectRefText, thinThumb } from "./views.js";
 import { focusDropdown, renderWorkersPage } from "./workersview.js";
 import { followZone, keepTabBarPlace, renderSidebar } from "./sidebarview.js";
+import {
+  addEscalateLane, addRegularLane, addRouteNote, buildPreviewPayload, buildSavePayload, clonePolicyDraft,
+  createPolicyDraft, cycleRegularLock, moveRegularCell, policyDraftsEqual, removeEscalateLane, removeRegularCell,
+  removeRouteNote, setEscalateNote, setFallback, setLaneGroupHeld, setLaneHeld, setLaneHidden, setLaneReason,
+  setRouteNote, toggleEscalateWhen, validatePolicyDraft,
+} from "./policy.js";
+import { renderPolicyCriteriaDialog, renderPolicyLeaveDialog, renderPolicyTopbar, renderPolicyView } from "./policyview.js";
 
 const VISIT_STORAGE_KEY = "wao_v2_last_visit";
 /** The retired per-browser link-key item (batch 241): cleared on every boot, never written again. */
@@ -77,6 +82,10 @@ const freshSui = () => ({ tab: null, filesOpen: false, imageOpen: null, briefOpe
 /** The LAN side's own state（二维码批 + 访问与扫码批）：解锁页 + 扫码弹窗 + 一键复制的反馈。
  *  locked 时轮询与活动流都停。localUrl 是本机地址的兜底拼法（/api/lan 没给端口时用页面来源）。 */
 const freshLan = (localUrl = null) => ({ available: false, open: false, busy: false, error: false, data: null, selectedIp: null, copy: null, localUrl, netMenu: false });
+const freshPolicy = () => ({
+  open: false, loading: false, body: null, draft: null, baseline: null, selected: "worker", preview: null,
+  errors: [], dirty: false, advancedOpen: false, confirmBack: false, criteria: null, saving: false, previewing: false, status: null,
+});
 /** /api/lan 的答案 → 弹窗用的连接事实：只收已知字段，缺的落 null/[]（候选带网卡名 iface）。 */
 const lanFactsOf = (body) => ({
   enabled: body.enabled === true,
@@ -176,7 +185,10 @@ async function boot() {
   qrEl.className = "qr-dialog";
   qrEl.setAttribute("closedby", "any");
   qrEl.setAttribute("aria-labelledby", "qr-title");
-  document.body.append(lockHostEl, qrEl);
+  const policyLeaveHostEl = document.createElement("div");
+  const policyCriteriaHostEl = document.createElement("div");
+  document.body.append(lockHostEl, qrEl, policyLeaveHostEl, policyCriteriaHostEl);
+  const policyModalDialogs = new WeakSet();
   // 原生关法（Esc / 返回手势 / closedby 的点外关闭）都走 close 事件：回同步页面状态，
   // 不需要再猜是谁关的。程序化 qrClose 已先把 state.lan.open 改成 false，这里就只是幂等兜底。
   qrEl.addEventListener("close", () => {
@@ -233,6 +245,7 @@ async function boot() {
     // 二维码批：口令锁（null = 没锁过也没锁过票）；扫码弹窗与局域网事实。
     auth: ticketAuth,
     lan: freshLan(loopbackUrl),
+    policy: freshPolicy(),
     // Where the list column was scrolled to when a run was opened over it (narrow screens hide the list while a
     // run is open, and a hidden column forgets its scroll); null when nothing is waiting to be restored.
     listRestore: null,
@@ -297,6 +310,19 @@ async function boot() {
     revokeUrl: (url) => URL.revokeObjectURL(url),
     onChange: () => render(),
   });
+
+  policyLeaveHostEl.addEventListener("close", (event) => {
+    policyModalDialogs.delete(event.target);
+    if (!state.policy.confirmBack) return;
+    state.policy = { ...state.policy, confirmBack: false };
+    render();
+  }, true);
+  policyCriteriaHostEl.addEventListener("close", (event) => {
+    policyModalDialogs.delete(event.target);
+    if (state.policy.criteria === null) return;
+    state.policy = { ...state.policy, criteria: null };
+    render();
+  }, true);
 
   /** The detail column follows the fragment: open on any page whose state carries run=<id>. */
   function syncDetail() {
@@ -417,10 +443,40 @@ async function boot() {
     }
   }
 
+  function syncPolicyDialog(host, wanted) {
+    if (!wanted) return;
+    const dialog = host.firstElementChild;
+    if (dialog === null || dialog === undefined || typeof dialog.showModal !== "function" || policyModalDialogs.has(dialog)) return;
+    dialog.removeAttribute("open");
+    dialog.showModal();
+    policyModalDialogs.add(dialog);
+  }
+
+  function drawPolicyDialogs() {
+    renderPolicyLeaveDialog(policyLeaveHostEl, state.policy, state.lang, actions);
+    renderPolicyCriteriaDialog(policyCriteriaHostEl, state.policy, state.lang, actions);
+    syncPolicyDialog(policyLeaveHostEl, state.policy.open && state.policy.confirmBack);
+    syncPolicyDialog(policyCriteriaHostEl, state.policy.open && state.policy.criteria !== null);
+  }
+
   function draw() {
     document.documentElement.lang = state.lang === "zh" ? "zh-CN" : "en";
     document.documentElement.setAttribute("data-theme", state.theme);
     document.documentElement.setAttribute("data-page", state.ps.page);
+    document.documentElement.setAttribute("data-policy", state.policy.open ? "open" : "closed");
+    if (state.policy.open) {
+      document.documentElement.setAttribute("data-detail", "closed");
+      state.activityShowing = false;
+      activity.setVisible(false);
+      renderPolicyTopbar(topbarEl, state.policy, state.lang, actions, state.theme, state.menu);
+      renderPolicyView(mainEl, state.policy, state.lang, actions);
+      placeThumbs();
+      renderLockScreen(lockHostEl, state.lang, state.auth, actions);
+      renderQrModal(qrEl, state.lang, state.lan, actions, qrTools);
+      syncQrDialog();
+      drawPolicyDialogs();
+      return;
+    }
     const nowMs = Date.now();
     const topbar = buildTopbar(state.net, state.ps.page, nowMs);
     renderTopbar(topbarEl, topbar, state.lang, actions, state.theme, state.menu, { lanAvailable: state.lan.available === true });
@@ -516,6 +572,7 @@ async function boot() {
     renderLockScreen(lockHostEl, state.lang, state.auth, actions);
     renderQrModal(qrEl, state.lang, state.lan, actions, qrTools);
     syncQrDialog();
+    drawPolicyDialogs();
   }
 
   /**
@@ -640,6 +697,125 @@ async function boot() {
   // first one has not been drawn into yet.
   const baseState = () => parseHash(window.location.hash);
 
+  let policyPreviewTimer = null;
+  let policyPreviewSeq = 0;
+
+  function finishPolicyClose() {
+    clearTimeout(policyPreviewTimer);
+    policyPreviewSeq += 1;
+    state.menu = false;
+    state.policy = freshPolicy();
+    render();
+  }
+
+  async function loadPolicy() {
+    clearTimeout(policyPreviewTimer);
+    const seq = ++policyPreviewSeq;
+    state.menu = false;
+    state.policy = { ...freshPolicy(), open: true, loading: true, selected: state.policy.selected };
+    render();
+    const result = noteUnauthorized(await getPolicy().catch(() => ({ ok: false, reason: "network" })));
+    if (seq !== policyPreviewSeq || !state.policy.open) return;
+    if (!result.ok) {
+      state.policy = { ...state.policy, loading: false, body: { configured: false, writable: false }, status: { kind: "loadFailed" } };
+      render();
+      return;
+    }
+    const draft = createPolicyDraft(result.body);
+    state.policy = {
+      ...freshPolicy(), open: true, body: result.body, draft, baseline: clonePolicyDraft(draft),
+      preview: result.body.preview ?? null, selected: state.policy.selected,
+    };
+    render();
+  }
+
+  function schedulePolicyPreview() {
+    clearTimeout(policyPreviewTimer);
+    const seq = ++policyPreviewSeq;
+    if (!state.policy.open || !state.policy.dirty || state.policy.errors.length > 0) return;
+    policyPreviewTimer = setTimeout(async () => {
+      if (seq !== policyPreviewSeq || !state.policy.open) return;
+      state.policy = { ...state.policy, previewing: true };
+      render();
+      const result = noteUnauthorized(await previewPolicy(buildPreviewPayload(state.policy.draft)).catch(() => ({ ok: false, reason: "network" })));
+      if (seq !== policyPreviewSeq || !state.policy.open) return;
+      if (result.ok) {
+        state.policy = { ...state.policy, previewing: false, preview: result.body.preview ?? null, errors: [] };
+      } else if (result.reason === "validation") {
+        const errors = result.errors ?? [];
+        const first = errors.find((error) => Object.hasOwn(state.policy.draft.routes.purposes, error.purpose));
+        state.policy = { ...state.policy, previewing: false, preview: null, errors, selected: first?.purpose ?? state.policy.selected };
+      } else {
+        state.policy = { ...state.policy, previewing: false, status: { kind: "previewFailed" } };
+      }
+      render();
+    }, 200);
+  }
+
+  function updatePolicyDraft(draft) {
+    const errors = validatePolicyDraft(draft);
+    const dirty = !policyDraftsEqual(state.policy.baseline, draft);
+    state.policy = {
+      ...state.policy, draft, errors, dirty, status: null,
+      preview: errors.length > 0 ? null : dirty ? state.policy.preview : state.policy.body.preview,
+    };
+    render();
+    schedulePolicyPreview();
+  }
+
+  async function refreshQuotaAfterPolicySave() {
+    const result = await request(quotaPath(true)).catch(() => ({ ok: false }));
+    if (result.ok) {
+      state.quota = { refreshing: false, body: result.body };
+      render();
+    }
+  }
+
+  async function persistPolicy(closeAfter) {
+    if (!state.policy.open || state.policy.body?.writable !== true || state.policy.saving) return;
+    const errors = validatePolicyDraft(state.policy.draft);
+    if (errors.length > 0) {
+      const first = errors.find((error) => Object.hasOwn(state.policy.draft.routes.purposes, error.purpose));
+      state.policy = { ...state.policy, errors, selected: first?.purpose ?? state.policy.selected };
+      render();
+      return;
+    }
+    if (!state.policy.dirty) {
+      if (closeAfter) finishPolicyClose();
+      return;
+    }
+    clearTimeout(policyPreviewTimer);
+    const seq = ++policyPreviewSeq;
+    state.policy = { ...state.policy, saving: true, status: null };
+    render();
+    const payload = buildSavePayload(state.policy.draft, state.policy.body.version);
+    const result = noteUnauthorized(await savePolicy(payload).catch(() => ({ ok: false, reason: "network" })));
+    if (seq !== policyPreviewSeq || !state.policy.open) return;
+    if (result.ok) {
+      const draft = createPolicyDraft(result.body);
+      state.policy = {
+        ...state.policy, body: result.body, draft, baseline: clonePolicyDraft(draft), preview: result.body.preview ?? null,
+        dirty: false, errors: [], saving: false, confirmBack: false, status: { kind: "saved", backupFile: result.body.backupFile },
+      };
+      render();
+      void refreshQuotaAfterPolicySave();
+      if (closeAfter) finishPolicyClose();
+      return;
+    }
+    if (result.reason === "validation") {
+      const nextErrors = result.errors ?? [];
+      const first = nextErrors.find((error) => Object.hasOwn(state.policy.draft.routes.purposes, error.purpose));
+      state.policy = { ...state.policy, saving: false, errors: nextErrors, selected: first?.purpose ?? state.policy.selected, status: { kind: "saveFailed" } };
+    } else if (result.reason === "forbidden") {
+      state.policy = { ...state.policy, saving: false, body: { ...state.policy.body, writable: false }, status: { kind: "conflict", reason: "forbidden" } };
+    } else if (["conflict", "locked", "lossy_source", "sidecar_not_ignored"].includes(result.reason)) {
+      state.policy = { ...state.policy, saving: false, status: { kind: "conflict", reason: result.reason } };
+    } else {
+      state.policy = { ...state.policy, saving: false, status: { kind: "saveFailed" } };
+    }
+    render();
+  }
+
   const actions = {
     /**
      * Go to a page. It comes back as the Owner left it (its project, its History filters and search) — unless
@@ -670,6 +846,100 @@ async function boot() {
     toggleMenu(open) {
       state.menu = open === true;
       render();
+    },
+    openPolicy() {
+      void loadPolicy();
+    },
+    reloadPolicy() {
+      void loadPolicy();
+    },
+    closePolicy() {
+      if (state.policy.dirty) {
+        state.policy = { ...state.policy, confirmBack: true };
+        render();
+      } else finishPolicyClose();
+    },
+    continueEditing() {
+      state.policy = { ...state.policy, confirmBack: false };
+      render();
+    },
+    discardPolicy() {
+      finishPolicyClose();
+    },
+    async savePolicy() {
+      await persistPolicy(false);
+    },
+    async saveAndClose() {
+      await persistPolicy(true);
+    },
+    selectPurpose(purpose) {
+      if (!Object.hasOwn(state.policy.draft.routes.purposes, purpose)) return;
+      state.policy = { ...state.policy, selected: purpose };
+      render();
+    },
+    openAdvanced() {
+      state.policy = { ...state.policy, advancedOpen: true };
+      render();
+    },
+    toggleAdvanced() {
+      state.policy = { ...state.policy, advancedOpen: !state.policy.advancedOpen };
+      render();
+    },
+    moveRegularCell(purpose, index, delta) {
+      updatePolicyDraft(moveRegularCell(state.policy.draft, purpose, index, delta));
+    },
+    removeRegularCell(purpose, index) {
+      updatePolicyDraft(removeRegularCell(state.policy.draft, purpose, index));
+    },
+    addRegularLane(purpose, lane) {
+      updatePolicyDraft(addRegularLane(state.policy.draft, purpose, lane));
+    },
+    cycleRegularLock(purpose, lane) {
+      updatePolicyDraft(cycleRegularLock(state.policy.draft, purpose, lane));
+    },
+    addEscalateLane(purpose, lane) {
+      updatePolicyDraft(addEscalateLane(state.policy.draft, purpose, lane));
+    },
+    removeEscalateLane(purpose, lane) {
+      updatePolicyDraft(removeEscalateLane(state.policy.draft, purpose, lane));
+    },
+    toggleEscalateWhen(purpose, lane, condition, enabled) {
+      updatePolicyDraft(toggleEscalateWhen(state.policy.draft, purpose, lane, condition, enabled));
+    },
+    setEscalateNote(purpose, lane, note) {
+      updatePolicyDraft(setEscalateNote(state.policy.draft, purpose, lane, note));
+    },
+    openCriteria(purpose, lane) {
+      state.policy = { ...state.policy, criteria: { purpose, lane } };
+      render();
+    },
+    closeCriteria() {
+      state.policy = { ...state.policy, criteria: null };
+      render();
+    },
+    setLaneHeld(lane, held) {
+      updatePolicyDraft(setLaneHeld(state.policy.draft, lane, held));
+    },
+    setLaneReason(lane, reason) {
+      updatePolicyDraft(setLaneReason(state.policy.draft, lane, reason));
+    },
+    setLaneGroupHeld(lanes, held) {
+      updatePolicyDraft(setLaneGroupHeld(state.policy.draft, lanes, held));
+    },
+    setLaneHidden(lane, hidden) {
+      updatePolicyDraft(setLaneHidden(state.policy.draft, lane, hidden));
+    },
+    setFallback(purpose, fallback) {
+      updatePolicyDraft(setFallback(state.policy.draft, purpose, fallback));
+    },
+    addRouteNote() {
+      updatePolicyDraft(addRouteNote(state.policy.draft));
+    },
+    setRouteNote(index, note) {
+      updatePolicyDraft(setRouteNote(state.policy.draft, index, note));
+    },
+    removeRouteNote(index) {
+      updatePolicyDraft(removeRouteNote(state.policy.draft, index));
     },
     toggleLegacy(kind) {
       state.ui = { ...state.ui, legacyOpen: { ...state.ui.legacyOpen, [kind]: !state.ui.legacyOpen[kind] } };
@@ -1048,6 +1318,7 @@ async function boot() {
       }
       return;
     }
+    if (state.policy.open) return;
     if (state.ui.dd !== null) {
       // A menu is open: Esc closes just the menu, and the arrow keys walk its items (workersview), not the list.
       if (event.key === "Escape") {

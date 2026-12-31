@@ -46,7 +46,7 @@ const readPlatform = (name) => readFileSync(join(ROOT, "src", "platform", name),
 const servedBytesOf = (name) => (name === "qr.js" ? readPlatform("qr.js") : readV2(name));
 
 const V2_JS = [
-  "activity.js", "activityview.js", "app.js", "api.js", "artifacts.js", "brands.js", "detail.js", "i18n.js", "markdown.js", "model.js", "qr.js", "sidebarview.js", "store.js", "views.js", "workers.js", "workersview.js",
+  "activity.js", "activityview.js", "app.js", "api.js", "artifacts.js", "brands.js", "detail.js", "i18n.js", "markdown.js", "model.js", "policy.js", "policyview.js", "qr.js", "sidebarview.js", "store.js", "views.js", "workers.js", "workersview.js",
 ];
 const V2_FILES = ["index.html", "styles.css", ...V2_JS];
 // 磁盘上真实存在的 v2 文件（不含虚拟的 qr.js）：目录清点用。
@@ -127,7 +127,7 @@ test("S3 the static table is a closed set: source routes, loaded names and the v
   const table = server.slice(server.indexOf("const STATIC_ASSETS"), server.indexOf("// Preload the fixed assets"));
   const routes = [...table.matchAll(/route: "([^"]+)"/g)].map((m) => m[1]).sort();
   assert.deepEqual(routes, [
-    "/v2", "/v2/", "/v2/activity.js", "/v2/activityview.js", "/v2/api.js", "/v2/app.js", "/v2/artifacts.js", "/v2/brands.js", "/v2/detail.js", "/v2/i18n.js", "/v2/markdown.js", "/v2/model.js", "/v2/qr.js", "/v2/sidebarview.js",
+    "/v2", "/v2/", "/v2/activity.js", "/v2/activityview.js", "/v2/api.js", "/v2/app.js", "/v2/artifacts.js", "/v2/brands.js", "/v2/detail.js", "/v2/i18n.js", "/v2/markdown.js", "/v2/model.js", "/v2/policy.js", "/v2/policyview.js", "/v2/qr.js", "/v2/sidebarview.js",
     "/v2/store.js", "/v2/styles.css", "/v2/views.js", "/v2/workers.js", "/v2/workersview.js",
   ].sort(), "exactly the v2 routes (/v2/qr.js is the virtual one); /v2/index.html is not a route and no legacy asset is served");
   // The loader is asked for exactly these file names (once each, however many routes share one).
@@ -513,7 +513,7 @@ test("P9 request(): closed route set, no credential on the wire, outcomes withou
     await assert.rejects(() => api.request(path), /not one of the dashboard routes/, path);
   }
   assert.equal(calls.length, before, "a refused path never reaches the network");
-  assert.deepEqual([...api.API_PATHS], ["/api/overview", "/api/workers", "/api/attention", "/api/period", "/api/worker", "/api/artifact", "/api/worker/activity", "/api/worker/event", "/api/worker/stream", "/api/quota", "/api/lan"]);
+  assert.deepEqual([...api.API_PATHS], ["/api/overview", "/api/workers", "/api/attention", "/api/period", "/api/worker", "/api/artifact", "/api/worker/activity", "/api/worker/event", "/api/worker/stream", "/api/quota", "/api/lan", "/api/policy"]);
   // 241: the retired exchange route is not even in the set.
   assert.equal(api.API_PATHS.includes("/api/session"), false, "the exchange route is gone");
   // Batch 143b: the two Activity routes are now part of the set and go through the same request function.
@@ -1756,7 +1756,7 @@ const noopActions = () => {
     openRun: rec("openRun"), openWorker: rec("openWorker"), closeRun: rec("closeRun"), toggleCardFold: rec("toggleCardFold"), toggleMenu: rec("toggleMenu"),
     setFilter: rec("setFilter"), setQuery: rec("setQuery"), toggleStarting: rec("toggleStarting"), toggleDropdown: rec("toggleDropdown"), closeDropdown: rec("closeDropdown"),
     setTab: rec("setTab"), toggleFiles: rec("toggleFiles"), toggleImage: rec("toggleImage"), copyWorkerRef: rec("copyWorkerRef"), togglePano: rec("togglePano"), togglePanoRest: rec("togglePanoRest"), copyOpenFailures: rec("copyOpenFailures"),
-    toggleQuotaPick: rec("toggleQuotaPick"), refreshQuota: rec("refreshQuota"),
+    toggleQuotaPick: rec("toggleQuotaPick"), refreshQuota: rec("refreshQuota"), openPolicy: rec("openPolicy"),
   };
 };
 const UI0 = (over = {}) => ({ selected: null, legacyOpen: { wait: false }, resolvedOpen: false, copy: null, startingOpen: false, pick: null, brands: {}, ...over, folds: cardsOpen(over.folds) });
@@ -1797,11 +1797,13 @@ test("V1 the thin top bar: Agent Union + the small word, the freshness words, an
   renderTopbar(open, topbarOf(net, "now"), "en", actions, "dark", true);
   const menu = byClass(open, "menu")[0];
   const buttons = byTag(menu, "button");
-  assert.deepEqual(buttons.map((b) => [b.textContent, b.getAttribute("aria-pressed")]), [["EN", "true"], ["中", "false"], ["Switch to light", null]]);
+  assert.deepEqual(buttons.map((b) => [b.textContent, b.getAttribute("aria-pressed")]), [["Dispatch policy", null], ["EN", "true"], ["中", "false"], ["Switch to light", null]]);
   for (const b of buttons) assert.equal(b.getAttribute("type"), "button");
-  buttons[1].click();
-  assert.deepEqual(actions.calls.pop(), ["setLang", "zh"]);
+  buttons[0].click();
+  assert.deepEqual(actions.calls.pop(), ["openPolicy"]);
   buttons[2].click();
+  assert.deepEqual(actions.calls.pop(), ["setLang", "zh"]);
+  buttons[3].click();
   assert.deepEqual(actions.calls.pop(), ["setTheme", "light"]);
 });
 
@@ -2404,14 +2406,14 @@ const codeOf = (name) => sourceOf(name).replace(/\/\*[\s\S]*?\*\//g, "").replace
 // read-only pages of the same worker transcript and go through the same single request function.
 // Batch 144 (decision 0131 section 4) adds the Activity tab's event stream: read through that same single
 // fetch call too (its reading and the feed's use of the frames are in ownerDashboardV2Activity.test.js).
-test("G1 the page may read ONLY /api/overview, /api/workers, /api/attention, /api/worker, /api/artifact, /api/worker/activity, /api/worker/event, /api/worker/stream, /api/quota, /api/lan (+ POST /api/auth)", () => {
+test("G1 closed endpoint set: board reads plus policy GET, preview POST and loopback-only PUT", () => {
   const found = new Set();
   for (const [, text] of allJs()) for (const m of text.matchAll(/\/api\/([A-Za-z0-9_-]+)(\/[A-Za-z0-9_-]+)?/g)) found.add(m[1] + (m[2] ?? ""));
-  assert.deepEqual([...found].sort(), ["artifact", "attention", "auth", "lan", "overview", "period", "quota", "worker", "worker/activity", "worker/event", "worker/stream", "workers"], "no other endpoint anywhere in the v2 code (241: /api/session is gone; 二维码批: /api/lan + POST /api/auth)");
+  assert.deepEqual([...found].sort(), ["artifact", "attention", "auth", "lan", "overview", "period", "policy", "policy/preview", "quota", "worker", "worker/activity", "worker/event", "worker/stream", "workers"], "no other endpoint anywhere in the v2 code");
   // No query string is spelled out in code: the only queries are the ones api.js builds for its own closed key sets.
   assert.ok(!/\/api\/[A-Za-z]+\?/.test(allJs().map(([name]) => codeOf(name)).join("\n")), "no query string literal on a data route");
   assert.doesNotMatch(readV2("index.html"), /\/api\//);
-  assert.deepEqual([...api.API_PATHS].sort(), ["/api/artifact", "/api/attention", "/api/lan", "/api/overview", "/api/period", "/api/quota", "/api/worker", "/api/worker/activity", "/api/worker/event", "/api/worker/stream", "/api/workers"]);
+  assert.deepEqual([...api.API_PATHS].sort(), ["/api/artifact", "/api/attention", "/api/lan", "/api/overview", "/api/period", "/api/policy", "/api/quota", "/api/worker", "/api/worker/activity", "/api/worker/event", "/api/worker/stream", "/api/workers"]);
   // The pages ask for no route outside the set.
   for (const page of model.PAGES) for (const path of [...model.endpointsFor(page), ...model.endpointsFor(page, "shop-api")]) assert.ok(api.isDataPath(path), `${page}: ${path}`);
 });
@@ -2503,7 +2505,7 @@ test("G5 (272) no credential reaches the page, the network or a log; a legacy fr
 });
 
 test("G6 DOM-free modules never touch the DOM or browser globals", () => {
-  for (const name of ["activity.js", "model.js", "i18n.js", "store.js", "workers.js", "detail.js", "artifacts.js", "markdown.js"]) {
+  for (const name of ["activity.js", "model.js", "i18n.js", "store.js", "workers.js", "detail.js", "artifacts.js", "markdown.js", "policy.js"]) {
     assert.doesNotMatch(codeOf(name), /\b(document|window|navigator|localStorage|sessionStorage|location|history|fetch|setTimeout)\b/, name);
   }
   assert.doesNotMatch(codeOf("api.js"), /\b(document|window|navigator|localStorage|sessionStorage|location)\b/, "api.js talks through injected getters");
@@ -2860,13 +2862,21 @@ test("G14 keyboard-first: only <button>s are clickable, whatever the page; no fa
   assert.doesNotMatch(readV2("index.html"), /tabindex/i, "no tabindex in the page");
   assert.match(readV2("index.html"), /<html lang="en" data-theme="dark">/, "English document, dark theme until the Owner switches");
 });
-test("G15 app.js: the clipboard failure falls back to selecting the text; the detail's Copy for the Lead carries the same ask (sentence, then the reference); no write to the server exists", () => {
+test("G15 app.js keeps board controls read-only; policy preview/save writes exist only behind api.js wrappers", () => {
   const app = sourceOf("app.js");
   assert.match(app, /try\s*\{\s*await navigator\.clipboard\.writeText\(askQuote\(sidebar\.ask, state\.lang\)\);[\s\S]*?\}\s*catch\s*\{[\s\S]*?copied = false/);
   assert.match(app, /if \(!copied\) selectRefText\(sidebarEl, `worker:\$\{sidebar\.runId\}`\)/);
   assert.match(app, /sidebar\.ask/);
   assert.doesNotMatch(app, /method:\s*["'](POST|PUT|PATCH|DELETE)/i);
+  assert.doesNotMatch(app, /\/api\/policy/, "app.js calls the wrappers, never a policy route directly");
   assert.doesNotMatch(sourceOf("api.js"), /method:\s*["'](?!GET)/);
+  const apiSource = sourceOf("api.js");
+  assert.match(apiSource, /previewPolicy = \(payload\) => policyWrite\("POST", "\/api\/policy\/preview", payload\)/);
+  assert.match(apiSource, /savePolicy = \(payload\) => policyWrite\("PUT", "\/api\/policy", payload\)/);
+  for (const [name] of allJs()) {
+    if (name === "api.js") continue;
+    assert.doesNotMatch(codeOf(name), /\/api\/(?:auth|policy)(?:\/preview)?/, `${name}: writes stay in api.js`);
+  }
   // Polling every 5 seconds with one round at a time.
   assert.match(app, /POLL_MS/);
   assert.match(app, /async function poll\(\) \{\s*if \(polling \|\| lockedNow\(\)\) return;/, "a cycle starts on its own (there is no credential to check)");

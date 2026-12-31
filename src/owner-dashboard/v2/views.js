@@ -1,7 +1,6 @@
 // src/owner-dashboard/v2/views.js
 //
-// Draws the v2 view models (model.js) into the page. This is the only module with
-// DOM code besides app.js.
+// Shared DOM helpers and the main board views. Feature views live in their own modules.
 //
 // TEXT SAFETY: nodes are built with createElement + textContent / createTextNode
 // and listeners are attached with addEventListener. Nothing here parses markup,
@@ -275,6 +274,10 @@ function topbarNodes(vm, lang, actions, theme, menuOpen, extra) {
     ? h(
       "div",
       { class: "menu" },
+      typeof actions.openPolicy === "function" ? h("button", {
+        type: "button", class: "menu-item policy-menu-item", "data-fk": "policy", text: t(lang, "policy.menu"),
+        on: { click: () => actions.openPolicy() },
+      }) : null,
       h("span", { class: "menu-lab", text: t(lang, "lang.label") }),
       langButton("en", "EN", lang, actions),
       langButton("zh", "中", lang, actions),

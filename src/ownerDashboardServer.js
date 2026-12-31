@@ -378,6 +378,8 @@ const STATIC_ASSETS = Object.freeze([
   { route: "/v2/i18n.js", file: "v2/i18n.js", type: JS },
   { route: "/v2/markdown.js", file: "v2/markdown.js", type: JS },
   { route: "/v2/model.js", file: "v2/model.js", type: JS },
+  { route: "/v2/policy.js", file: "v2/policy.js", type: JS },
+  { route: "/v2/policyview.js", file: "v2/policyview.js", type: JS },
   // 二维码批：/v2/qr.js 的字节来自 src/platform/qr.js（见 loadStaticAssets 的唯一例外）——
   // 页面的 SVG 码点与 CLI 的终端码共用同一份零依赖编码器（asset 不能 import shared 层，
   // 服务端在读文件这一步完成拼接；注入 loadAssetFn 的测试照旧按 "v2/qr.js" 取）。

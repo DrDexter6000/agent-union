@@ -1,0 +1,415 @@
+// test/isolation-infra/ownerDashboardV2Policy.test.js
+// Dashboard v2 dispatch policy: declarative drafts, real-preview payloads and DOM views.
+// Deterministic and dependency-free: no network, browser, runtime or Git.
+
+import { test, after } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+
+import * as policy from "../../src/owner-dashboard/v2/policy.js";
+import { getPolicy, previewPolicy, savePolicy } from "../../src/owner-dashboard/v2/api.js";
+import { STRINGS } from "../../src/owner-dashboard/v2/i18n.js";
+
+class FakeText {
+  constructor(text) { this.nodeType = 3; this.textContent = text; this.parent = null; }
+  get parentNode() { return this.parent; }
+}
+
+class FakeNode {
+  constructor(tag) {
+    this.tag = tag;
+    this.children = [];
+    this.attrs = new Map();
+    this.listeners = new Map();
+    this.parent = null;
+    this.className = "";
+    this.ownText = null;
+    this.nodeType = 1;
+    this.value = "";
+  }
+  get parentNode() { return this.parent; }
+  get textContent() { return this.ownText !== null ? this.ownText : this.children.map((child) => child.textContent).join(""); }
+  set textContent(value) { this.ownText = String(value); this.children = []; }
+  append(...nodes) {
+    for (const node of nodes) {
+      assert.ok(node instanceof FakeNode || node instanceof FakeText);
+      node.parent = this;
+      this.children.push(node);
+    }
+  }
+  replaceChildren(...nodes) { this.children = []; this.ownText = null; this.append(...nodes); }
+  setAttribute(name, value) { this.attrs.set(name, String(value)); }
+  removeAttribute(name) { this.attrs.delete(name); }
+  getAttribute(name) { return this.attrs.has(name) ? this.attrs.get(name) : null; }
+  hasAttribute(name) { return this.attrs.has(name); }
+  addEventListener(name, fn) { this.listeners.set(name, [...(this.listeners.get(name) ?? []), fn]); }
+  click() { for (const fn of this.listeners.get("click") ?? []) fn({ type: "click", target: this }); }
+  contains(node) { for (let at = node; at; at = at.parent) if (at === this) return true; return false; }
+  focus() { fakeDocument.activeElement = this; }
+  walk(visit) { for (const child of this.children) if (child instanceof FakeNode) { visit(child); child.walk(visit); } }
+  querySelectorAll(selector) {
+    const attr = /^\[([a-z-]+)\]$/.exec(selector)?.[1];
+    assert.ok(attr, `unsupported selector ${selector}`);
+    const out = [];
+    this.walk((node) => { if (node.attrs.has(attr)) out.push(node); });
+    return out;
+  }
+}
+
+const fakeDocument = {
+  activeElement: null,
+  createElement: (tag) => new FakeNode(tag),
+  createElementNS: (_ns, tag) => new FakeNode(tag),
+  createTextNode: (text) => new FakeText(text),
+};
+globalThis.document = fakeDocument;
+globalThis.window = { getSelection: () => null };
+after(() => { delete globalThis.document; delete globalThis.window; });
+
+const { renderPolicyView, renderPolicyTopbar, renderPolicyLeaveDialog, renderPolicyCriteriaDialog } = await import("../../src/owner-dashboard/v2/policyview.js");
+
+const PURPOSES = ["worker", "frontend-design", "image", "plan-review", "delivery-review"];
+const route = (order, extra = {}) => ({ mode: "first", order, lock: null, escalateRules: [], fallback: null, ...extra });
+const lane = (id, extra = {}) => ({
+  id, brand: "codex", modelId: `model-${id}`, cost: null, quotaPool: "main", peak: false,
+  held: false, dispatchHold: null, hideOnDashboard: false,
+  quota: { state: "ok", brief: "80% left", leftPct: 80, reason: null }, ...extra,
+});
+
+function bodyFixture() {
+  const purposes = Object.fromEntries(PURPOSES.map((purpose) => [purpose, route([["sol"], ["astra"]])]));
+  purposes.worker = route([["sol", "astra"], ["extra"]], {
+    lock: { lane: "sol", level: "until-tight" },
+    escalateRules: [{ lane: "image", when: ["surplus"], note: null, legacy: false }],
+  });
+  return {
+    configured: true, writable: true, version: "a".repeat(64),
+    lanes: [lane("sol"), lane("astra"), lane("extra", { held: true, dispatchHold: "custom" }), lane("image")],
+    policy: {
+      routes: { purposes, notes: ["Be careful"], hasQuota: true },
+      lanePolicy: Object.fromEntries(["sol", "astra", "extra", "image"].map((id) => [id, {
+        held: id === "extra", dispatchHold: id === "extra" ? "custom" : null, hideOnDashboard: false,
+      }])),
+    },
+    preview: { purposes: Object.fromEntries(PURPOSES.map((purpose) => [purpose, {
+      pick: "sol", baseReason: `${purpose} reason`, reason: `${purpose} reason`, lockState: { status: "active" },
+    }])) },
+    complexCriteria: { worker: ["w1", "w2", "w3"], consult: ["c1", "c2", "c3"] },
+    purposesOrder: [...PURPOSES].reverse(), lockLevels: ["until-tight", "until-exhausted"],
+    escalateWhenValues: ["surplus", "complex", "note"],
+    limits: { escalateNoteMax: 100, routeNotesMax: 5, routeNoteMax: 200, dispatchHoldMax: 200 }, issues: [],
+  };
+}
+
+const find = (root, pred) => { const out = []; root.walk((node) => { if (pred(node)) out.push(node); }); return out; };
+const byClass = (root, name) => find(root, (node) => node.className.split(" ").includes(name));
+const byTag = (root, tag) => find(root, (node) => node.tag === tag);
+const byFk = (root, key) => find(root, (node) => node.getAttribute("data-fk") === key)[0];
+const region = () => { fakeDocument.activeElement = null; return new FakeNode("div"); };
+
+function actionRecorder() {
+  const calls = [];
+  const names = [
+    "toggleMenu", "setLang", "setTheme", "closePolicy", "savePolicy", "selectPurpose", "openAdvanced",
+    "moveRegularCell", "removeRegularCell", "addRegularLane", "cycleRegularLock", "addEscalateLane",
+    "removeEscalateLane", "toggleEscalateWhen", "setEscalateNote", "openCriteria", "toggleAdvanced",
+    "setLaneHeld", "setLaneReason", "setLaneGroupHeld", "setLaneHidden", "setFallback", "addRouteNote",
+    "setRouteNote", "removeRouteNote", "continueEditing", "discardPolicy", "saveAndClose", "closeCriteria",
+  ];
+  return { calls, ...Object.fromEntries(names.map((name) => [name, (...args) => calls.push([name, ...args])])) };
+}
+
+function viewFixture(over = {}) {
+  const body = bodyFixture();
+  const draft = policy.createPolicyDraft(body);
+  return {
+    body, draft, baseline: policy.clonePolicyDraft(draft), selected: "worker", preview: body.preview,
+    errors: [], dirty: false, advancedOpen: false, saving: false, previewing: false, status: null, ...over,
+  };
+}
+
+// ===== pure drafts =====
+
+test("draft initialization preserves grouped cells, lock, route notes and lane switches", () => {
+  const body = bodyFixture();
+  const draft = policy.createPolicyDraft(body);
+  assert.deepEqual(draft.routes.purposes.worker.order, [["sol", "astra"], ["extra"]]);
+  assert.deepEqual(draft.routes.purposes.worker.lock, { lane: "sol", level: "until-tight" });
+  assert.deepEqual(draft.routes.notes, ["Be careful"]);
+  assert.deepEqual(draft.lanePolicy.extra, { held: true, dispatchHold: "custom", hideOnDashboard: false });
+  assert.deepEqual(policy.POLICY_PURPOSES, PURPOSES);
+  assert.notEqual(draft, policy.clonePolicyDraft(draft));
+  assert.deepEqual(draft, policy.clonePolicyDraft(draft));
+});
+
+test("an unconfigured purpose stays null in payloads until it is actually edited", () => {
+  const body = bodyFixture();
+  delete body.policy.routes.purposes.image;
+  const draft = policy.createPolicyDraft(body);
+  assert.equal(draft.routes.purposes.image.present, false);
+  assert.equal(policy.buildPreviewPayload(draft).routes.purposes.image, null);
+  assert.ok(!policy.fallbackOptions(draft, "worker").includes("image"));
+  const edited = policy.addRegularLane(draft, "image", "extra");
+  assert.equal(edited.routes.purposes.image.present, true);
+  assert.equal(policy.buildPreviewPayload(edited).routes.purposes.image.mode, "first");
+});
+
+test("regular cells move, add and remove without losing groups; changing the first cell clears its old lock", () => {
+  let draft = policy.createPolicyDraft(bodyFixture());
+  draft = policy.moveRegularCell(draft, "worker", 1, -1);
+  assert.deepEqual(draft.routes.purposes.worker.order, [["extra"], ["sol", "astra"]]);
+  assert.equal(draft.routes.purposes.worker.lock, null);
+  draft = policy.cycleRegularLock(draft, "worker", "extra");
+  draft = policy.moveRegularCell(draft, "worker", 0, 1);
+  assert.equal(draft.routes.purposes.worker.lock, null);
+  draft = policy.addRegularLane(draft, "worker", "image");
+  assert.deepEqual(draft.routes.purposes.worker.order.at(-1), ["image"]);
+  assert.deepEqual(policy.addRegularLane(draft, "worker", "image"), draft, "no duplicate cell");
+  draft = policy.removeRegularCell(draft, "worker", 0);
+  assert.deepEqual(draft.routes.purposes.worker.order[0], ["extra"]);
+  assert.equal(draft.routes.purposes.worker.lock, null);
+});
+
+test("the lock cycles none -> until-tight -> until-exhausted -> none and stays bound to the first-cell lane", () => {
+  let draft = policy.createPolicyDraft(bodyFixture());
+  draft.routes.purposes.worker.lock = null;
+  draft = policy.cycleRegularLock(draft, "worker", "sol");
+  assert.deepEqual(draft.routes.purposes.worker.lock, { lane: "sol", level: "until-tight" });
+  draft = policy.cycleRegularLock(draft, "worker", "sol");
+  assert.deepEqual(draft.routes.purposes.worker.lock, { lane: "sol", level: "until-exhausted" });
+  draft = policy.cycleRegularLock(draft, "worker", "sol");
+  assert.equal(draft.routes.purposes.worker.lock, null);
+  assert.equal(policy.cycleRegularLock(draft, "worker", "extra"), draft, "a non-first lane cannot take the lock");
+});
+
+test("new escalation rules start with every condition off; OR and custom-note validation are exact", () => {
+  let draft = policy.createPolicyDraft(bodyFixture());
+  draft = policy.addEscalateLane(draft, "worker", "astra");
+  assert.deepEqual(draft.routes.purposes.worker.escalate.at(-1), { lane: "astra", when: [], note: "" });
+  assert.ok(policy.validatePolicyDraft(draft).some((error) => error.purpose === "worker" && error.field === "escalate.when"));
+  draft = policy.toggleEscalateWhen(draft, "worker", "astra", "complex", true);
+  assert.ok(!policy.validatePolicyDraft(draft).some((error) => error.lane === "astra" && error.field === "escalate.when"));
+  draft = policy.toggleEscalateWhen(draft, "worker", "astra", "note", true);
+  draft = policy.setEscalateNote(draft, "worker", "astra", "   ");
+  assert.ok(policy.validatePolicyDraft(draft).some((error) => error.field === "escalate.note"));
+  for (const note of ["x".repeat(101), "bad\u0001note"]) {
+    const next = policy.setEscalateNote(draft, "worker", "astra", note);
+    assert.ok(policy.validatePolicyDraft(next).some((error) => error.field === "escalate.note"));
+  }
+  draft = policy.setEscalateNote(draft, "worker", "astra", " independent check ");
+  assert.ok(!policy.validatePolicyDraft(draft).some((error) => error.field === "escalate.note"));
+});
+
+test("pause switches are independent of empty reasons; group pause keeps each custom reason", () => {
+  let draft = policy.createPolicyDraft(bodyFixture());
+  draft = policy.setLaneHeld(draft, "sol", true);
+  draft = policy.setLaneReason(draft, "sol", "");
+  assert.equal(draft.lanePolicy.sol.held, true);
+  assert.equal(draft.lanePolicy.sol.dispatchHold, "");
+  draft = policy.setLaneReason(draft, "extra", "");
+  assert.equal(draft.lanePolicy.extra.held, true, "clearing a reason never resumes a lane");
+  draft = policy.setLaneReason(draft, "sol", "mine");
+  draft = policy.setLaneGroupHeld(draft, ["sol", "astra", "extra"], false);
+  draft = policy.setLaneGroupHeld(draft, ["sol", "astra", "extra"], true);
+  assert.equal(draft.lanePolicy.sol.dispatchHold, "mine");
+  assert.equal(draft.lanePolicy.extra.dispatchHold, "");
+  assert.equal(draft.lanePolicy.astra.dispatchHold, null);
+  draft = policy.setLaneHidden(draft, "sol", true);
+  assert.equal(draft.lanePolicy.sol.hideOnDashboard, true);
+});
+
+test("fallback choices exclude self and every direct or indirect cycle", () => {
+  let draft = policy.createPolicyDraft(bodyFixture());
+  draft = policy.setFallback(draft, "frontend-design", "worker");
+  draft = policy.setFallback(draft, "image", "frontend-design");
+  assert.deepEqual(policy.fallbackOptions(draft, "worker"), ["plan-review", "delivery-review"]);
+  draft = policy.setFallback(draft, "worker", "image");
+  assert.ok(!policy.fallbackOptions(draft, "image").includes("worker"));
+  assert.ok(!policy.fallbackOptions(draft, "worker").includes("frontend-design"));
+});
+
+test("route notes have bounded count, length and control-character validation", () => {
+  let draft = policy.createPolicyDraft(bodyFixture());
+  draft = policy.addRouteNote(draft);
+  draft = policy.setRouteNote(draft, 1, " second ");
+  assert.deepEqual(draft.routes.notes, ["Be careful", " second "]);
+  assert.ok(!policy.validatePolicyDraft(draft).some((error) => error.field === "notes"));
+  for (const value of ["", "x".repeat(201), "bad\nnote"]) {
+    assert.ok(policy.validatePolicyDraft(policy.setRouteNote(draft, 1, value)).some((error) => error.field === "notes"));
+  }
+  draft = policy.removeRouteNote(draft, 0);
+  assert.deepEqual(draft.routes.notes, [" second "]);
+});
+
+test("diff summaries name the exact purpose fields, pause count, hidden count and global notes", () => {
+  const baseline = policy.createPolicyDraft(bodyFixture());
+  let draft = policy.cycleRegularLock(baseline, "worker", "sol");
+  draft = policy.moveRegularCell(draft, "worker", 0, 1);
+  draft = policy.setLaneHeld(draft, "sol", true);
+  draft = policy.setLaneHidden(draft, "astra", true);
+  draft = policy.setRouteNote(draft, 0, "changed");
+  assert.deepEqual(policy.summarizePolicyDiff(baseline, draft), [
+    { purpose: "worker", changes: ["regular", "lock"] },
+    { purpose: null, changes: ["held:1", "hidden:1", "notes"] },
+  ]);
+  assert.deepEqual(policy.summarizePolicyDiff(baseline, baseline), []);
+});
+
+test("preview and save payloads are whitelist-only, preserve groups and map empty pause reasons to server defaults", () => {
+  let draft = policy.createPolicyDraft(bodyFixture());
+  draft = policy.setLaneHeld(draft, "sol", true);
+  draft.extra = { agents: { secret: true } };
+  const preview = policy.buildPreviewPayload(draft);
+  assert.deepEqual(Object.keys(preview), ["routes", "lanePolicy"]);
+  assert.deepEqual(preview.routes.purposes.worker.order, [["sol", "astra"], "extra"]);
+  assert.deepEqual(preview.lanePolicy.sol, { held: true, dispatchHold: null, hideOnDashboard: false });
+  assert.deepEqual(preview.routes.purposes.worker.escalate, [{ lane: "image", when: ["surplus"] }]);
+  assert.equal(JSON.stringify(preview).includes("secret"), false);
+  assert.deepEqual(policy.buildSavePayload(draft, "b".repeat(64)), { expectedVersion: "b".repeat(64), ...preview });
+});
+
+// ===== API's one network entry =====
+
+test("policy API wrappers use GET, preview POST and versioned PUT without reflecting server error text", async (t) => {
+  const original = globalThis.fetch;
+  const calls = [];
+  t.after(() => { globalThis.fetch = original; });
+  globalThis.fetch = async (path, options) => {
+    calls.push([path, options]);
+    return { ok: true, status: 200, json: async () => ({ configured: false }) };
+  };
+  assert.deepEqual(await getPolicy(), { ok: true, body: { configured: false } });
+  await previewPolicy({ routes: { notes: [] } });
+  await savePolicy({ expectedVersion: "a".repeat(64), routes: { notes: [] } });
+  assert.deepEqual(calls.map(([path, options]) => [path, options.method]), [
+    ["/api/policy", "GET"], ["/api/policy/preview", "POST"], ["/api/policy", "PUT"],
+  ]);
+  assert.equal(calls[2][1].headers["content-type"], "application/json");
+  globalThis.fetch = async () => ({
+    ok: false, status: 409, json: async () => ({ error: "conflict", message: "private raw detail" }),
+  });
+  assert.deepEqual(await savePolicy({ expectedVersion: "a".repeat(64), routes: { notes: [] } }), { ok: false, reason: "conflict" });
+  globalThis.fetch = async () => ({
+    ok: false, status: 400,
+    json: async () => ({ errors: [{ purpose: "worker", field: "order", message: "private raw detail" }] }),
+  });
+  assert.deepEqual(await previewPolicy({ routes: {} }), {
+    ok: false, reason: "validation", errors: [{ purpose: "worker", field: "order" }],
+  });
+});
+
+// ===== DOM views =====
+
+test("the five-purpose strip uses the required order, laneNameNode and error dots", () => {
+  const vm = viewFixture({ errors: [{ purpose: "image", field: "order" }] });
+  const root = region();
+  renderPolicyView(root, vm, "zh", actionRecorder());
+  const tabs = byClass(root, "policy-purpose");
+  assert.equal(tabs.length, 5);
+  assert.deepEqual(tabs.map((tab) => tab.getAttribute("data-purpose")), PURPOSES);
+  assert.equal(byClass(root, "policy-error-dot").length, 1);
+  assert.ok(byClass(root, "lane-name").length > 5);
+  assert.equal(tabs[0].getAttribute("aria-pressed"), "true");
+});
+
+test("the first regular row has one 14x14 stroke-2 SVG lock with three states and accessible names", () => {
+  const actions = actionRecorder();
+  const root = region();
+  renderPolicyView(root, viewFixture(), "en", actions);
+  const lock = byClass(root, "policy-lock")[0];
+  assert.equal(lock.getAttribute("aria-pressed"), "true");
+  assert.equal(lock.getAttribute("aria-label"), STRINGS.en["policy.lock.tight"]);
+  const svg = byTag(lock, "svg")[0];
+  assert.equal(svg.getAttribute("viewBox"), "0 0 14 14");
+  assert.ok(byTag(svg, "path").every((path) => path.getAttribute("stroke-width") === "2"));
+  lock.click();
+  assert.deepEqual(actions.calls.at(-1), ["cycleRegularLock", "worker", "sol"]);
+  const vm = viewFixture();
+  vm.draft = policy.cycleRegularLock(vm.draft, "worker", "sol");
+  renderPolicyView(root, vm, "en", actions);
+  assert.equal(byClass(root, "policy-lock")[0].getAttribute("aria-label"), STRINGS.en["policy.lock.exhausted"]);
+  vm.draft = policy.cycleRegularLock(vm.draft, "worker", "sol");
+  renderPolicyView(root, vm, "en", actions);
+  assert.equal(byClass(root, "policy-lock")[0].getAttribute("aria-pressed"), "false");
+});
+
+test("escalation conditions, note input and the native criteria dialog are wired", () => {
+  const actions = actionRecorder();
+  const vm = viewFixture();
+  vm.draft = policy.addEscalateLane(vm.draft, "worker", "astra");
+  const root = region();
+  renderPolicyView(root, vm, "zh", actions);
+  const checks = byClass(root, "policy-when");
+  assert.ok(checks.length >= 6);
+  const complex = checks.find((node) => node.getAttribute("data-lane") === "astra" && node.getAttribute("data-when") === "complex");
+  for (const fn of complex.listeners.get("change")) fn({ target: { checked: true } });
+  assert.deepEqual(actions.calls.at(-1), ["toggleEscalateWhen", "worker", "astra", "complex", true]);
+  const scale = find(root, (node) => node.getAttribute("data-fk") === "criteria:worker:astra")[0];
+  scale.click();
+  assert.deepEqual(actions.calls.at(-1), ["openCriteria", "worker", "astra"]);
+  const dialog = region();
+  renderPolicyCriteriaDialog(dialog, { criteria: { purpose: "worker", lane: "astra" }, body: vm.body }, "zh", actions);
+  assert.equal(dialog.children[0].tag, "dialog");
+  assert.match(dialog.textContent, /w1/);
+  assert.match(dialog.textContent, /w2/);
+  assert.match(dialog.textContent, /w3/);
+});
+
+test("LAN read-only mode shows the banner, hides save and disables every declared write control", () => {
+  const body = { ...bodyFixture(), writable: false };
+  const vm = viewFixture({ body, draft: policy.createPolicyDraft(body), advancedOpen: true });
+  const top = region();
+  renderPolicyTopbar(top, vm, "zh", actionRecorder(), "dark", false);
+  assert.equal(byClass(top, "policy-save").length, 0);
+  const root = region();
+  renderPolicyView(root, vm, "zh", actionRecorder());
+  assert.equal(byClass(root, "policy-readonly").length, 1);
+  const writes = find(root, (node) => node.getAttribute("data-write") === "true");
+  assert.ok(writes.length > 10);
+  for (const node of writes) assert.ok(node.hasAttribute("disabled"), node.getAttribute("data-fk") ?? node.tag);
+});
+
+test("unsaved return confirmation lists concrete changes and defaults focus to Continue editing", () => {
+  const vm = viewFixture({ dirty: true, confirmBack: true });
+  vm.draft = policy.cycleRegularLock(vm.draft, "worker", "sol");
+  vm.draft = policy.setLaneHeld(vm.draft, "sol", true);
+  const root = region();
+  renderPolicyLeaveDialog(root, vm, "zh", actionRecorder());
+  const dialog = byTag(root, "dialog")[0];
+  assert.ok(dialog.hasAttribute("open"));
+  assert.match(dialog.textContent, /写代码/);
+  assert.match(dialog.textContent, /锁定/);
+  assert.match(dialog.textContent, /暂停：1 条车道/);
+  const safe = byClass(root, "policy-continue")[0];
+  assert.ok(safe.hasAttribute("autofocus"));
+  assert.equal(byClass(root, "policy-discard").length, 1);
+  assert.equal(byClass(root, "policy-save-return").length, 1);
+});
+
+test("all policy controls are native buttons or inputs with unique focus keys and no tabindex; both languages render", () => {
+  for (const lang of ["en", "zh"]) {
+    const roots = [region(), region(), region()];
+    const vm = viewFixture({ advancedOpen: true, confirmBack: true, criteria: { purpose: "worker", lane: "image" } });
+    renderPolicyTopbar(roots[0], vm, lang, actionRecorder(), lang === "en" ? "dark" : "light", true);
+    renderPolicyView(roots[1], vm, lang, actionRecorder());
+    renderPolicyLeaveDialog(roots[2], vm, lang, actionRecorder());
+    for (const root of roots) {
+      for (const button of byTag(root, "button")) {
+        assert.equal(button.getAttribute("type"), "button");
+        assert.ok(button.getAttribute("data-fk"));
+      }
+      const keys = byTag(root, "button").map((button) => button.getAttribute("data-fk"));
+      assert.equal(new Set(keys).size, keys.length);
+      assert.equal(find(root, (node) => node.hasAttribute("tabindex")).length, 0);
+      for (const node of find(root, (item) => item.listeners.has("click"))) assert.equal(node.tag, "button");
+    }
+  }
+});
+
+test("policy CSS keeps the 28px lock controls, five fixed columns, zero radius and token-only colors", () => {
+  const css = readFileSync(new URL("../../src/owner-dashboard/v2/styles.css", import.meta.url), "utf8");
+  assert.match(css, /\.policy-lock\s*\{[^}]*width:\s*28px;[^}]*height:\s*28px;/s);
+  assert.match(css, /\.policy-purposes\s*\{[^}]*grid-template-columns:\s*repeat\(5,\s*minmax\(0,\s*1fr\)\)/s);
+  assert.match(css, /\.policy-regular-row\s*\{[^}]*grid-template-columns:\s*26px\s+minmax\(0,\s*1fr\)\s+112px/s);
+  assert.match(css, /html\[data-policy="open"\]/);
+});

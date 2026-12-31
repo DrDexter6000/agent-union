@@ -9,12 +9,10 @@
 // LAN session that is missing / expired): the caller shows the passcode lock (app.js) — never
 // a missing passphrase prompt for a link key.
 //
-// DATA PLANE: the page may read exactly these read-only routes; the request
-// functions refuse any other path (and any query that is not the route's own closed,
-// shape-checked key set), and this module holds the only direct network calls in the v2
-// code — the shared GET (one fetch) and POST /api/auth (the LAN passcode / one-shot
-// ticket exchange, the single non-GET the server accepts). Every request is never
-// cached, no referrer.
+// DATA PLANE: the request functions refuse any path outside this closed table (and any
+// query that is not the route's own closed, shape-checked key set). This module holds the
+// only direct network call in v2: reads, LAN auth, and the dispatch-policy preview/save.
+// Every request is never cached, no referrer.
 //   /api/overview /api/workers[?project=] /api/attention   the list pages
 //   /api/period[?days=1|7|30]                              the History usage card's window
 //   /api/worker?runId=                                     one worker's detail (JSON)
@@ -23,7 +21,10 @@
 //   /api/worker/event?runId=&seq=&part=&page=              one page of an event's full text
 //   /api/worker/stream?runId=&afterSeq=&cursor=&filter=    the event timeline as server-sent events
 //   /api/lan                                               the local machine's LAN facts (loopback only)
+//   /api/policy                                            dispatch-policy read and versioned save
 //   POST /api/auth {passcode|ticket}                       exchange a credential for the session Cookie
+//   POST /api/policy/preview {routes,lanePolicy}            the real engine's draft recommendation
+//   PUT /api/policy {expectedVersion,routes,lanePolicy}     loopback-only policy save
 //
 // THE STREAM (batch 144, decision 0131 section 4). It goes through the same single fetch call.
 // The stream is read
@@ -40,7 +41,7 @@
 
 export const API_PATHS = Object.freeze([
   "/api/overview", "/api/workers", "/api/attention", "/api/period", "/api/worker", "/api/artifact",
-  "/api/worker/activity", "/api/worker/event", "/api/worker/stream", "/api/quota", "/api/lan",
+  "/api/worker/activity", "/api/worker/event", "/api/worker/stream", "/api/quota", "/api/lan", "/api/policy",
 ]);
 export const REQUEST_TIMEOUT_MS = 10_000;
 /** How long the stream may stay silent (no bytes at all) before it counts as a failed attempt. */
@@ -83,6 +84,7 @@ const QUERY_SHAPES = Object.freeze({
   "/api/quota": { refresh: { re: /^1$/, required: false } },
   // 二维码批：本机的局域网连接事实（地址/候选网卡/口令/一枚新的一次性票据）——无 query 键。
   "/api/lan": {},
+  "/api/policy": {},
   "/api/workers": { project: { re: SLUG_RE, required: false } },
   "/api/attention": { project: { re: SLUG_RE, required: false } },
   "/api/worker": { runId: { re: RUN_ID_RE, required: true } },
@@ -250,9 +252,8 @@ function timedSignal(signal, ms = REQUEST_TIMEOUT_MS) {
  * LAN auth exchange alike. Same-origin credentials carry the server's HttpOnly session
  * Cookie when there is one (LAN 批)；never cached, no referrer. Never throws on a network
  * problem and never reflects the server's text: { ok: true, response } or { ok: false, reason }
- * with reason one of "unauthorized" | "notFound" | "network" | "server". `withResponse` (the
- * auth exchange only) keeps the failure's status + response so a 429's Retry-After can be
- * read; the read-route shapes never carry it.
+ * with reason one of "unauthorized" | "notFound" | "network" | "server". `withResponse`
+ * keeps the failure's status + response for auth and policy writes; read-route shapes never carry it.
  */
 async function call(method, path, accept, body, signal, withResponse = false) {
   let response;
@@ -324,6 +325,50 @@ export async function request(path, signal = null) {
     return { ok: false, reason: "server" };
   }
 }
+
+export const getPolicy = () => request("/api/policy");
+
+const POLICY_CONFLICTS = new Set(["conflict", "locked", "lossy_source", "sidecar_not_ignored"]);
+const POLICY_PURPOSES = new Set(["worker", "frontend-design", "image", "plan-review", "delivery-review"]);
+const POLICY_FIELDS = new Set(["payload", "entry", "mode", "order", "lock", "escalate", "escalate.when", "escalate.note", "fallback", "routes", "purposes", "notes", "lanePolicy", "held", "dispatchHold", "hideOnDashboard", "registry"]);
+
+async function policyWrite(method, path, payload) {
+  let body;
+  try {
+    body = JSON.stringify(payload);
+  } catch {
+    return { ok: false, reason: "network" };
+  }
+  const got = await call(method, path, "application/json", body, timedSignal(null), true);
+  if (got.ok) {
+    try {
+      return { ok: true, body: await got.response.json() };
+    } catch {
+      return { ok: false, reason: "server" };
+    }
+  }
+  if (["unauthorized", "notFound", "network"].includes(got.reason)) return { ok: false, reason: got.reason };
+  if (got.status === 403) return { ok: false, reason: "forbidden" };
+  if (got.status === 503) return { ok: false, reason: "unavailable" };
+  let answer = null;
+  try {
+    answer = await got.response.json();
+  } catch {
+    return { ok: false, reason: "server" };
+  }
+  if (got.status === 400) {
+    const errors = Array.isArray(answer?.errors) ? answer.errors.filter((error) => error !== null && typeof error === "object").map((error) => ({
+      purpose: POLICY_PURPOSES.has(error.purpose) ? error.purpose : null,
+      field: POLICY_FIELDS.has(error.field) ? error.field : "payload",
+    })) : [];
+    return { ok: false, reason: "validation", errors };
+  }
+  if (got.status === 409 && POLICY_CONFLICTS.has(answer?.error)) return { ok: false, reason: answer.error };
+  return { ok: false, reason: "server" };
+}
+
+export const previewPolicy = (payload) => policyWrite("POST", "/api/policy/preview", payload);
+export const savePolicy = (payload) => policyWrite("PUT", "/api/policy", payload);
 
 /**
  * GET one delivered image (the /api/artifact route only) as a Blob. Only png / jpeg / webp come back as

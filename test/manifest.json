@@ -107,6 +107,7 @@
       "isolation-infra/ownerDashboardV2MapHist.test.js",
       "isolation-infra/ownerDashboardV2Now.test.js",
       "isolation-infra/ownerDashboardV2Pano.test.js",
+      "isolation-infra/ownerDashboardV2Policy.test.js",
       "isolation-infra/ownerDashboardV2Stream.test.js",
       "isolation-infra/ownerDashboardV2Tasks.test.js",
       "isolation-infra/ownerDashboardV2Workers.test.js",
