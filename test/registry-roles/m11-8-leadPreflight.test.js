@@ -2105,8 +2105,8 @@ test("MCP preflight：结构化加码与锁定经实际工具入口仍通过严�
     const regPath = join(dir, "agents.json");
     writeFileSync(regPath, JSON.stringify({
       laneOverrides: {
-        sol: { binary: "C:/wao-test-zcode/zcode.cjs", cwd: "." },
-        astra: { binary: "C:/wao-test-zcode/zcode.cjs", cwd: "." },
+        sol: { binary: join(dir, "zcode.cjs"), cwd: "." },
+        astra: { binary: join(dir, "zcode.cjs"), cwd: "." },
       },
       routes: { worker: {
         order: ["sol", "astra"], mode: "rotate", lock: { lane: "sol", level: "until-tight" },
@@ -2161,8 +2161,8 @@ test("351 修 MCP 入口：超量诊断有界汇总后预检仍有健康用途�
     const regPath = join(dir, "agents.json");
     writeFileSync(regPath, JSON.stringify({
       laneOverrides: {
-        sol: { binary: "C:/wao-test-zcode/zcode.cjs", cwd: "." },
-        astra: { binary: "C:/wao-test-zcode/zcode.cjs", cwd: "." },
+        sol: { binary: join(dir, "zcode.cjs"), cwd: "." },
+        astra: { binary: join(dir, "zcode.cjs"), cwd: "." },
       },
       routes: {
         worker: { order: [["sol", "astra"], ghosts], mode: "first", fallback: "delivery-review" },
