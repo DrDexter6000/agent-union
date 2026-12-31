@@ -24,6 +24,7 @@ import {
   NEXT_STEP_MAX_LEN,
   NEXT_STEP_SITUATIONS,
   PROVIDER_DISCONNECT_NEXT_STEP,
+  PROVIDER_POLICY_NEXT_STEP,
   RESUMED_CAPACITY_NEXT_STEP,
 } from "../../src/application/runNextStep.js";
 import { LEAD_ADVISORY_WIRE_MAX_LEN } from "../../src/application/runQuietAdvisory.js";
@@ -199,7 +200,7 @@ test("diagnosisNextStep: provider_disconnect 统一给一句试续提示，不�
     [{ type: "run.session_reuse", runId, mode: "run_lineage", turn: "resume", rootRunId: "run_root" }, { type: "run.lineage_closed", runId: "run_root" }],
     [],
   ];
-  const expectedMcp = "上游中途断开：用 `run_continue` 试续同一会话，照回执处理（busy 等一会儿再续，可修正的修正后重试），回执说不能续才另派；会审席位用 `run_consult` 带 `follows` 开下一轮，沿用原席位、`reviewedRunId` 与声明字段。连续发生就换路线下一格。";
+  const expectedMcp = "上游中途断开：用 `run_continue` 试续同一会话，照回执处理（busy 等一会儿再续，可修正的修正后重试），回执说不能续才另派；会审席位用 `run_consult` 带 `follows` 开下一轮，沿用原席位、`reviewedRunId` 与声明字段。连续发生就换车道：按同用途常规顺位顺延，不跨池（顺位看 `lead_preflight` 的 `lanePlan`）。";
   assert.equal(PROVIDER_DISCONNECT_NEXT_STEP.mcp, expectedMcp);
   assert.ok(PROVIDER_DISCONNECT_NEXT_STEP.mcp.length <= NEXT_STEP_MAX_LEN);
   assert.ok(PROVIDER_DISCONNECT_NEXT_STEP.cli.length <= NEXT_STEP_MAX_LEN);
@@ -209,6 +210,19 @@ test("diagnosisNextStep: provider_disconnect 统一给一句试续提示，不�
   assert.match(PROVIDER_DISCONNECT_NEXT_STEP.mcp, /reviewedRunId/);
   assert.ok(!PROVIDER_DISCONNECT_NEXT_STEP.mcp.includes("不能续接同一会话"));
   assert.ok(!PROVIDER_DISCONNECT_NEXT_STEP.cli.includes("不能续接同一会话"));
+  // 换车道的三句都指向同用途常规顺位、不跨池；各面只写本面看顺位的入口，仍在上限内。
+  for (const [text, source] of [
+    [PROVIDER_DISCONNECT_NEXT_STEP.mcp, /`lead_preflight` 的 `lanePlan`/],
+    [PROVIDER_DISCONNECT_NEXT_STEP.cli, /`wao lanes`/],
+    [PROVIDER_POLICY_NEXT_STEP.mcp, /`lead_preflight` 的 `lanePlan`/],
+    [PROVIDER_POLICY_NEXT_STEP.cli, /`wao lanes`/],
+    [RESUMED_CAPACITY_NEXT_STEP, /`wao lanes` 或 `lead_preflight` 的 `lanePlan`/],
+  ]) {
+    assert.match(text, /按同用途常规顺位顺延，不跨池/);
+    assert.match(text, source);
+    assert.ok(text.length <= NEXT_STEP_MAX_LEN, text);
+  }
+  assert.ok(!PROVIDER_DISCONNECT_NEXT_STEP.cli.includes("lead_preflight"));
 
   for (const surface of ["mcp", "cli"]) {
     for (const extra of variants) {
@@ -233,7 +247,7 @@ test("diagnosisNextStep: provider_capacity 续跑无新提交统一给一句兼�
     { type: "run.error", runId, phase: "wait", error: "429 Too many requests" },
     { type: "run.state_change", runId, from: "running", to: "failed", reason: "backend_error" },
   ];
-  const expected = "续跑不能换车道；可等额度恢复后再试续接（能不能续以预检为准），或另派到别的车道：先确认要沿用哪个交付提交，写进任务书。";
+  const expected = "续跑不能换车道；可等额度恢复后再试续接（能不能续以预检为准），或另派到别的车道（按同用途常规顺位顺延，不跨池；顺位看 `wao lanes` 或 `lead_preflight` 的 `lanePlan`）：先确认要沿用哪个交付提交，写进任务书。";
   assert.equal(RESUMED_CAPACITY_NEXT_STEP, expected);
   for (const surface of ["mcp", "cli"]) {
     assert.equal(diagnosisNextStep({ surface, events: make(), runId, category: "provider_capacity" }), expected);

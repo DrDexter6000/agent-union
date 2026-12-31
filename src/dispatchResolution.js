@@ -223,19 +223,6 @@ export function laneDispatchHold(handle, laneId) {
 }
 
 /**
- * TD-283：Owner 暂停说明的 advisory 行（"只告知不拦截"——派发照常进行）。
- * 形制与资源计数 advisory 行同款；无说明/坏形状不出行。
- * @param {string} laneId
- * @param {string|null} hold 私有注册表 lanePolicy 的 dispatchHold 原话（已过 validDispatchHold）
- * @returns {string|null}
- */
-export function dispatchHoldAdvisoryLine(laneId, hold) {
-  const text = validDispatchHold(hold);
-  if (text === null || typeof laneId !== "string") return null;
-  return `[wao] advisory: lane ${laneId} dispatchHold="${text}" — Owner 的暂停派发说明，仅提示不拦截；派发照常进行，决定权在 Lead`;
-}
-
-/**
  * 车道表里全部合法 dispatchHold 的映射 {laneId: 原话}——从句柄的暂停映射取
  * （`handle.dispatchHolds()`，与 laneView 同一次合成；不再接受原始车道表）。
  * 没有该视图的瘦对象（测试注入）→ 空映射，不猜。

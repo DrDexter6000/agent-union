@@ -221,10 +221,22 @@ function headerLine(nowMs, quotaById) {
  *  条富余规则）。 */
 const MULTI_SEAT_PURPOSES = new Set(CONSULT_ROUTE_PURPOSES);
 
-/** 派工路线块的文本（每个用途一行；理由与"多席依次"/"加码（要理由）"同一行）。
+/** 常规顺位里一条车道的标注：此刻不能用的写简短原因（停/未接线/高峰/用尽），能用
+ *  但紧张的写紧张词（与"多席依次"同一写法）；都不是=不标。cause 取 routePlan 的
+ *  ladderCauses。 */
+function ladderMarkOf(cause, quotaState) {
+  if (cause === undefined) return quotaState?.state === "tight" ? tightWordOf(quotaState) : null;
+  if (cause === "暂停") return "停";
+  if (cause === "额度用尽") return "用尽";
+  return cause.startsWith("高峰") ? "高峰" : cause;
+}
+
+/** 派工路线块的文本（每个用途一行；理由与"多席依次"/"常规依次"/"加码（要理由）"同一行）。
  *  车道列只写选中的车道；"同组备用 …"（取 routePlan 算出的实际采纳格
  *  adoptedCells——fallback 借来的格也照实列）放理由段的开头（不撑宽车道列）。
- *  行太长时按本屏的显示宽折行（续行同样缩进两格），不把一屏撑出终端宽度。 */
+ *  单席用途另列常规顺位（regularLadders：不含提到最前的富余加码格）——只有一条且
+ *  就是首选时省略。行太长时按本屏的显示宽折行（续行同样缩进两格），不把一屏撑出
+ *  终端宽度。 */
 function routePlanBlock(lanePlan, routesResult, width = 120, holdOf = null, quotaStates = {}) {
   const names = Object.keys(lanePlan.purposes);
   if (names.length === 0) {
@@ -275,6 +287,16 @@ function routePlanBlock(lanePlan, routesResult, width = 120, holdOf = null, quot
         eligible.push(marks.length > 0 ? `${seat}（${marks.join("，")}）` : seat);
       }
       if (eligible.length > 0) parts.push(`多席依次：${eligible.join("、")}`);
+    } else {
+      const ladder = lanePlan.regularLadders?.[name] ?? [];
+      if (ladder.length > 1 || (ladder.length === 1 && ladder[0] !== plan.pick)) {
+        const causes = lanePlan.ladderCauses?.[name] ?? {};
+        const steps = ladder.map((id) => {
+          const mark = ladderMarkOf(Object.hasOwn(causes, id) ? causes[id] : undefined, quotaStates[id]);
+          return mark === null ? id : `${id}（${mark}）`;
+        });
+        parts.push(`常规依次：${steps.join(" → ")}`);
+      }
     }
     const rules = lanePlan.escalateRulesByPurpose?.[name] ?? [];
     const baseReason = lanePlan.baseReasons?.[name];
@@ -499,7 +521,7 @@ function renderLane(row, width, evidence, quota = null) {
   };
   lines.push(`lane ${row.id} — ${row.backend ?? "?"} · ${row.modelId ?? "?"} · effort ${row.effort ?? "null"} · 推断族系 ${row.family}`);
   // TD-283：Owner 的暂停派发说明（私有注册表 lanePolicy 的原话，与接线状态无关）——只写原话；
-  // "只告知不拦截"这层意思由 sourceNotes.dispatchHold 说一次（153 批）。
+  // 它拦截新派发（仅当轮用户明文指定可豁免）这层意思由 sourceNotes.dispatchHold 说一次（153 批）。
   if (row.dispatchHold) emit("dispatchHold", row.dispatchHold);
   if (row.use) emit("用途", row.use);
   // 153 批：接线一致是常态不占行；条目无效、未启用照旧写。

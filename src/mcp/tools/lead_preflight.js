@@ -470,16 +470,17 @@ export const LEAD_PREFLIGHT_DESCRIPTION =
   // 必须保留：advisory + not a gate（M12-10-G 钉）；分节独立沉降、原工具复验。
   // 描述只说车道画像（不是路线规则）与 use；旧选车道材料已删。
   "Advisory single-call preflight. lanes comes first: lane profiles (not routing rules; " +
-  "wao lanes has full profiles). workers[] carries backend/model/credentials, " +
-  "certification (reliability evidence, not a recommendation order), use; active runs. " +
-  "detail=certificationEvidence adds per-seat evidence rows (advisory, never a gate); " +
+  "wao lanes has full ones); lanePlan: current per-purpose route and regular ladder. " +
+  "workers[]: backend/model/credentials, " +
+  "certification (reliability evidence, not a recommendation order), use; plus active runs. " +
+  "detail=certificationEvidence adds per-seat evidence rows; " +
   "optional recentRuns (limit ≤100, default 50; activeOnly = proven-active only) lists runs " +
   "— activityStatus unresolved (non-terminal, no fresh heartbeat) is never inferred failed/dead/stopped. " +
-  "expectedWorkspaceRoot proves that project on the spot, scopes ONLY this call (call_target); " +
-  "omitted → MCP roots / server config default. A failed proof returns its fixed refusal, " +
-  "no project content. ADVISORY ONLY — not a gate: warnings are facts, never an auto-stop; " +
+  "expectedWorkspaceRoot proves that project on the spot for ONLY this call (call_target); " +
+  "omitted → MCP roots / server default. Failed proof → fixed refusal, " +
+  "no project content. Not a gate: warnings are facts, never an auto-stop; " +
   "sections settle independently, re-verify via manualChecks. " +
-  "`open item:` observation lines list what awaits Lead closeout.";
+  "`open item:` lines list pending Lead closeout.";
 
 // ===== registerLeadPreflight(ctx)：第 230 批（TD-410）自 src/mcp/server.js 原样搬入的
 // 注册块（纯搬迁，行为不变）；ctx 携带 createWaoMcpServer 的局部接线，server.js

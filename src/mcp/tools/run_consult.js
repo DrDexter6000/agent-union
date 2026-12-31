@@ -270,26 +270,27 @@ export const RUN_CONSULT_DESCRIPTION =
   // 决定 0128 续修（第 131 批）：压缩既有措辞腾字节，加进 fields 审查结论一句；
   // 三条字节帽（desc/hostVisible/wire）一个未抬——本工具描述实测 1152→1139。
   "Convene a multi-seat read-only consult. Create {brief, seats}: brief is INLINE text, " +
-  "never a file path, one sub-run per seat; follows: prior consultId (next round); expectedWorkspaceRoot (absolute Git worktree " +
-  "top) is required — seats run in it, records in its main worktree; " +
+  "not a file path; one sub-run per seat; expectedWorkspaceRoot " +
+  "(absolute Git worktree top) required: seats run there, records in its main worktree; " +
   "waitMs 0..600000 (default " +
-  `${RUN_CONSULT_WAIT_DEFAULT_MS}; expiry = observation cutoff only — seats are never killed or ` +
+  `${RUN_CONSULT_WAIT_DEFAULT_MS}; expiry = observation cutoff only — never killed or ` +
   "re-dispatched); returns a MECHANICAL RECEIPT (no per-seat body text, no excerpts — " +
-  "per-seat runId/state/pages, fieldDiff, independence facts, nextStep when a dispatched " +
-  "seat is not terminal). Review verdicts: declare fields (Q1: " +
+  "per-seat runId/state/pages, fieldDiff, independence facts, nextStep if a seat isn't " +
+  "terminal). Review verdicts: declare fields (Q1: " +
   "PASS/PASS_WITH_NOTES/FIX_FIRST); WAO appends the format line; see fieldValues. " +
-  "Facts only — never synthesizes, merges, ranks or concludes. Read {consultId}: same " +
+  "It never synthesizes, merges, ranks or concludes. Read {consultId}: same " +
   "receipt, ZERO dispatch; {consultId, seat, page?}: ONE page of its " +
-  "final text (page default 1; each page ≤12KiB serialized; pages reassemble " +
-  "byte-exact; every page carries the full-text textSha256 — a mismatch " +
-  "means a mid-read change: restart from page 1). expectedWorkspaceRoot also locates " +
-  "the record (default binding). " +
-  "seat/page in create, page without " +
-  "seat, unknown/out-of-range → fixed refusal text. " +
+  "final text (default 1; ≤12KiB serialized; pages reassemble " +
+  "byte-exact; each carries full-text textSha256; on mismatch restart from page 1). " +
+  "expectedWorkspaceRoot also locates the record (default binding). " +
+  "Misused or unknown seat/page → fixed refusal. " +
   // 第 163 批（TD-371）：默认续接 + fresh + 每席二选一的回执事实。
-  "follows resumes each seat's own provider session; fresh:true opens a new branch. Per seat " +
+  "follows (prior consultId, next round) resumes each seat's own session; fresh:true opens " +
+  "a new branch. Per seat: " +
   "resumedFrom (backend-confirmed) or resumeOff.reason; busy/parent_superseded/resume_uncertain " +
-  "seats are not dispatched.";
+  "seats aren't dispatched. " +
+  "Seats follow the route, unpaused; why only covers in-pool escalate/same-family; " +
+  "out-of-pool/paused only if user-named this turn (why `用户指定：…`).";
 
 // 0051：seatPage 视图的唯一信封构造器——真实页与 measure 试算共用同一形状，
 // 防两处漂移。measure 试算用 page/totalPages=text.length 作占位：每页至少一个

@@ -23,7 +23,7 @@ Commands:
   tail <runId> [--limit N] [--follow] [--run-dir DIR]
   collect <runId> [--limit N] [--cursor TOKEN] [--mode full|compact] [--final [--out FILE]] [--format json] [--run-dir DIR]   # --final --out 把最终回答完整写进文件（多长都写）
   stop <runId> --observed-seq N --reason TEXT [--run-dir DIR] [--registry FILE]   # N = status 输出的 observedSeq；先看最新状态再停
-  retry <runId> [--wait] [--run-dir DIR] [--registry FILE] [--tag key=value] [--cwd DIR] [--isolate|--no-isolate] [--wait-timeout MS] [--poll-interval MS] [--model ID] [--reasoning EFFORT]
+  retry <runId> [--wait] [--run-dir DIR] [--registry FILE] [--tag key=value] [--cwd DIR] [--isolate|--no-isolate] [--wait-timeout MS] [--poll-interval MS] [--model ID] [--reasoning EFFORT] [--purpose worker|frontend-design|image] [--why TEXT]
   resume <runId> [--wait] [--run-dir DIR] [--registry FILE] [--wait-timeout MS] [--poll-interval MS]   # 不带 --wait = detached runner 托管续跑；--wait = 前台等待（本进程退出时 Job Object 连坐杀 worker）
   runs list [--run-dir DIR] [--agent AGENT_ID] [--latest N] [--active] [--state <state>] [--since <duration>] [--project <path|name|@sandbox|@scratch|@unattributed>] [--format json]
   runs summary [--run-dir DIR] [--format json]

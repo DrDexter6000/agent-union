@@ -749,7 +749,7 @@ test("344 缺省一屏：不带 --quota 就读额度（零读取器→全部无�
 // 缺省一屏的夹具原样逐字节（344 批版式；344 续修：品牌显示名、重置跟判定窗口、
 // 同组备用在理由段开头、车道列只写选中的车道；349：会审行带多席依次；TD-499：
 // 加码列所有用途统一写"加码（要理由）"——会审的非富余加码席位同样要 --why）。
-const GOLDEN_ONE_SCREEN = "wao lanes — 此刻 北京 周四 12:30（UTC 04:30）；额度读于 UTC 12:00\n\n派工路线（照它派；偏离写理由）\n  方案会审 plan-review  → sol  多席依次：sol；轮换（暂无上一单记录），按顺序：sol 剩 90%；加码（要理由）：other\n  写代码 worker         → sol  同组备用 astra；sol 剩 90%，按首选\n\n准则\n  - 先省额度\n\n  车道        额度池  已用（5小时 / 每周）或余额  高峰  状态\n  sol、astra  Codex   37% / 10% · 50.2 天后重置   —\n  other       —       —                           —\n\n详情：wao lanes <车道>";
+const GOLDEN_ONE_SCREEN = "wao lanes — 此刻 北京 周四 12:30（UTC 04:30）；额度读于 UTC 12:00\n\n派工路线（照它派；偏离写理由）\n  方案会审 plan-review  → sol  多席依次：sol；轮换（暂无上一单记录），按顺序：sol 剩 90%；加码（要理由）：other\n  写代码 worker         → sol  同组备用 astra；常规依次：sol → astra → other；sol 剩 90%，按首选\n\n准则\n  - 先省额度\n\n  车道        额度池  已用（5小时 / 每周）或余额  高峰  状态\n  sol、astra  Codex   37% / 10% · 50.2 天后重置   —\n  other       —       —                           —\n\n详情：wao lanes <车道>";
 
 test("344 缺省一屏 × routes + 额度：头行带额度读于；路线块（同组备用/多席依次/加码（要理由）/理由）；准则；额度表（合并/状态/高峰）；详情行（夹具原样逐字节）", async () => {
   const env = makeRoutesEnv({
@@ -1525,7 +1525,7 @@ test("一屏展示生效的锁定、让位和结构化加码条件，仍按显�
     });
     const [review, worker] = routeRowsOf(run.lines);
     assert.match(review, /→ astra.*锁定主力 sol 紧张，暂回轮替/);
-    assert.match(worker, /→ sol\s+sol 剩 10%，强锁主力（直用至耗尽），紧张；/);
+    assert.match(worker, /→ sol\s+常规依次：sol（紧张，剩 10%） → other；sol 剩 10%，强锁主力（直用至耗尽），紧张；/);
     assert.ok(!worker.includes("同组备用"));
     const summary = "加码（要理由）：astra（满足任一项：额度富余时自动用｜疑难，此刻富余，已进候选）、other（满足任一项：备注：单独核查）";
     for (const line of [review, worker]) {
@@ -1779,6 +1779,78 @@ test("351 修：一屏「同组备用」取实际采纳格（fallback 借来的�
     assert.ok(planLine, "方案会审行在场");
     assert.match(planLine, /→ astra/, "首选是 fallback 借来的 astra");
     assert.ok(planLine.includes("同组备用 other"), `同组备用取实际采纳格（借来的 worker 格）：${planLine}`);
+  } finally { cleanupDir(env.dir); }
+});
+
+// ── 单席用途的常规顺位行 ────────────────────────────────────────────────────
+// 单席用途（写代码/前端与设计/生图）一屏另列"常规依次：a → b → c"：富余加码提到
+// 最前时常规主力仍看得见；不能用的标简短原因、紧张的标紧张词；只有一条且就是首选
+// 时不重复列。会审两用途仍只列"多席依次"。
+
+test("单席常规依次：富余加码提到最前时完整常规顺位照列（不含加码格）；只有一条且就是首选时不列；会审行不列", async () => {
+  const env = makeRoutesEnv({
+    "plan-review": { order: ["sol", "other"], mode: "rotate" },
+    worker: { order: ["sol", "other"], mode: "first", escalate: ["astra"] },
+    "frontend-design": { order: ["sol"], mode: "first", escalate: ["astra"] },
+    image: { order: ["other"], mode: "first" },
+  });
+  // astra 富余（各读各的）；sol 正常；other 没有读取器。
+  const readers = fakeQuotaReaders((agent) => qOkReading({
+    limits: [{ limitId: "codex", limitName: "Codex", windows: [
+      { windowMins: 10080, usedPercent: agent.id === "astra" ? 2 : 30,
+        resetsAt: TBL_NOW / 1000 + Math.round(2.5 * 86_400), nextRegen: null },
+    ] }],
+  }), (agent) => `home-${agent.id}`);
+  try {
+    const run = await runLanes(env.dir, env.traitsResult, [], {
+      laneQuota: readers.laneQuota, routeStatePath: env.routeStatePath,
+    });
+    const rows = routeRowsOf(run.lines);
+    const rowOf = (label) => rows.find((r) => r.startsWith(label));
+    const worker = rowOf("写代码 worker");
+    assert.match(worker, /→ astra\s+常规依次：sol → other；/, worker);
+    assert.ok(worker.includes("加码（要理由）：astra（此刻富余，已进候选）"), worker);
+    // 只有一条常规车道、但首选是提上来的加码车道：仍要列出常规那条。
+    assert.match(rowOf("前端与设计 frontend-design"), /→ astra\s+常规依次：sol；/);
+    // 只有一条且就是首选：不重复列。
+    assert.ok(!rowOf("生图 image").includes("常规依次"), rowOf("生图 image"));
+    assert.ok(!rowOf("方案会审 plan-review").includes("常规依次"), "会审行只列多席依次");
+    for (const line of run.lines.slice(3, run.lines.indexOf("", 3))) {
+      assert.ok(displayWidth(line) <= 120, line);
+    }
+  } finally { cleanupDir(env.dir); }
+});
+
+test("单席常规依次：暂停/未接线/高峰/用尽/紧张逐条标注；暂停的同组成员不进同组备用", async () => {
+  const env = makeRoutesEnv({
+    worker: { order: [["sol", "astra", "other"]], mode: "first" },
+    image: { order: ["sol", "astra", "other"], mode: "first" },
+  });
+  // sol 紧张（剩 10%）、astra 暂停、other 这台机器没接线。
+  const agentsPath = join(env.dir, "agents.json");
+  const doc = JSON.parse(readFileSync(agentsPath, "utf8"));
+  doc.lanePolicy.astra.dispatchHold = "夹具：暂停";
+  delete doc.laneOverrides.other;
+  writeFileSync(agentsPath, JSON.stringify(doc), "utf8");
+  const readingOf = (usedPercent) => fakeQuotaReaders(() => qOkReading({
+    limits: [{ limitId: "codex", limitName: "Codex", windows: [
+      { windowMins: 10080, usedPercent, resetsAt: Q_RESETS[1], nextRegen: null },
+    ] }],
+  }), (agent) => `home-${agent.id}`);
+  const rowsWith = async (usedPercent) => routeRowsOf((await runLanes(env.dir, env.traitsResult, [], {
+    laneQuota: readingOf(usedPercent).laneQuota, routeStatePath: env.routeStatePath,
+  })).lines);
+  try {
+    const tightRows = await rowsWith(90);
+    for (const row of tightRows) {
+      assert.ok(row.includes("常规依次：sol（紧张，剩 10%） → astra（停） → other（未接线）"), row);
+      assert.ok(!row.includes("同组备用"), `暂停/未接线的同组成员不列：${row}`);
+    }
+    const spent = await rowsWith(100);
+    assert.ok(spent[0].includes("常规依次：sol（用尽） → astra（停） → other（未接线）"), spent[0]);
+    env.traitsResult.traits.sol.peak = { days: "weekdays", hours: ["12:00-18:00"], effect: "夹具高峰" };
+    const peak = await rowsWith(90);
+    assert.ok(peak[0].includes("常规依次：sol（高峰） → astra（停） → other（未接线）"), peak[0]);
   } finally { cleanupDir(env.dir); }
 });
 

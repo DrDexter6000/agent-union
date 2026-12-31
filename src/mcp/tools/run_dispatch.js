@@ -237,8 +237,9 @@ export const RUN_DISPATCH_INPUT_STRICT = RUN_DISPATCH_INPUT.extend({
   inputs: z.array(z.string()).max(16).optional(),
   // 第 346 批（派工路线核对）：派发用途——闭集 SSOT 在 routeCheck 的
   // WORKER_ROUTE_PURPOSES（wire enum 由它派生）；缺省按派发种类推导（带交付与
-  // 普通派发=worker，readOnly=true 不核对）。偏离 firm 路线且无 why = 拒派
-  // lane_off_route。why 是坚持理由（脱敏+限长后进 run.started.route.why）。
+  // 普通派发=worker，readOnly=true 只核暂停）。池内偏离 firm 路线且无 why、或暂停/
+  // 池外（仅用户指定可豁免）= 拒派 lane_off_route。why 脱敏+限长后进
+  // run.started.route.why。
   purpose: z.enum([...WORKER_ROUTE_PURPOSES]).optional(),
   why: z.string().min(1).max(ROUTE_FACT_WHY_MAX).optional(),
 });
@@ -422,14 +423,15 @@ export const RUN_DISPATCH_ANNOTATIONS = {
 export const RUN_DISPATCH_DESCRIPTION =
   // 必须保留：agentId（M12-10-G 钉）；自动续修/在途纠偏语义与 never-infers
   // 边界。参数表由 strict inputSchema 表达。
-  "Dispatch a supervised background run by agentId (or lane + role) + prompt; WAO owns " +
-  "runner/transcript and returns a runId. expectedWorkspaceRoot (absolute Git " +
-  "worktree top-level) is this call's target — the default binding is " +
-  "not consulted; expectedGitHead/expectedDirty are optional assertions. " +
-  "Delivery/read-only runs are usually continuable (if backend & env allow; receipt reports " +
-  "continuable / continuableOff). Backends with in-flight correction keep one live process " +
-  "for run_correct. Generation taskType (now image): outputs via run_collect. inputs: repo files " +
-  "(any type) for readOnly. WAO never infers continuation, correction delivery, scope, retry, or acceptance.";
+  "Dispatch a supervised background run: agentId (or lane + role) + prompt; returns runId. " +
+  "expectedWorkspaceRoot (absolute Git worktree top) is this call's target, not the default " +
+  "binding; expectedGitHead/expectedDirty: optional assertions. " +
+  "Delivery/read-only runs are usually continuable (receipt: " +
+  "continuable / continuableOff). In-flight-correction backends keep a live process for " +
+  "run_correct. taskType (now image): outputs via run_collect. inputs: repo files for readOnly. " +
+  "Route (purpose default worker/image): first pick needs no why, other cell/escalate does; " +
+  "out-of-pool/paused refused unless user-named this turn (why `用户指定：…`). " +
+  "WAO never infers continuation, correction delivery, scope, retry, or acceptance.";
 
 // ===== registerRunDispatch(ctx)：第 230 批（TD-410）自 src/mcp/server.js 原样搬入的
 // 注册块（纯搬迁，行为不变）；ctx 携带 createWaoMcpServer 的局部接线，server.js

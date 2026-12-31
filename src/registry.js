@@ -2317,7 +2317,7 @@ export function composeLaneView(lanesDoc, traitsResult, overrides = {}, holdsByI
       const { ratings: _ratings, ratedAgainst: _ratedAgainst, costTier: _costTier, ...rest } = entry;
       displayTraits = rest;
     }
-    // TD-283：Owner 的暂停派发说明（lanePolicy 原话），只告知不拦截；与
+    // TD-283：Owner 的暂停派发说明（lanePolicy 原话；派发门据此拦截）；与
     // dispatchHolds() 同一张按 id 的 Map（重复 id 的两行同取一份原话）。
     const dispatchHold = holdsById?.get(id) ?? null;
     const use = usagesById?.get(id)?.use ?? null;

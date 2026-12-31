@@ -2313,6 +2313,64 @@ test("route gate: run_dispatch refuses an off-route lane (lane_off_route) before
   }
 });
 
+test("route gate: run_dispatch 暂停与池外车道普通 why 照拒；只有 用户指定： 放行", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-route-hardgate-"));
+  try {
+    makeGitRepo(dir);
+    const registryPath = join(dir, "agents.json");
+    writeFileSync(registryPath, JSON.stringify({
+      // 车道表里的车道走 laneOverrides 启用（与生产一致）。
+      laneOverrides: { glm_a: { cwd: dir }, held_h: { cwd: dir }, outside_o: { cwd: dir } },
+      agents: {},
+      lanePolicy: { held_h: { dispatchHold: "夹具：暂停说明" } },
+      routes: { worker: { order: [["glm_a", "held_h"]], mode: "first" } },
+    }), "utf8");
+    // 暂停只认车道表里登记的车道：注入夹具车道表（不读本机 config/lanes.json）。
+    const lanesDoc = {
+      ok: true, path: "fixture", sha256: "ab".repeat(32), issues: [], rolesHint: [],
+      lanes: ["glm_a", "held_h", "outside_o"].map((id) => (
+        { id, backend: "claude-code", model: { id: "fixture-m" }, reasoning: {}, aliases: {} }
+      )),
+    };
+    let callCount = 0;
+    const dispatch = fakeRouteNextStepDispatch("run_hardgate");
+    const server = createWaoMcpServer({
+      registryPath,
+      runDir: join(dir, "runs"),
+      workspaceRoot: dir,
+      loadLanesConfigFn: () => lanesDoc,
+      dispatchRunFn: async (input) => { callCount += 1; return dispatch(input); },
+      routeStatePath: join(dir, "route-state.json"),
+      laneQuotaPeekFn: async () => ({ readings: new Map(), cacheKeys: new Map() }),
+    });
+    const client = await buildInMemoryClient(server);
+    try {
+      const call = (agentId, why) => client.callTool({
+        name: "run_dispatch", arguments: { agentId, prompt: "x", expectedWorkspaceRoot: dir, why },
+      });
+      for (const [agentId, cause] of [["held_h", "held_h 暂停：夹具：暂停说明"], ["outside_o", "outside_o 不在 worker 路线的允许池里"]]) {
+        const res = await call(agentId, "普通理由");
+        assert.equal(res.isError, true, `${agentId} 普通 why 照拒`);
+        const text = res.content.find((b) => b.type === "text").text;
+        assert.ok(text.includes("lane_off_route") && text.includes(cause), text);
+        assert.ok(!text.includes("To insist"), "硬拒不给补理由就能过的提示");
+      }
+      assert.equal(callCount, 0, "拒派零副作用");
+      for (const agentId of ["held_h", "outside_o"]) {
+        const res = await call(agentId, "用户指定：夹具依据");
+        assert.equal(res.isError, undefined, `${agentId} 用户指定豁免`);
+        assert.equal(res.structuredContent.route.verdict, "off_route_why");
+      }
+      assert.equal(callCount, 2);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
 // ── 第 346 批续修：route 提示行走 nextStep（含行、≤上限、不回显 why 原文；近上限只丢提示）──
 
 function fakeRouteNextStepDispatch(runId = "run_route_hint") {
@@ -2448,13 +2506,13 @@ test("MCP dispatch: structured escalation names available conditions and a regul
 });
 
 test("route nextStep: unsure 照派 → nextStep 含路线提示行、≤上限、不含 why 原文", async () => {
-  // glm_a 额度 unknown → firm=false；alt_b 偏离且不在 escalate、没带 why → unsure 照派。
+  // glm_a 额度 unknown → firm=false；alt_b 在池内另一格、没带 why → unsure 照派。
   const peekFn = async () => ({
     readings: new Map([["glm_a", { status: "read_failed", reasonCode: "timeout", observedAt: "2026-01-01T00:00:00Z", source: null }]]),
     cacheKeys: new Map(),
   });
   const h = await makeRouteNextStepClient({
-    routes: { worker: { order: [["glm_a"]], mode: "first", escalate: [] } },
+    routes: { worker: { order: [["glm_a"], ["alt_b"]], mode: "first", escalate: [] } },
     peekFn,
   });
   try {
@@ -2471,21 +2529,22 @@ test("route nextStep: unsure 照派 → nextStep 含路线提示行、≤上限�
   } finally { await h.cleanup(); }
 });
 
-test("route nextStep: unchecked 照派 → nextStep 含「路线不可用，未核对」且 ≤上限", async () => {
-  // worker 自己的结构坏（mode 非法）→ 当前用途作废 → unchecked 照派。
+test("route nextStep: 算路失败照派 → unsure，nextStep 含「路线不可用，未核对」且 ≤上限", async () => {
+  // 路线表正常但额度借读抛错 → 只按静态允许池核：池内车道照派、记 unsure。
   const h = await makeRouteNextStepClient({
-    routes: { worker: { order: [["glm_a"]], mode: "最快" } },
+    routes: { worker: { order: [["glm_a"]], mode: "first" } },
+    peekFn: async () => { throw new Error("peek exploded"); },
   });
   try {
     const res = await h.client.callTool({
       name: "run_dispatch",
       arguments: { agentId: "glm_a", prompt: "x", expectedWorkspaceRoot: h.dir },
     });
-    assert.equal(res.isError, undefined, "unchecked 照派");
+    assert.equal(res.isError, undefined, "算路失败照派");
     const sc = res.structuredContent;
-    assert.equal(sc.route.verdict, "unchecked");
+    assert.equal(sc.route.verdict, "unsure");
     assert.deepEqual(sc.route.expected, []);
-    assert.ok(sc.nextStep.includes("[wao] 路线不可用，未核对"), `nextStep 含 unchecked 提示行：${sc.nextStep}`);
+    assert.ok(sc.nextStep.includes("[wao] 路线不可用，未核对"), `nextStep 含未核对提示行：${sc.nextStep}`);
     assert.ok(sc.nextStep.length <= NEXT_STEP_MAX_LEN, `整句 ${sc.nextStep.length} ≤ 上限`);
   } finally { await h.cleanup(); }
 });
@@ -2541,7 +2600,8 @@ test("route nextStep: 接近上限时只丢路线提示、回执其余不变", a
   const longId = "run_" + "x".repeat(106);
   assert.equal(longId.length, 110);
   const h = await makeRouteNextStepClient({
-    routes: { worker: { order: [["glm_a"]], mode: "最快" } },
+    routes: { worker: { order: [["glm_a"]], mode: "first" } },
+    peekFn: async () => { throw new Error("peek exploded"); },
     runId: longId,
   });
   try {
@@ -2563,7 +2623,7 @@ test("route nextStep: 接近上限时只丢路线提示、回执其余不变", a
     assert.equal(sc.accepted, true);
     assert.equal(sc.runId, longId, "runId 不变");
     assert.ok(Array.isArray(sc.contractAdvisories) && sc.contractAdvisories.length > 0, "合同提醒回执不变");
-    assert.equal(sc.route.verdict, "unchecked", "route 回执不变");
+    assert.equal(sc.route.verdict, "unsure", "route 回执不变");
     assert.ok(!sc.nextStep.includes("路线不可用"), `放不下的路线提示被省略：${sc.nextStep}`);
     const withoutRoute = buildDispatchAcceptedNextStep({
       runId: longId,

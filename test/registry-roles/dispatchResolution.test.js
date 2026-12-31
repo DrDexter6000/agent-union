@@ -11,7 +11,7 @@ import { join, resolve } from "node:path";
 import {
   ID_RE, RESOLVED_FROM, DISPATCH_ERROR_CODES,
   loadLanesConfig, lanesDocFromRaw, validateLanesStructure, resolveDispatchTarget,
-  laneDispatchHold, validDispatchHold, dispatchHoldAdvisoryLine, DISPATCH_HOLD_MAX_CHARS,
+  laneDispatchHold, validDispatchHold, DISPATCH_HOLD_MAX_CHARS,
 } from "../../src/dispatchResolution.js";
 import { registryFromDoc, makeLaneFactsHandle, validateRegistryBlocks } from "../../src/registry.js";
 
@@ -251,7 +251,7 @@ test("W1 守卫：未知键/重复 lane id/别名双挂/wiringAgent 双引用/�
   assert.deepEqual(v({ schema: 2, lanes: [base] }), [], "合法形状零 issue");
 });
 
-// ── TD-283：dispatchHold（Owner 的车道暂停派发说明，只告知不拦截） ──────────
+// ── TD-283：dispatchHold（Owner 的车道暂停派发说明） ──────────
 
 test("275 结构校验：dispatchHold 出车道表——残留（任何形状）不拒整表，给指路观察；形状守卫移到 lanePolicy", () => {
   const v = (doc) => validateLanesStructure(doc);
@@ -273,7 +273,7 @@ test("275 结构校验：dispatchHold 出车道表——残留（任何形状）
   assert.deepEqual(lanesDocFromRaw(JSON.stringify({ schema: 2, lanes: [base] }), { path: "x" }).observations, []);
 });
 
-test("TD-283 helper 三态与夹具数据：带说明/无说明/无句柄视图；查表/文案共用面", () => {
+test("TD-283 helper 三态与夹具数据：带说明/无说明/无句柄视图", () => {
   // 夹具车道表（不读真实 config/lanes.json——Owner 原话不抄第二份）：一条带
   // 暂停说明的车道 + 一条无说明车道。275 批：原话住私有注册表 lanePolicy（经
   // registryFromDoc 的 doc 携带；车道表条目不再有该字段）。
@@ -294,12 +294,6 @@ test("TD-283 helper 三态与夹具数据：带说明/无说明/无句柄视图�
   assert.equal(validDispatchHold(undefined), null);
   assert.equal(validDispatchHold("  x  "), "  x  ", "原文照录不 trim");
   assert.equal(validDispatchHold("\t"), null, "纯空白无效");
-  const line = dispatchHoldAdvisoryLine("held-lane", "夹具：暂停说明");
-  assert.match(line, /^\[wao\] advisory: lane held-lane dispatchHold="夹具：暂停说明"/, "advisory 行形制同资源计数行");
-  assert.ok(line.includes("不拦截"), "文案明示不拦截");
-  assert.ok(line.includes("照常进行"), "文案明示派发照常");
-  assert.equal(dispatchHoldAdvisoryLine("x", null), null, "无说明 → 不出 advisory 行");
-  assert.equal(dispatchHoldAdvisoryLine("x", "   "), null, "坏形状 → 不出 advisory 行");
 });
 
 test("loadLanesConfig：顶层不是对象、lanes 不是数组或条目为 null → ok:false，不抛", () => {

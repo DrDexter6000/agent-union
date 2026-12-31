@@ -91,7 +91,7 @@ export function deriveReadyState({ requiresCli, requiresKeyEnv, cli, key }) {
  *   seats: Array<{id: string, family: string}>|null,
  *   held: Array<{id: string, dispatchHold: string}>,
  * }}
- *   held：车道表带暂停说明的行（Owner 暂停派发，只告知不拦截）——不进任何
+ *   held：车道表带暂停说明的行（Owner 暂停派发）——不进任何
  *     候选口径，连同原话如实展示（决定 0090）。
  *   available：可用（探测 ready）候选——探测口径数量，不声称已配齐可派发副审。
  *   loginUnverified / probeUnknown：如实展示清单（登录态型 / 探测未知）。

@@ -188,8 +188,8 @@ export class DispatchPurposeConflictError extends Error {
  * CLI/MCP 边界各自还有自己的拒绝面）；不写时生图任务（taskType=image）按 image，
  * 带交付与普通派发按 worker 算，只读派发（--read-only）不核对路线（null；暂停
  * 门禁仍核）。defaulted 标出用途是不是缺省推出来的（调用方没写），供拒派文案
- * 说明。taskType=image 配别的用途、或 purpose=image 配代码交付 →
- * DispatchPurposeConflictError。
+ * 说明。taskType=image 配别的用途、或生图（taskType 或 purpose 为 image）配代码
+ * 交付 → DispatchPurposeConflictError。
  * @returns {{purpose: string, defaulted: boolean}|null} 推导结果，或 null=不核对
  */
 export function resolveDispatchPurpose({ purposeFlag, readOnly = false, taskType, hasDelivery = false } = {}) {
@@ -197,7 +197,7 @@ export function resolveDispatchPurpose({ purposeFlag, readOnly = false, taskType
   if (taskType === "image" && flagged && purposeFlag !== "image") {
     throw new DispatchPurposeConflictError("taskType=image 只能配 image 用途——去掉 purpose 或去掉 taskType");
   }
-  if (purposeFlag === "image" && hasDelivery === true) {
+  if ((purposeFlag === "image" || taskType === "image") && hasDelivery === true) {
     throw new DispatchPurposeConflictError("image 用途不接代码交付——写代码换别的用途，生图去掉 delivery");
   }
   if (flagged) {

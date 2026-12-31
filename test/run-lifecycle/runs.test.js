@@ -1494,7 +1494,7 @@ test("b355: runs diagnose JSON/文本都带 code 与按 CLI 面渲染的 nextSte
       { type: "run.error", phase: "wait", error: "This content was flagged for possible cybersecurity risk" },
       { type: "run.state_change", from: "running", to: "failed", reason: "backend_error" },
     ]);
-    const expected = "上游拒绝了这段内容，换说法不保证能过；可改派别的车道，中途消息可在 `wao tail <runId>` 里读。";
+    const expected = "上游拒绝了这段内容，换说法不保证能过；可改派别的车道：按同用途常规顺位顺延，不跨池（顺位看 `wao lanes`）。中途消息可在 `wao tail <runId>` 里读。";
     const json = JSON.parse(cli(["runs", "diagnose", "run_b355_diagnose", "--format", "json"], dir));
     assert.equal(json.category, "provider_policy");
     assert.equal(json.code, "content_flagged");

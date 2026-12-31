@@ -1055,7 +1055,7 @@ export async function waoDoctorCommand(args, config) {
       let fix;
       if (!panelShort) {
         detail = `已配置面：会审探测候选 ≥2 且来自不同族系（${seatList}）`;
-        fix = "暂停说明只告知不拦截，派不派由 Lead 决定；解除暂停改私有注册表 lanePolicy（删掉该车道的 dispatchHold 字段）";
+        fix = "暂停说明拦截新派发，仅当轮用户明文指定可豁免；解除暂停删掉 lanePolicy 中该车道的 dispatchHold";
       } else if (panel.tier === "three_seat" && panel.insufficientFamilyDiversity) {
         detail = `已配置面：会审探测候选 ≥2（${seatList}）——但已知族系不足两族（多席时副审宜来自不同族系；`
           + `对抗性按车道派生，见 wao stage --reviewed-run），建议补配跨族系车道；`

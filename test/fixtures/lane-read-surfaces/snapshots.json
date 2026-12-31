@@ -225,7 +225,7 @@
       "sourceNotes": {
         "certification": "认证=reliability 台账简表口径（不比较 effort，非当前执行画像适用性结论）；无匹配记录的原因未区分：无记录/身份不匹配/台账缺失或不可读",
         "readyState": "就绪=环境探测（口径同 wao onboarding；未接线/条目无效=跳过探测）",
-        "dispatchHold": "暂停说明=私有注册表 lanePolicy 的 dispatchHold（Owner 原话；只告知不拦截，派发决定权在 Lead）"
+        "dispatchHold": "暂停说明=私有注册表 lanePolicy 的 dispatchHold（Owner 原话；拦截新派发，仅当轮用户明文指定可豁免）"
       },
       "registryPath": "<repo>/test/fixtures/lane-read-surfaces/agents.json"
     }
@@ -497,7 +497,7 @@
         "sourceNotes": {
           "certification": "认证=reliability 台账简表口径（不比较 effort，非当前执行画像适用性结论）；无匹配记录的原因未区分：无记录/身份不匹配/台账缺失或不可读",
           "readyState": "就绪=环境探测（口径同 wao onboarding；未接线/条目无效=跳过探测）",
-          "dispatchHold": "暂停说明=私有注册表 lanePolicy 的 dispatchHold（Owner 原话；只告知不拦截，派发决定权在 Lead）"
+          "dispatchHold": "暂停说明=私有注册表 lanePolicy 的 dispatchHold（Owner 原话；拦截新派发，仅当轮用户明文指定可豁免）"
         },
         "registryPath": "<repo>/test/fixtures/lane-read-surfaces/agents.json"
       }
@@ -525,7 +525,7 @@
         "sourceNotes": {
           "certification": "认证=reliability 台账简表口径（不比较 effort，非当前执行画像适用性结论）；无匹配记录的原因未区分：无记录/身份不匹配/台账缺失或不可读",
           "readyState": "就绪=环境探测（口径同 wao onboarding；未接线/条目无效=跳过探测）",
-          "dispatchHold": "暂停说明=私有注册表 lanePolicy 的 dispatchHold（Owner 原话；只告知不拦截，派发决定权在 Lead）"
+          "dispatchHold": "暂停说明=私有注册表 lanePolicy 的 dispatchHold（Owner 原话；拦截新派发，仅当轮用户明文指定可豁免）"
         },
         "registryPath": "<repo>/test/fixtures/lane-read-surfaces/agents.json"
       }
@@ -733,7 +733,7 @@
         "sourceNotes": {
           "certification": "认证=reliability 台账简表口径（不比较 effort，非当前执行画像适用性结论）；无匹配记录的原因未区分：无记录/身份不匹配/台账缺失或不可读",
           "readyState": "就绪=环境探测（口径同 wao onboarding；未接线/条目无效=跳过探测）",
-          "dispatchHold": "暂停说明=私有注册表 lanePolicy 的 dispatchHold（Owner 原话；只告知不拦截，派发决定权在 Lead）"
+          "dispatchHold": "暂停说明=私有注册表 lanePolicy 的 dispatchHold（Owner 原话；拦截新派发，仅当轮用户明文指定可豁免）"
         },
         "registryPath": "<repo>/test/fixtures/lane-read-surfaces/agents-bad.json"
       }
@@ -838,7 +838,7 @@
         "sourceNotes": {
           "certification": "认证=reliability 台账简表口径（不比较 effort，非当前执行画像适用性结论）；无匹配记录的原因未区分：无记录/身份不匹配/台账缺失或不可读",
           "readyState": "就绪=环境探测（口径同 wao onboarding；未接线/条目无效=跳过探测）",
-          "dispatchHold": "暂停说明=私有注册表 lanePolicy 的 dispatchHold（Owner 原话；只告知不拦截，派发决定权在 Lead）"
+          "dispatchHold": "暂停说明=私有注册表 lanePolicy 的 dispatchHold（Owner 原话；拦截新派发，仅当轮用户明文指定可豁免）"
         },
         "registryPath": "<repo>/test/fixtures/lane-read-surfaces/agents.json"
       }

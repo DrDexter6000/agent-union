@@ -410,7 +410,7 @@ function panelReadinessLines(r) {
     lines.push(`  key 名已解析但无 CLI 探测面（未验证令牌/serve 可达性，不计入可用）: ${p.keyOnly.join("、")}`);
   }
   // 决定 0090：带暂停说明（私有注册表 lanePolicy）的车道不算候选——每条一行、
-  // Owner 原话不截断（超宽折行，每行 ≤120 显示格；只告知不拦截）。
+  // Owner 原话不截断（超宽折行，每行 ≤120 显示格）。
   if (p.held?.length > 0) {
     lines.push("  暂停派发（lanePolicy 的 dispatchHold，不计入候选）:");
     for (const h of p.held) {

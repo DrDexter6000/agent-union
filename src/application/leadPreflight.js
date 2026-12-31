@@ -613,7 +613,7 @@ export async function aggregateLeadPreflight({
         // caller supplies a service-shaped inventory without the field (only
         // unknown/not_checked values can be derived here — no probe exists).
         ...(omitsProviderReadiness(providerReadiness) ? {} : { providerReadiness }),
-        // TD-283: Owner 暂停说明，advisory only——告知、从不拦截；null 不带。
+        // TD-283: Owner 暂停说明原话（拦截在派发门，这里只陈列）；null 不带。
         ...(a.dispatchHold != null ? { dispatchHold: a.dispatchHold } : {}),
         ...(lanePersonalContext === null && typeof a.use === "string" && a.use.length > 0
           ? { use: a.use }

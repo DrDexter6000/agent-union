@@ -33,7 +33,7 @@ Commands:
   tail <runId> [--limit N] [--follow] [--run-dir DIR]
   collect <runId> [--limit N] [--cursor TOKEN] [--mode full|compact] [--final [--out FILE]] [--format json] [--run-dir DIR]   # --final --out 把最终回答完整写进文件（多长都写）
   stop <runId> --observed-seq N --reason TEXT [--run-dir DIR] [--registry FILE]   # N = status 输出的 observedSeq；先看最新状态再停
-  retry <runId> [--wait] [--run-dir DIR] [--registry FILE] [--tag key=value] [--cwd DIR] [--isolate|--no-isolate] [--wait-timeout MS] [--poll-interval MS] [--model ID] [--reasoning EFFORT]
+  retry <runId> [--wait] [--run-dir DIR] [--registry FILE] [--tag key=value] [--cwd DIR] [--isolate|--no-isolate] [--wait-timeout MS] [--poll-interval MS] [--model ID] [--reasoning EFFORT] [--purpose worker|frontend-design|image] [--why TEXT]
   resume <runId> [--wait] [--run-dir DIR] [--registry FILE] [--wait-timeout MS] [--poll-interval MS]   # 不带 --wait = detached runner 托管续跑；--wait = 前台等待（本进程退出时 Job Object 连坐杀 worker）
   runs list [--run-dir DIR] [--agent AGENT_ID] [--latest N] [--active] [--state <state>] [--since <duration>] [--project <path|name|@sandbox|@scratch|@unattributed>] [--format json]
   runs summary [--run-dir DIR] [--format json]
@@ -222,8 +222,8 @@ Flags:
   --input FILE                   hand a repo file (any type, e.g. a gitignored reference file) to a --read-only run: copied into the private clone's .wao-inputs/ (repeatable; at most 16 files / 32 MB; refused before any side effect when missing, outside the repo, too big, or combined with --delivery-spec-file)
   --model ID                     per-dispatch model override (one dispatch only, never written to the registry; replaces only the registry model's id — contextWindow/providerID/variant are preserved)
   --reasoning EFFORT             per-dispatch reasoning effort override (one dispatch only, never written to the registry; replaces only the registry reasoning's effort — minimal/low/medium/high/xhigh/max; composable with --model)
-  --purpose worker|frontend-design|image  dispatch purpose for the dispatch-route check. Default: worker for new dispatches; --read-only dispatches are not checked. An off-route lane on a firm route is refused (lane_off_route) unless --why is given; the receipt carries route.
-  --why TEXT                     reason that lets this dispatch insist on an off-route lane (or off-route consult seats). Redacted and length-capped, then recorded on the run (run.started.route.why) — e.g. --why "用户指定"
+  --purpose worker|frontend-design|image  dispatch purpose for the dispatch-route check. Default: worker for new dispatches; --read-only dispatches check only paused lanes. A same-pool substitute or escalate lane needs --why; out-of-pool and paused lanes are refused (lane_off_route); the receipt carries route.
+  --why TEXT                     reason for a same-pool deviation from the route (or consult escalate/same-family seats). Only a reason starting with 用户指定： (the user named the lane in this turn) lifts an out-of-pool or paused refusal. Redacted, length-capped, recorded as run.started.route.why
 
 Notes:
   - The file given to --delivery-spec-file must contain the INNER delivery object

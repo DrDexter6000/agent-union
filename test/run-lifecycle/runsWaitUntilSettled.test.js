@@ -4637,7 +4637,7 @@ test("b355: settled resumed provider_capacity without a new commit replaces the 
       { type: "run.error", runId, agentId: "coder_low", phase: "wait", error: "429 Too many requests" },
       stateChange(runId, "failed"),
     ]);
-    const expected = "续跑不能换车道；可等额度恢复后再试续接（能不能续以预检为准），或另派到别的车道：先确认要沿用哪个交付提交，写进任务书。";
+    const expected = "续跑不能换车道；可等额度恢复后再试续接（能不能续以预检为准），或另派到别的车道（按同用途常规顺位顺延，不跨池；顺位看 `wao lanes` 或 `lead_preflight` 的 `lanePlan`）：先确认要沿用哪个交付提交，写进任务书。";
     const text = await runWaitSettled({ dir, runId });
     assert.equal(text.exitCode, undefined);
     assert.equal(text.outLines[1], "Settlement: settled (no_delivery_requested)");

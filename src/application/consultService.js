@@ -787,8 +787,7 @@ export async function runConsult({
   idFn = generateConsultId,
   onFanOut,
   // TD-283：席位派发 advisory 下沉（服务层零 console——CLI 注入 console.error，
-  // MCP 面缺省 no-op）。每席目标车道带 Owner 暂停说明时恰一行，只提示不拦截。
-  // 路线核对提示行也走同一通道。
+  // MCP 面缺省 no-op）。轮次提示与路线核对提示行（含用户指定豁免）走这一通道。
   advisorySink = () => {},
   // 本次请求的注册表读取结果（**唯一一条车道信息通道**）：入口用合成模块的
   // 入口一次产出 `{registry, error, laneFacts, lanesDoc}`，本服务

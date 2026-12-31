@@ -397,10 +397,10 @@ async function consultRunCommand(args, config, deps = {}) {
   if (options.fresh !== undefined && options.fresh !== true) {
     throw new Error("--fresh takes no value");
   }
-  // 第 346 批：--why 是偏离路线时的坚持理由（暂停席位/不在 order∪escalate/
-  // delivery-review 的同族系席位）。脱敏+限长后随组记录持久（record.route.why）。
+  // --why 是允许池内偏离路线的理由（非富余加码席、delivery-review 的同族系席位）；
+  // 暂停与池外席位只认"用户指定："前缀。脱敏+限长后随组记录持久（record.route.why）。
   if (options.why !== undefined && (typeof options.why !== "string" || options.why.trim().length === 0)) {
-    throw new Error("--why expects a non-empty reason text, e.g. --why \"用户指定\"");
+    throw new Error("--why expects a non-empty reason text, e.g. --why \"返工两轮未收敛\"");
   }
   const run = deps.runConsult ?? runConsult;
   // 一次调用恰读一次车道表——用来在入口合成**一次**注册表句柄（车道表随句柄走，
@@ -437,8 +437,8 @@ async function consultRunCommand(args, config, deps = {}) {
     fallbackConsultsDir: legacyConsultsDir(options, config),
     ...(options.cwd ? { cwd: options.cwd } : {}),
     env: process.env,
-    // TD-283：席位目标车道带 Owner 暂停说明 → 每席一行 stderr advisory（只提示
-    // 不拦截，派发照常进行）。路线核对提示行走同一通道。
+    // 轮次提示与路线核对提示行（含用户指定豁免）走 stderr；暂停或池外的席位在
+    // 任何席位派出之前就整场拒派。
     advisorySink: (line) => console.error(line),
     // 第 346 批：路线核对的注入缝（同 loadLanesConfigFn 模式；缺省=routeCheck
     // 单一实现）与路线状态文件路径（测试一律注入临时路径，绝不碰真实文件）。
@@ -934,10 +934,11 @@ export const CONSULT_USAGE_LINES = [
   "                  own previous provider session when that round is still continuable.",
   "  --fresh         open a new provider-session branch for every seat instead of resuming; later consults that follow this",
   "                  one resume the new branch. Same name and meaning as run --fresh.",
-  "  --why TEXT      reason that lets this consult insist on off-route seats (a paused seat, a seat outside the purpose's",
-  "                  order/escalate, or same-model-family seats on a delivery review). Redacted and length-capped, then",
-  "                  recorded with the consult (record.route.why). Without it, an off-route consult is refused before any",
-  "                  seat is dispatched (lane_off_route).",
+  "  --why TEXT      reason for a deviation inside the purpose's allowed lanes (a non-surplus escalate seat, or",
+  "                  same-model-family seats on a delivery review). Paused and out-of-pool seats are refused whatever the",
+  "                  reason, unless it starts with 用户指定： (the user named the seat in this turn). Redacted and",
+  "                  length-capped, then recorded with the consult (record.route.why). A refused consult dispatches no",
+  "                  seat (lane_off_route).",
   "  --wait-timeout  how long `run` waits for the seats, 180000-600000 ms (default 600000). When it expires the seats",
   "                  keep running. The consult id is printed on stderr as soon as the seats are dispatched:",
   "                  `consult wait <id>` waits again (--wait-ms 180000-600000, default 270000, repeatable),",

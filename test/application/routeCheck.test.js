@@ -1339,6 +1339,8 @@ test("生图任务按 image 用途推导；与别的用途、或 image 用途配
   for (const input of [
     { taskType: "image", purposeFlag: "worker" },
     { purposeFlag: "image", hasDelivery: true },
+    // 不写 purpose 的生图任务同样不接代码交付。
+    { taskType: "image", hasDelivery: true },
   ]) {
     assert.throws(() => resolveDispatchPurpose(input), (error) => error instanceof DispatchPurposeConflictError
       && error.reasonCode === "dispatch_purpose_conflict");

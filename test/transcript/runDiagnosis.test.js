@@ -388,10 +388,10 @@ test("b355: provider policy and disconnect diagnoses carry their exact nextStep"
     const policy = await getRunDiagnosis({ runId: "run_b355_policy", runDir, surface: "mcp" });
     assert.equal(policy.category, "provider_policy");
     assert.equal(policy.code, "content_flagged");
-    assert.equal(policy.nextStep, "上游拒绝了这段内容，换说法不保证能过；可改派别的车道，中途消息可在 `run_activity` 里读。");
+    assert.equal(policy.nextStep, "上游拒绝了这段内容，换说法不保证能过；可改派别的车道：按同用途常规顺位顺延，不跨池（顺位看 `lead_preflight` 的 `lanePlan`）。中途消息可在 `run_activity` 里读。");
 
-    const expectedDiscMcp = "上游中途断开：用 `run_continue` 试续同一会话，照回执处理（busy 等一会儿再续，可修正的修正后重试），回执说不能续才另派；会审席位用 `run_consult` 带 `follows` 开下一轮，沿用原席位、`reviewedRunId` 与声明字段。连续发生就换路线下一格。";
-    const expectedDiscCli = "上游中途断开：用 `wao runs continue` 试续同一会话，照回执处理（busy 等一会儿再续，可修正的修正后重试），回执说不能续才另派；会审席位照原会审回执给的重发命令带 --follows 开下一轮，沿用原席位、--reviewed-run 与 --fields。连续发生就换路线下一格。";
+    const expectedDiscMcp = "上游中途断开：用 `run_continue` 试续同一会话，照回执处理（busy 等一会儿再续，可修正的修正后重试），回执说不能续才另派；会审席位用 `run_consult` 带 `follows` 开下一轮，沿用原席位、`reviewedRunId` 与声明字段。连续发生就换车道：按同用途常规顺位顺延，不跨池（顺位看 `lead_preflight` 的 `lanePlan`）。";
+    const expectedDiscCli = "上游中途断开：用 `wao runs continue` 试续同一会话，照回执处理（busy 等一会儿再续，可修正的修正后重试），回执说不能续才另派；会审席位照原会审回执给的重发命令带 --follows 开下一轮，沿用原席位、--reviewed-run 与 --fields。连续发生就换车道：按同用途常规顺位顺延，不跨池（顺位看 `wao lanes`）。";
 
     seed("run_b355_disconnect", "BYOK provider minimax_api upstream error: terminated");
     const disconnect = await getRunDiagnosis({ runId: "run_b355_disconnect", runDir, surface: "mcp" });
@@ -399,7 +399,7 @@ test("b355: provider policy and disconnect diagnoses carry their exact nextStep"
     assert.equal(disconnect.nextStep, expectedDiscMcp);
 
     const cliPolicy = await getRunDiagnosis({ runId: "run_b355_policy", runDir, surface: "cli" });
-    assert.equal(cliPolicy.nextStep, "上游拒绝了这段内容，换说法不保证能过；可改派别的车道，中途消息可在 `wao tail <runId>` 里读。");
+    assert.equal(cliPolicy.nextStep, "上游拒绝了这段内容，换说法不保证能过；可改派别的车道：按同用途常规顺位顺延，不跨池（顺位看 `wao lanes`）。中途消息可在 `wao tail <runId>` 里读。");
     const cliDisconnect = await getRunDiagnosis({ runId: "run_b355_disconnect", runDir, surface: "cli" });
     assert.equal(cliDisconnect.nextStep, expectedDiscCli);
 
@@ -435,7 +435,7 @@ test("b355: resumed provider_capacity without a new commit carries the continuat
       jl({ type: "run.error", runId, agentId: "coder_low", phase: "wait", error: "429 Too many requests", ts: "2026-12-22T00:00:02.000Z" }),
       jl({ type: "run.state_change", runId, agentId: "coder_low", from: "running", to: "failed", reason: "backend_error", ts: "2026-12-22T00:00:03.000Z" }),
     ].join(""));
-    const expected = "续跑不能换车道；可等额度恢复后再试续接（能不能续以预检为准），或另派到别的车道：先确认要沿用哪个交付提交，写进任务书。";
+    const expected = "续跑不能换车道；可等额度恢复后再试续接（能不能续以预检为准），或另派到别的车道（按同用途常规顺位顺延，不跨池；顺位看 `wao lanes` 或 `lead_preflight` 的 `lanePlan`）：先确认要沿用哪个交付提交，写进任务书。";
 
     seed("run_b355_resume_capacity", { resumed: true });
     const resumed = await getRunDiagnosis({ runId: "run_b355_resume_capacity", runDir });
