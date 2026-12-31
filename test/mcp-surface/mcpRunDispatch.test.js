@@ -2388,6 +2388,36 @@ test("MCP dispatch: accepted route reports lock yield and structured surplus ahe
   } finally { await h.cleanup(); }
 });
 
+test("MCP dispatch: fallback lock yield pulse deduplicates with nextStep and supplements when nextStep is capped", async () => {
+  const now = Date.now();
+  const peekFn = async () => ({
+    readings: new Map([["glm_a", 100], ["alt_b", 90], ["exp_z", 20]].map(([id, used]) => [id, quotaReadingOk(
+      { limits: [{ limitId: null, limitName: null, windows: [quotaWindow(10080, used, now + 5 * 86_400_000)] }], balances: [] },
+      new Date(now).toISOString(),
+      "fake-source",
+    )])),
+    cacheKeys: new Map(),
+  });
+  const h = await makeRouteNextStepClient({
+    routes: {
+      worker: { order: ["glm_a"], mode: "first", fallback: "plan-review", escalate: [] },
+      "plan-review": { order: ["alt_b", "exp_z"], mode: "first", lock: { lane: "alt_b", level: "until-tight" }, escalate: [] },
+    },
+    peekFn,
+  });
+  try {
+    const res = await h.client.callTool({
+      name: "run_dispatch", arguments: { agentId: "exp_z", prompt: "x", expectedWorkspaceRoot: h.dir },
+    });
+    assert.equal(res.isError, undefined);
+    assert.equal(res.structuredContent.route, "ok");
+    const expectedPulse = "锁定主力 alt_b 紧张，本次暂回轮替（如需继续用至耗尽可在看板强锁）";
+    const inNextStep = res.structuredContent.nextStep.includes(expectedPulse);
+    const inExtra = res.content.slice(1).some((b) => b.text.includes(expectedPulse));
+    assert.ok(inNextStep !== inExtra, "脉搏恰出现一次（在 nextStep 或补发块二选一，不重复不漏报）");
+  } finally { await h.cleanup(); }
+});
+
 test("MCP dispatch: structured escalation names available conditions and a regular alternative", async () => {
   const h = await makeRouteNextStepClient({
     routes: { worker: { order: ["glm_a"], mode: "first", escalate: [

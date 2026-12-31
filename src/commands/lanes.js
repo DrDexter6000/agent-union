@@ -277,8 +277,9 @@ function routePlanBlock(lanePlan, routesResult, width = 120, holdOf = null, quot
       if (eligible.length > 0) parts.push(`多席依次：${eligible.join("、")}`);
     }
     const rules = lanePlan.escalateRulesByPurpose?.[name] ?? [];
-    parts.push(rules.some((rule) => rule.legacy === false)
-      ? plan.reason.split(ESCALATE_REASON_SEPARATOR, 1)[0] : plan.reason);
+    const baseReason = lanePlan.baseReasons?.[name];
+    parts.push(baseReason ?? (rules.some((rule) => rule.legacy === false)
+      ? plan.reason.split(ESCALATE_REASON_SEPARATOR, 1)[0] : plan.reason));
     if (plan.escalate.length > 0) {
       // 加码一律要理由（会审的非富余加码席位也要 --why，与核对同一规矩）；
       // 此刻富余、进了候选的加码席位如实注明（对所有用途一视同仁）。

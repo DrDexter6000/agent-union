@@ -150,8 +150,35 @@ test("结构化 reason 上限保留锁定词和加码摘要，内部映射也覆
   assert.deepEqual(result.escalateRulesByPurpose.worker, escalateRules);
   assert.deepEqual(computeRoutePlan({ includeAdoptedCells: true }), {
     purposes: {}, notes: [], issues: [],
-    adoptedCells: {}, adoptedChains: {}, adoptedChainCells: {}, lockStates: {}, escalateRulesByPurpose: {},
+    adoptedCells: {}, adoptedChains: {}, adoptedChainCells: {}, lockStates: {}, escalateRulesByPurpose: {}, baseReasons: {},
   });
+});
+
+test("仅配置锁或长跳过列表时公共 reason 仍严格截断到 1024 字且不拆断代理对，baseReasons 保留原文", () => {
+  const longLanes = Array.from({ length: 24 }, (_, i) => `lane-with-very-long-identifier-${String(i).padStart(2, "0")}-🧪`);
+  const laneRows = Object.fromEntries(longLanes.map((id, i) => [
+    id,
+    i === longLanes.length - 1 ? {} : { quota: quota("tight", "剩 10%", "紧张，剩 10%，不足一天的量") },
+  ]));
+  const routes = routesOf({
+    worker: {
+      ...route(longLanes.map((id) => [id]), "first"),
+      lock: { lane: longLanes[0], level: "until-tight" },
+    },
+  });
+  const result = computeRoutePlan({ routes, laneRows: rows(laneRows), includeAdoptedCells: true });
+  const { reason } = result.purposes.worker;
+  assert.ok(reason.length <= 1024, `expected <= 1024, got ${reason.length}`);
+  assert.ok(reason.endsWith("…"));
+  assert.equal(Buffer.from(reason, "utf8").toString("utf8"), reason, "截断不拆断 UTF-16 代理对");
+  assert.ok(result.baseReasons.worker.length > 1024, "内部 baseReasons 保留未截断原由");
+
+  // 强锁 active_tight 时若 brief 已含同一剩余百分比，不重复拼接剩余百分比。
+  const tightSame = computeRoutePlan({
+    routes: routesOf({ worker: { ...route([["a"]], "first"), lock: { lane: "a", level: "until-exhausted" } } }),
+    laneRows: rows({ a: { quota: { ...quota("tight", "剩 1%", "tight"), leftPct: 1 } } }),
+  });
+  assert.equal(tightSame.purposes.worker.reason, "a 剩 1%，强锁主力（直用至耗尽），紧张");
 });
 
 test("量化标尺按执行与会审双用途切换，条件摘要按或规则列出", () => {

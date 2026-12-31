@@ -52,7 +52,33 @@ test("routes 加码规则逐项归一，剔除坏条件并保持旧版车道数�
   assert.deepEqual(result.meta.invalidPurposes, []);
   assert.equal(result.issues.length, 11);
   assert.ok(result.meta.issues.every(({ field, structural }) => field === "escalate" && !structural));
-  assert.deepEqual(result.infos, ['routes["worker"].escalate[2].extra 是未知键（只认 lane/when/note），不生效']);
+  assert.deepEqual(result.infos, [
+    'routes["worker"].escalate[1] 的车道 "old" 重复出现，保留先出现的那条',
+    'routes["worker"].escalate[2].extra 是未知键（只认 lane/when/note），不生效',
+  ]);
+});
+
+test("routes 锁定与加码防御非普通对象与空原型对象", () => {
+  const laneIds = new Set(["a", "b"]);
+  const nullLock = Object.assign(Object.create(null), { lane: "a", level: "until-tight" });
+  const nullEsc = Object.assign(Object.create(null), { lane: "b", when: ["complex"] });
+  const ok = routesFromDoc({ worker: { order: ["a"], mode: "first", lock: nullLock, escalate: [nullEsc] } }, { laneIds });
+  assert.deepEqual(ok.routes.purposes.worker.lock, { lane: "a", level: "until-tight" });
+  assert.deepEqual(ok.routes.purposes.worker.escalateRules, [{ lane: "b", when: ["complex"], note: null, legacy: false }]);
+
+  class CustomObj {
+    constructor(v) { Object.assign(this, v); }
+  }
+  const bad = routesFromDoc({
+    worker: {
+      order: ["a"], mode: "first",
+      lock: new CustomObj({ lane: "a", level: "until-tight" }),
+      escalate: [new CustomObj({ lane: "b", when: ["complex"] }), new Date()],
+    },
+  }, { laneIds });
+  assert.equal(bad.routes.purposes.worker.lock, null);
+  assert.deepEqual(bad.routes.purposes.worker.escalateRules, []);
+  assert.equal(bad.issues.length, 3);
 });
 
 test("reads agent registry and applies cwd override", async () => {

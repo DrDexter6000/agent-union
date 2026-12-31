@@ -331,21 +331,29 @@ export function unreportedRoutePulses(lines, nextStep) {
 }
 
 function routePulsesOf(checked, lanes) {
-  const { plan, purpose, adoptedChain } = checked;
+  const { plan, adoptedChain } = checked;
   const lines = [];
-  const lock = plan.lockStates?.[purpose];
-  if (lock?.status.startsWith("yielded_")) {
+  const seen = new Set();
+  const push = (line) => {
+    if (!seen.has(line)) { seen.add(line); lines.push(line); }
+  };
+  const laneSet = new Set(lanes);
+  for (const name of adoptedChain) {
+    const lock = plan.lockStates?.[name];
+    if (!lock?.status.startsWith("yielded_")) continue;
     const tip = lock.status === "yielded_tight" ? "（如需继续用至耗尽可在看板强锁）" : "";
-    lines.push(`${LOCK_PULSE_PREFIX}${lock.lane} ${lock.cause}，本次暂回轮替${tip}`);
+    push(laneSet.has(lock.lane)
+      ? `${LOCK_PULSE_PREFIX}${lock.lane} ${lock.cause}，已让位但轮替仍选中该车道${tip}`
+      : `${LOCK_PULSE_PREFIX}${lock.lane} ${lock.cause}，本次暂回轮替${tip}`);
   }
-  for (const lane of new Set(lanes)) {
+  for (const lane of laneSet) {
     const automatic = adoptedChain.some((name) => {
       const adoptedLock = plan.lockStates?.[name];
       if (adoptedLock?.lane === lane && adoptedLock.cause === null) return false;
       return plan.purposes[name]?.escalateSurplus.includes(lane)
         && plan.escalateRulesByPurpose?.[name]?.some((rule) => rule.lane === lane && rule.legacy === false);
     });
-    if (automatic) lines.push(`${SURPLUS_PULSE_PREFIX}${lane} 当前富余且已启用富余自动用，本次免理由提前`);
+    if (automatic) push(`${SURPLUS_PULSE_PREFIX}${lane} 当前富余且已启用富余自动用，本次免理由提前`);
   }
   return lines;
 }
@@ -484,9 +492,10 @@ export async function checkWorkerDispatchRoute({
     };
   }
   const rules = checked.plan.escalateRulesByPurpose[purpose];
-  const reason = rules.some((rule) => rule.legacy === false)
-    ? purposePlan.reason.split(ESCALATE_REASON_SEPARATOR, 1)[0]
-    : purposePlan.reason;
+  const reason = checked.plan.baseReasons?.[purpose]
+    || (rules.some((rule) => rule.legacy === false)
+      ? purposePlan.reason.split(ESCALATE_REASON_SEPARATOR, 1)[0]
+      : purposePlan.reason);
   throw new LaneOffRouteError({
     purpose,
     lane,

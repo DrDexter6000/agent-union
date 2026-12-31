@@ -997,6 +997,37 @@ test("单派与会审：常态静默，锁定让位和结构化富余同时出�
   } finally { h.cleanup(); }
 });
 
+test("fallback 链锁让位补发 T2 提醒；锁让位但轮替仍选中原车道时措辞如实一致", async () => {
+  const h = await makeHandle({
+    routes: {
+      worker: { order: [["glm-a"]], mode: "first", fallback: "plan-review", escalate: [] },
+      "plan-review": { order: [["rev-1"], ["rev-2"]], mode: "first", lock: { lane: "rev-1", level: "until-tight" }, escalate: [] },
+    },
+    holds: { "glm-a": { dispatchHold: "夹具：暂停" } },
+  });
+  try {
+    const base = { ...checkBase(h.dir), laneHandle: h.handle, lanesDoc: h.lanesDoc };
+    const quotas = quotaPeek({ "rev-1": 90, "rev-2": 20 });
+    const fb = await checkWorkerDispatchRoute({ ...base, purpose: "worker", lane: "rev-2", peekFn: quotas });
+    assert.equal(fb.fact.verdict, "ok");
+    assert.equal(fb.line, "锁定主力 rev-1 紧张，本次暂回轮替（如需继续用至耗尽可在看板强锁）");
+
+    // 单车道路线：锁因紧张让位，但轮替仍选中 rev-1 → 如实写“已让位但轮替仍选中该车道”。
+    const solo = await makeHandle({
+      routes: { worker: { order: [["rev-1"]], mode: "first", lock: { lane: "rev-1", level: "until-tight" }, escalate: [] } },
+    });
+    try {
+      const r = await checkWorkerDispatchRoute({
+        ...checkBase(solo.dir), laneHandle: solo.handle, lanesDoc: solo.lanesDoc,
+        purpose: "worker", lane: "rev-1", peekFn: quotaPeek({ "rev-1": 90 }),
+      });
+      assert.equal(r.fact.verdict, "ok");
+      assert.ok(r.line.includes("锁定主力 rev-1 紧张，已让位但轮替仍选中该车道（如需继续用至耗尽可在看板强锁）"), r.line);
+      assert.ok(!r.line.includes("本次暂回轮替"), r.line);
+    } finally { solo.cleanup(); }
+  } finally { h.cleanup(); }
+});
+
 test("单派和会审的 CLI 拒派文案逐项解释结构化加码，旧字符串文案逐字保留", async () => {
   const route = { order: ["rev-1", "rev-2"], mode: "first", escalate: [
     { lane: "exp-z", when: ["surplus"] },

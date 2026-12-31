@@ -1170,8 +1170,12 @@ function routeEscalateRulesOf(value, where, laneIds, infos, addIssue) {
         continue;
       }
       const { ids } = routeCellOf(item, where, "escalate", laneIds, addIssue);
-      if (ids.length > 0 && !rules.has(item)) {
-        rules.set(item, { lane: item, when: ["surplus", "complex"], note: null, legacy: true });
+      if (ids.length > 0) {
+        if (!rules.has(item)) {
+          rules.set(item, { lane: item, when: ["surplus", "complex"], note: null, legacy: true });
+        } else {
+          infos.push(`${where}[${index}] 的车道 "${escapeControlChars(item)}" 重复出现，保留先出现的那条`);
+        }
       }
       continue;
     }
@@ -1206,6 +1210,8 @@ function routeEscalateRulesOf(value, where, laneIds, infos, addIssue) {
     }
     if (!rules.has(item.lane)) {
       rules.set(item.lane, { lane: item.lane, when: [...when], note, legacy: false });
+    } else {
+      infos.push(`${at} 的车道 "${escapeControlChars(item.lane)}" 重复出现，保留先出现的那条`);
     }
   }
   return [...rules.values()];

@@ -370,3 +370,27 @@ test("重读（rerenderConsultFromRecord）：记录里的 verdict=ok 事实回�
     } finally { unsure.cleanup(); }
   } finally { h.cleanup(); }
 });
+
+test("会审拒派结构化加码席时在错误消息透出量化标尺、自定义条件与可替代常规席", async () => {
+  const h = await makeHarness({
+    routes: {
+      "plan-review": {
+        order: [["rev-1"], ["rev-2"]], mode: "rotate",
+        escalate: [{ lane: "exp-z", when: ["complex", "note"], note: "重大方向拍板" }],
+      },
+    },
+  });
+  try {
+    await assert.rejects(
+      () => runConsult({ ...h.base, seats: [{ agentId: "exp-z" }] }),
+      (err) => {
+        assert.equal(err.reasonCode, LANE_OFF_ROUTE_CODE);
+        assert.ok(err.message.includes("正式发版关口终审"), err.message);
+        assert.ok(err.message.includes("自定义条件：重大方向拍板"), err.message);
+        assert.ok(err.message.includes("可替代常规席：rev-1、rev-2"), err.message);
+        return true;
+      },
+    );
+    assert.equal(h.calls.length, 0, "拒派零副作用，无席位派出");
+  } finally { h.cleanup(); }
+});

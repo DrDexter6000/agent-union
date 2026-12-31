@@ -82,7 +82,7 @@ function truncateReason(text, max) {
 function withEscalateSummary(reason, rules) {
   const summary = rules.filter((rule) => rule.legacy === false)
     .map((rule) => `${rule.lane}（${formatEscalateConditions(rule)}）`).join("、");
-  if (!summary) return reason;
+  if (!summary) return truncateReason(reason, ROUTE_REASON_MAX_CHARS);
   const available = ROUTE_REASON_MAX_CHARS - ESCALATE_REASON_SEPARATOR.length;
   const base = truncateReason(reason, available - Math.min(summary.length, Math.floor(available / 2)));
   return `${base}${ESCALATE_REASON_SEPARATOR}${truncateReason(summary, available - base.length)}`;
@@ -246,7 +246,11 @@ function planPurpose(name, route, ctx, fallbackOf, rotationName = name) {
     pickedFirstHead = route.mode === "first";
     pickKind = "head";
     pickWhy = lockStrong ? "强锁主力（直用至耗尽）" : "已锁定主力（至紧张）";
-    if (lockState.status === "active_tight") pickWhy += `，${tightWordOf(lockRow.quota)}`;
+    if (lockState.status === "active_tight") {
+      const tightWord = tightWordOf(lockRow.quota);
+      const brief = lockRow.quota?.brief ?? "";
+      pickWhy += brief !== "" && tightWord === `紧张，${brief}` ? "，紧张" : `，${tightWord}`;
+    }
   } else if (scanIdxs.length > 0) {
     // first 的第一格与轮换记录无关：第一格能用且不紧张就取它（"按首选"只在这里写）。
     const head = cellRows[scanIdxs[0]];
@@ -479,6 +483,7 @@ export function computeRoutePlan({
       empty.adoptedChainCells = {};
       empty.lockStates = {};
       empty.escalateRulesByPurpose = {};
+      empty.baseReasons = {};
     }
     return empty;
   }
@@ -520,6 +525,7 @@ export function computeRoutePlan({
     const adoptedChainCells = {};
     const lockStates = {};
     const escalateRulesByPurpose = {};
+    const baseReasons = {};
     for (const name of Object.keys(purposes)) {
       const cached = cache.get(cacheKey(name, name));
       const cell = cached?.adoptedCell;
@@ -532,12 +538,14 @@ export function computeRoutePlan({
         : [];
       lockStates[name] = cached?.lockState ?? null;
       escalateRulesByPurpose[name] = cached?.escalateRules ?? [];
+      baseReasons[name] = cached?.plan?.reason ?? "";
     }
     output.adoptedCells = adoptedCells;
     output.adoptedChains = adoptedChains;
     output.adoptedChainCells = adoptedChainCells;
     output.lockStates = lockStates;
     output.escalateRulesByPurpose = escalateRulesByPurpose;
+    output.baseReasons = baseReasons;
   }
   return output;
 }
