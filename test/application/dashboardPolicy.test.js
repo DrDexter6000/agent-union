@@ -279,3 +279,59 @@ test("a missing or malformed registry is read-only and raw parse errors are with
     });
   }
 });
+
+test("saving redacted display projections preserves raw registry text and omits spurious routes", async (t) => {
+  const { doc, registryPath, service } = fixture(t);
+  const rawHold = "pause /home/fixture/secret-build/run";
+  const rawNote = "audit /home/fixture/secret-build/notes";
+  const rawEscalate = "escalate /home/fixture/secret-build/gate";
+  doc.lanePolicy = { sol: { dispatchHold: rawHold } };
+  doc.routes.worker = {
+    mode: "first",
+    order: ["sol", "astra"],
+    escalate: [{ lane: "astra", when: ["note"], note: rawEscalate }],
+  };
+  doc.routes.notes = [rawNote];
+  writeFileSync(registryPath, JSON.stringify(doc, null, 2) + "\n");
+  const first = await service.read({ writable: true });
+  assert.notEqual(first.policy.lanePolicy.sol.dispatchHold, rawHold);
+  assert.notEqual(first.policy.routes.notes[0], rawNote);
+  assert.notEqual(first.policy.routes.purposes.worker.escalateRules[0].note, rawEscalate);
+  const saved = await service.save({
+    expectedVersion: first.version,
+    routes: {
+      purposes: {
+        worker: {
+          mode: "first",
+          order: ["sol", "astra"],
+          lock: { lane: "sol", level: "until-tight" },
+          escalate: [{ lane: "astra", when: ["note"], note: first.policy.routes.purposes.worker.escalateRules[0].note }],
+        },
+      },
+      notes: [first.policy.routes.notes[0], "second note"],
+    },
+    lanePolicy: {
+      sol: { held: true, dispatchHold: first.policy.lanePolicy.sol.dispatchHold, hideOnDashboard: true },
+    },
+  });
+  assert.equal(saved.ok, true);
+  const onDisk = JSON.parse(readFileSync(registryPath, "utf8"));
+  assert.equal(onDisk.lanePolicy.sol.dispatchHold, rawHold);
+  assert.equal(onDisk.lanePolicy.sol.hideOnDashboard, true);
+  assert.equal(onDisk.routes.notes[0], rawNote);
+  assert.equal(onDisk.routes.notes[1], "second note");
+  assert.equal(onDisk.routes.worker.escalate[0].note, rawEscalate);
+  assert.deepEqual(onDisk.routes.worker.lock, { lane: "sol", level: "until-tight" });
+
+  // Editing only lanePolicy on a registry without routes must not create routes: {}
+  delete doc.routes;
+  writeFileSync(registryPath, JSON.stringify(doc, null, 2) + "\n");
+  const noRoutes = await service.read({ writable: true });
+  const laneOnly = await service.save({
+    expectedVersion: noRoutes.version,
+    lanePolicy: { astra: { hideOnDashboard: true } },
+  });
+  assert.equal(laneOnly.ok, true);
+  const afterLaneOnly = JSON.parse(readFileSync(registryPath, "utf8"));
+  assert.equal(Object.hasOwn(afterLaneOnly, "routes"), false);
+});

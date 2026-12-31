@@ -444,8 +444,14 @@ async function boot() {
   }
 
   function syncPolicyDialog(host, wanted) {
-    if (!wanted) return;
     const dialog = host.firstElementChild;
+    if (!wanted) {
+      if (dialog !== null && dialog !== undefined && dialog.open === true && typeof dialog.close === "function") {
+        policyModalDialogs.delete(dialog);
+        dialog.close();
+      }
+      return;
+    }
     if (dialog === null || dialog === undefined || typeof dialog.showModal !== "function" || policyModalDialogs.has(dialog)) return;
     dialog.removeAttribute("open");
     dialog.showModal();
@@ -453,10 +459,14 @@ async function boot() {
   }
 
   function drawPolicyDialogs() {
+    const wantLeave = state.policy.open && state.policy.confirmBack;
+    const wantCriteria = state.policy.open && state.policy.criteria !== null;
+    if (!wantLeave) syncPolicyDialog(policyLeaveHostEl, false);
+    if (!wantCriteria) syncPolicyDialog(policyCriteriaHostEl, false);
     renderPolicyLeaveDialog(policyLeaveHostEl, state.policy, state.lang, actions);
     renderPolicyCriteriaDialog(policyCriteriaHostEl, state.policy, state.lang, actions);
-    syncPolicyDialog(policyLeaveHostEl, state.policy.open && state.policy.confirmBack);
-    syncPolicyDialog(policyCriteriaHostEl, state.policy.open && state.policy.criteria !== null);
+    if (wantLeave) syncPolicyDialog(policyLeaveHostEl, true);
+    if (wantCriteria) syncPolicyDialog(policyCriteriaHostEl, true);
   }
 
   function draw() {
@@ -699,10 +709,12 @@ async function boot() {
 
   let policyPreviewTimer = null;
   let policyPreviewSeq = 0;
+  let policySessionSeq = 0;
 
   function finishPolicyClose() {
     clearTimeout(policyPreviewTimer);
     policyPreviewSeq += 1;
+    policySessionSeq += 1;
     state.menu = false;
     state.policy = freshPolicy();
     render();
@@ -710,13 +722,15 @@ async function boot() {
 
   async function loadPolicy() {
     clearTimeout(policyPreviewTimer);
-    const seq = ++policyPreviewSeq;
+    policyPreviewSeq += 1;
+    const sessionSeq = ++policySessionSeq;
     state.menu = false;
     state.policy = { ...freshPolicy(), open: true, loading: true, selected: state.policy.selected };
     render();
     const result = noteUnauthorized(await getPolicy().catch(() => ({ ok: false, reason: "network" })));
-    if (seq !== policyPreviewSeq || !state.policy.open) return;
+    if (sessionSeq !== policySessionSeq || !state.policy.open) return;
     if (!result.ok) {
+      if (result.reason === "unauthorized" && !isLoopbackHost()) return;
       state.policy = { ...state.policy, loading: false, body: { configured: false, writable: false }, status: { kind: "loadFailed" } };
       render();
       return;
@@ -732,19 +746,22 @@ async function boot() {
   function schedulePolicyPreview() {
     clearTimeout(policyPreviewTimer);
     const seq = ++policyPreviewSeq;
-    if (!state.policy.open || !state.policy.dirty || state.policy.errors.length > 0) return;
+    const sessionSeq = policySessionSeq;
+    if (!state.policy.open || state.policy.saving || !state.policy.dirty || state.policy.errors.length > 0) return;
     policyPreviewTimer = setTimeout(async () => {
-      if (seq !== policyPreviewSeq || !state.policy.open) return;
+      if (seq !== policyPreviewSeq || sessionSeq !== policySessionSeq || !state.policy.open || state.policy.saving) return;
       state.policy = { ...state.policy, previewing: true };
       render();
       const result = noteUnauthorized(await previewPolicy(buildPreviewPayload(state.policy.draft)).catch(() => ({ ok: false, reason: "network" })));
-      if (seq !== policyPreviewSeq || !state.policy.open) return;
+      if (seq !== policyPreviewSeq || sessionSeq !== policySessionSeq || !state.policy.open || state.policy.saving) return;
       if (result.ok) {
         state.policy = { ...state.policy, previewing: false, preview: result.body.preview ?? null, errors: [] };
+      } else if (result.reason === "unauthorized" && !isLoopbackHost()) {
+        state.policy = { ...state.policy, previewing: false };
       } else if (result.reason === "validation") {
         const errors = result.errors ?? [];
         const first = errors.find((error) => Object.hasOwn(state.policy.draft.routes.purposes, error.purpose));
-        state.policy = { ...state.policy, previewing: false, errors, selected: first?.purpose ?? state.policy.selected };
+        state.policy = { ...state.policy, previewing: false, errors, selected: first?.purpose ?? state.policy.selected, status: { kind: "previewFailed" } };
       } else {
         state.policy = { ...state.policy, previewing: false, status: { kind: "previewFailed" } };
       }
@@ -753,6 +770,7 @@ async function boot() {
   }
 
   function updatePolicyDraft(draft) {
+    if (state.policy.saving) return;
     const errors = validatePolicyDraft(draft);
     const dirty = !policyDraftsEqual(state.policy.baseline, draft);
     state.policy = {
@@ -776,7 +794,7 @@ async function boot() {
     const errors = validatePolicyDraft(state.policy.draft);
     if (errors.length > 0) {
       const first = errors.find((error) => Object.hasOwn(state.policy.draft.routes.purposes, error.purpose));
-      state.policy = { ...state.policy, errors, selected: first?.purpose ?? state.policy.selected };
+      state.policy = { ...state.policy, errors, confirmBack: false, selected: first?.purpose ?? state.policy.selected };
       render();
       return;
     }
@@ -785,12 +803,13 @@ async function boot() {
       return;
     }
     clearTimeout(policyPreviewTimer);
-    const seq = ++policyPreviewSeq;
+    policyPreviewSeq += 1;
+    const sessionSeq = policySessionSeq;
     state.policy = { ...state.policy, saving: true, status: null };
     render();
-    const payload = buildSavePayload(state.policy.draft, state.policy.body.version);
+    const payload = buildSavePayload(state.policy.draft, state.policy.body.version, state.policy.baseline);
     const result = noteUnauthorized(await savePolicy(payload).catch(() => ({ ok: false, reason: "network" })));
-    if (seq !== policyPreviewSeq || !state.policy.open) return;
+    if (sessionSeq !== policySessionSeq || !state.policy.open) return;
     if (result.ok) {
       const draft = createPolicyDraft(result.body);
       state.policy = {
@@ -805,13 +824,13 @@ async function boot() {
     if (result.reason === "validation") {
       const nextErrors = result.errors ?? [];
       const first = nextErrors.find((error) => Object.hasOwn(state.policy.draft.routes.purposes, error.purpose));
-      state.policy = { ...state.policy, saving: false, errors: nextErrors, selected: first?.purpose ?? state.policy.selected, status: { kind: "saveFailed" } };
+      state.policy = { ...state.policy, saving: false, confirmBack: false, errors: nextErrors, selected: first?.purpose ?? state.policy.selected, status: { kind: "saveFailed" } };
     } else if (result.reason === "forbidden") {
-      state.policy = { ...state.policy, saving: false, body: { ...state.policy.body, writable: false }, status: { kind: "conflict", reason: "forbidden" } };
+      state.policy = { ...state.policy, saving: false, confirmBack: false, body: { ...state.policy.body, writable: false }, status: { kind: "conflict", reason: "forbidden" } };
     } else if (["conflict", "locked", "lossy_source", "sidecar_not_ignored"].includes(result.reason)) {
-      state.policy = { ...state.policy, saving: false, status: { kind: "conflict", reason: result.reason } };
+      state.policy = { ...state.policy, saving: false, confirmBack: false, status: { kind: "conflict", reason: result.reason } };
     } else {
-      state.policy = { ...state.policy, saving: false, status: { kind: "saveFailed" } };
+      state.policy = { ...state.policy, saving: false, confirmBack: false, status: { kind: "saveFailed" } };
     }
     render();
   }
@@ -1171,6 +1190,10 @@ async function boot() {
         state.auth = { locked: false, submitting: false, error: null, value: "" };
         render();
         pollSoon();
+        if (state.policy.open) {
+          if (state.policy.body === null || state.policy.loading) void loadPolicy();
+          else if (state.policy.dirty) schedulePolicyPreview();
+        }
         return;
       }
       const error = res.reason === "rateLimited" || res.reason === "network" || res.reason === "server" ? res.reason : "passcode";

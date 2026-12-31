@@ -13,7 +13,7 @@ export function clonePolicyDraft(draft) {
   return JSON.parse(JSON.stringify(draft));
 }
 
-function routeOf(entry, lanes, present) {
+function routeOf(entry, present) {
   const source = asObject(entry);
   const order = Array.isArray(source.order)
     ? source.order.map((cell) => Array.isArray(cell) ? cell.filter((id) => typeof id === "string") : [cell]).filter((cell) => cell.length > 0 && cell.every((id) => typeof id === "string"))
@@ -26,7 +26,7 @@ function routeOf(entry, lanes, present) {
   return {
     present,
     mode: source.mode === "rotate" ? "rotate" : "first",
-    order: order.length > 0 ? order : lanes.slice(0, 1).map((id) => [id]),
+    order,
     lock,
     escalate: escalateSource.filter((rule) => rule !== null && typeof rule === "object" && typeof rule.lane === "string").map((rule) => ({
       lane: rule.lane,
@@ -51,7 +51,7 @@ export function createPolicyDraft(body) {
   const policyLaneIds = hasLanePolicy ? Object.keys(lanePolicySource) : laneIds;
   return {
     routes: {
-      purposes: Object.fromEntries(POLICY_PURPOSES.map((purpose) => [purpose, routeOf(purposes[purpose], laneIds, Object.hasOwn(purposes, purpose))])),
+      purposes: Object.fromEntries(POLICY_PURPOSES.map((purpose) => [purpose, routeOf(purposes[purpose], Object.hasOwn(purposes, purpose))])),
       notes: Array.isArray(routes.notes) ? routes.notes.filter((note) => typeof note === "string") : [],
     },
     lanePolicy: Object.fromEntries(policyLaneIds.map((id) => {
@@ -216,6 +216,7 @@ export function validatePolicyDraft(draft) {
   const errors = [];
   for (const purpose of POLICY_PURPOSES) {
     const route = draft.routes.purposes[purpose];
+    if (route.present !== true) continue;
     if (route.order.length === 0 || route.order.some((cell) => cell.length === 0)) errors.push({ purpose, field: "order" });
     const flat = route.order.flat();
     if (new Set(flat).size !== flat.length) errors.push({ purpose, field: "order" });
@@ -283,22 +284,59 @@ function routePayload(route) {
   };
 }
 
+function lanePolicyPayload(entry) {
+  return {
+    held: entry.held === true,
+    dispatchHold: entry.held === true ? (typeof entry.dispatchHold === "string" && entry.dispatchHold.trim() !== "" ? entry.dispatchHold.trim() : null) : null,
+    hideOnDashboard: entry.hideOnDashboard === true,
+  };
+}
+
 export function buildPreviewPayload(draft) {
   return {
     routes: {
       purposes: Object.fromEntries(POLICY_PURPOSES.map((purpose) => [purpose, routePayload(draft.routes.purposes[purpose])])),
       notes: draft.routes.notes.map((note) => note.trim()),
     },
-    lanePolicy: Object.fromEntries(Object.entries(draft.lanePolicy).map(([lane, entry]) => [lane, {
-      held: entry.held === true,
-      dispatchHold: entry.held === true ? (typeof entry.dispatchHold === "string" && entry.dispatchHold.trim() !== "" ? entry.dispatchHold.trim() : null) : null,
-      hideOnDashboard: entry.hideOnDashboard === true,
-    }])),
+    lanePolicy: Object.fromEntries(Object.entries(draft.lanePolicy).map(([lane, entry]) => [lane, lanePolicyPayload(entry)])),
   };
 }
 
-export function buildSavePayload(draft, expectedVersion) {
-  return { expectedVersion, ...buildPreviewPayload(draft) };
+export function buildSavePayload(draft, expectedVersion, baseline = null) {
+  if (baseline === null || baseline === undefined) return { expectedVersion, ...buildPreviewPayload(draft) };
+  const payload = { expectedVersion };
+  const changedPurposes = {};
+  for (const purpose of POLICY_PURPOSES) {
+    const before = routePayload(baseline.routes.purposes[purpose]);
+    const after = routePayload(draft.routes.purposes[purpose]);
+    if (JSON.stringify(before) !== JSON.stringify(after)) changedPurposes[purpose] = after;
+  }
+  const beforeNotes = baseline.routes.notes.map((note) => note.trim());
+  const afterNotes = draft.routes.notes.map((note) => note.trim());
+  const notesChanged = JSON.stringify(beforeNotes) !== JSON.stringify(afterNotes);
+  if (Object.keys(changedPurposes).length > 0 || notesChanged) {
+    payload.routes = {};
+    if (Object.keys(changedPurposes).length > 0) payload.routes.purposes = changedPurposes;
+    if (notesChanged) payload.routes.notes = afterNotes;
+  }
+  const changedLanes = {};
+  for (const [lane, entry] of Object.entries(draft.lanePolicy)) {
+    const before = baseline.lanePolicy[lane] ? lanePolicyPayload(baseline.lanePolicy[lane]) : null;
+    const after = lanePolicyPayload(entry);
+    if (before === null) {
+      changedLanes[lane] = after;
+      continue;
+    }
+    const patch = {};
+    if (before.held !== after.held || before.dispatchHold !== after.dispatchHold) {
+      patch.held = after.held;
+      patch.dispatchHold = after.dispatchHold;
+    }
+    if (before.hideOnDashboard !== after.hideOnDashboard) patch.hideOnDashboard = after.hideOnDashboard;
+    if (Object.keys(patch).length > 0) changedLanes[lane] = patch;
+  }
+  if (Object.keys(changedLanes).length > 0) payload.lanePolicy = changedLanes;
+  return payload;
 }
 
 export function policyDraftsEqual(left, right) {

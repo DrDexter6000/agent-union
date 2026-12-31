@@ -191,18 +191,59 @@ function normalizePayload(payload, saving) {
   return result;
 }
 
-function mergePolicyIntoDoc(rawDoc, draft, declaredIds) {
+function preserveRawText(incoming, existingRaw, redactText) {
+  if (typeof redactText !== "function" || typeof incoming !== "string" || typeof existingRaw !== "string") return incoming;
+  return incoming === redactText(existingRaw)?.trim() ? existingRaw : incoming;
+}
+
+function restoreRedactedRoute(entry, priorRoute, redactText) {
+  if (typeof redactText !== "function" || !object(priorRoute) || !Array.isArray(priorRoute.escalate) || !Array.isArray(entry.escalate)) {
+    return entry;
+  }
+  const priorNoteByLane = new Map();
+  for (const rule of priorRoute.escalate) {
+    if (object(rule) && typeof rule.lane === "string" && typeof rule.note === "string") {
+      priorNoteByLane.set(rule.lane, rule.note);
+    }
+  }
+  if (priorNoteByLane.size === 0) return entry;
+  return {
+    ...entry,
+    escalate: entry.escalate.map((rule) => typeof rule.note === "string" && priorNoteByLane.has(rule.lane)
+      ? { ...rule, note: preserveRawText(rule.note, priorNoteByLane.get(rule.lane), redactText) }
+      : rule),
+  };
+}
+
+function restoreRedactedNotes(incomingNotes, priorNotes, redactText) {
+  if (typeof redactText !== "function" || !Array.isArray(priorNotes)) return incomingNotes;
+  const rawList = priorNotes.filter((item) => typeof item === "string");
+  if (rawList.length === 0) return incomingNotes;
+  return incomingNotes.map((note, index) => {
+    if (typeof rawList[index] === "string" && preserveRawText(note, rawList[index], redactText) === rawList[index]) {
+      return rawList[index];
+    }
+    const matched = rawList.find((raw) => preserveRawText(note, raw, redactText) === raw);
+    return matched ?? note;
+  });
+}
+
+function mergePolicyIntoDoc(rawDoc, draft, declaredIds, redactText = null) {
   const doc = structuredClone(rawDoc);
   if (doc.routes !== undefined && !object(doc.routes)) {
     throw new PolicyValidation("routes", "原路线表须为对象");
   }
   if (draft.routes !== undefined) {
-    doc.routes ??= {};
-    for (const [purpose, entry] of Object.entries(draft.routes.purposes ?? {})) {
-      if (entry === null) delete doc.routes[purpose];
-      else doc.routes[purpose] = entry;
+    const purposeEntries = Object.entries(draft.routes.purposes ?? {});
+    const hasNotes = draft.routes.notes !== undefined;
+    if (purposeEntries.length > 0 || hasNotes) {
+      doc.routes ??= {};
+      for (const [purpose, entry] of purposeEntries) {
+        if (entry === null) delete doc.routes[purpose];
+        else doc.routes[purpose] = restoreRedactedRoute(entry, own(rawDoc.routes ?? {}, purpose), redactText);
+      }
+      if (hasNotes) doc.routes.notes = restoreRedactedNotes(draft.routes.notes, rawDoc.routes?.notes, redactText);
     }
-    if (draft.routes.notes !== undefined) doc.routes.notes = draft.routes.notes;
   }
   if (doc.lanePolicy !== undefined && (!object(doc.lanePolicy) || !Object.values(doc.lanePolicy).every(object))) {
     throw new PolicyValidation("lanePolicy", "原车道设置须为按车道索引的对象");
@@ -215,7 +256,7 @@ function mergePolicyIntoDoc(rawDoc, draft, declaredIds) {
     const prior = own(doc.lanePolicy, id);
     const next = { ...prior };
     if (entry.dispatchHold === null) delete next.dispatchHold;
-    else if (entry.dispatchHold !== undefined) next.dispatchHold = entry.dispatchHold;
+    else if (entry.dispatchHold !== undefined) next.dispatchHold = preserveRawText(entry.dispatchHold, prior?.dispatchHold, redactText);
     if (entry.hideOnDashboard === false) delete next.hideOnDashboard;
     else if (entry.hideOnDashboard === true) next.hideOnDashboard = true;
     if ((next.use !== undefined && !validUse(next.use))
@@ -233,9 +274,9 @@ function knownRouteLaneIds(doc, declaredIds) {
   return new Set([...declaredIds, ...Object.keys(doc.agents ?? {})].filter(isValidCanonicalAgentId));
 }
 
-function validateCandidate(rawDoc, draft, lanesDoc) {
+function validateCandidate(rawDoc, draft, lanesDoc, redactText = null) {
   const declaredIds = new Set(lanesDoc?.lanes?.map(({ id }) => id) ?? []);
-  const mergedDoc = mergePolicyIntoDoc(rawDoc, draft, declaredIds);
+  const mergedDoc = mergePolicyIntoDoc(rawDoc, draft, declaredIds, redactText);
   const routesResult = routesFromDoc(mergedDoc.routes, { laneIds: knownRouteLaneIds(mergedDoc, declaredIds) });
   for (const { purpose, field, structural } of routesResult.meta.issues) {
     if (structural || (purpose !== null && Object.hasOwn(draft.routes?.purposes ?? {}, purpose))
@@ -377,7 +418,9 @@ export function createDashboardPolicy({
         return failure(503, "unavailable");
       }
       if (!attempt.registry) return failure(503, "unavailable");
-      const { handle, routesResult } = validateCandidate(rawDoc, draft, attempt.lanesDoc);
+      const redact = createSecretRedactor().redactString;
+      const redactText = (value) => typeof value === "string" ? foldAbsolutePaths(redactSecretShapes(redact(value))) : null;
+      const { handle, routesResult } = validateCandidate(rawDoc, draft, attempt.lanesDoc, redactText);
       const computed = await calculate(handle, routesResult);
       return {
         ok: true, preview: computed.preview, issues: [...computed.view.issues, ...routesResult.issues].map(computed.text),
@@ -410,7 +453,9 @@ export function createDashboardPolicy({
       checkIgnore(0);
       const attempt = await readAttempt(rawDoc);
       if (!attempt.registry) throw new PolicyValidation("registry", "原注册表结构无效");
-      const { mergedDoc } = validateCandidate(rawDoc, draft, attempt.lanesDoc);
+      const redact = createSecretRedactor().redactString;
+      const redactText = (value) => typeof value === "string" ? foldAbsolutePaths(redactSecretShapes(redact(value))) : null;
+      const { mergedDoc } = validateCandidate(rawDoc, draft, attempt.lanesDoc, redactText);
       const backupPath = writeBackupExclusive(registryPath, stamp, raw, {
         onCandidate: (_path, index) => { if (index > 0) checkIgnore(index); },
       });

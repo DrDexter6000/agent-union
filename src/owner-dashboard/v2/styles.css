@@ -2494,6 +2494,17 @@ html[data-policy="open"] .detailcol[hidden] { display: none; }
 .policy-status-ok { color: var(--ok); }
 .policy-status-bad { color: var(--bad); }
 .policy-status .btn { margin-left: 12px; }
+.policy-issues {
+  margin: 12px 0;
+  padding: 10px 12px;
+  border: 1.5px solid var(--warn);
+  background: var(--surf);
+  color: var(--warn);
+  font-size: 12.5px;
+}
+.policy-issues-title { margin: 0 0 6px; font-weight: 600; }
+.policy-issues-list { margin: 0; padding-left: 18px; }
+.policy-issues-list li { margin: 2px 0; }
 .policy-paused-jump { height: 32px; min-height: 32px; margin: 12px 0 0; padding: 0 10px; color: var(--warn); font-size: 12.5px; }
 
 .policy-purposes {
@@ -2635,6 +2646,7 @@ html[data-policy="open"] .detailcol[hidden] { display: none; }
   border-bottom: 1px solid var(--line);
 }
 .policy-lane-setting:last-child { border-bottom: 0; }
+.policy-lane-error { grid-column: 1 / -1; }
 .policy-setting-control { display: inline-flex; align-items: center; gap: 6px; }
 .policy-setting-label { color: var(--mute); font-size: 12px; }
 .policy-switch { position: relative; width: 36px; height: 20px; border: 1.5px solid var(--line2); background: var(--surf); }

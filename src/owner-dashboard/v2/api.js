@@ -339,7 +339,7 @@ async function policyWrite(method, path, payload) {
   } catch {
     return { ok: false, reason: "network" };
   }
-  const got = await call(method, path, "application/json", body, timedSignal(null), true);
+  const got = await call(method, path, "application/json", body, timedSignal(null, method === "PUT" ? 30_000 : REQUEST_TIMEOUT_MS), true);
   if (got.ok) {
     try {
       return { ok: true, body: await got.response.json() };

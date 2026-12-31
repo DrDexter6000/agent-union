@@ -9,6 +9,7 @@ import { readFileSync } from "node:fs";
 import * as policy from "../../src/owner-dashboard/v2/policy.js";
 import { getPolicy, previewPolicy, savePolicy } from "../../src/owner-dashboard/v2/api.js";
 import { STRINGS } from "../../src/owner-dashboard/v2/i18n.js";
+import { ESCALATE_WHEN_VALUES, ROUTE_PURPOSES } from "../../src/registry.js";
 
 class FakeText {
   constructor(text) { this.nodeType = 3; this.textContent = text; this.parent = null; }
@@ -464,10 +465,13 @@ test("regression: text inputs keep focus keys, ignore IME composing input until 
   assert.ok(noteInput);
   assert.ok(byFk(root, "hold:sol"));
   assert.ok(byFk(root, "route-note:0"));
+  for (const fn of noteInput.listeners.get("compositionstart") ?? []) fn({});
+  assert.equal(renderPolicyView(root, { ...vm, preview: { purposes: {} } }, "zh", actions), false, "preview arrival during IME composition does not tear down inputs");
   for (const fn of noteInput.listeners.get("input") ?? []) fn({ isComposing: true, target: { value: "fa" } });
   assert.equal(actions.calls.length, 0, "IME composing input waits for compositionend");
   for (const fn of noteInput.listeners.get("compositionend") ?? []) fn({ target: { value: "发版终审" } });
   assert.deepEqual(actions.calls.at(-1), ["setEscalateNote", "worker", "image", "发版终审"]);
+  assert.equal(renderPolicyView(root, { ...vm, preview: { purposes: {} } }, "zh", actions), true, "redraw resumes after compositionend");
   const criteria = region();
   renderPolicyCriteriaDialog(criteria, { criteria: { purpose: "worker", lane: "image" }, body: vm.body }, "zh", actions);
   assert.equal(byTag(criteria, "dialog")[0].getAttribute("closedby"), "any");
@@ -475,4 +479,51 @@ test("regression: text inputs keep focus keys, ignore IME composing input until 
   renderPolicyLeaveDialog(leave, { ...vm, dirty: true, confirmBack: true, saving: true }, "zh", actions);
   assert.equal(byTag(leave, "dialog")[0].getAttribute("closedby"), "closerequest");
   assert.ok(byClass(leave, "policy-save-return")[0].hasAttribute("disabled"));
+});
+
+test("audit regressions: diff-only save payload, grouped second-lane lock, saving disables write controls, issues banner, EN colon, and SSOT parity", () => {
+  assert.deepEqual([...policy.POLICY_PURPOSES].sort(), [...ROUTE_PURPOSES].sort());
+  assert.deepEqual(policy.ESCALATE_CONDITIONS, ESCALATE_WHEN_VALUES);
+
+  // 1. Diff-only save omits untouched routes, notes, and lanePolicy fields.
+  const baseline = policy.createPolicyDraft(bodyFixture());
+  const hiddenOnly = policy.setLaneHidden(baseline, "sol", true);
+  assert.deepEqual(policy.buildSavePayload(hiddenOnly, "c".repeat(64), baseline), {
+    expectedVersion: "c".repeat(64),
+    lanePolicy: { sol: { hideOnDashboard: true } },
+  });
+
+  // 2. Empty lanes table keeps unconfigured purposes valid; broken configured empty order fails instead of fabricating a lane.
+  const emptyBody = { ...bodyFixture(), lanes: [], policy: { routes: { purposes: { worker: route([]) }, notes: [] }, lanePolicy: {} } };
+  const brokenDraft = policy.createPolicyDraft(emptyBody);
+  assert.deepEqual(brokenDraft.routes.purposes.worker.order, []);
+  assert.deepEqual(brokenDraft.routes.purposes.image.order, []);
+  const errs = policy.validatePolicyDraft(brokenDraft);
+  assert.deepEqual(errs, [{ purpose: "worker", field: "order" }]);
+
+  // 3. Grouped first cell with lock on second lane reflects that lane and cycles it without overwriting to cell[0].
+  const actions = actionRecorder();
+  const body = bodyFixture();
+  body.policy.routes.purposes.worker.lock = { lane: "astra", level: "until-exhausted" };
+  body.issues = ["route fallback warning"];
+  const vm = viewFixture({ body, draft: policy.createPolicyDraft(body), baseline: policy.createPolicyDraft(body), saving: false });
+  const root = region();
+  renderPolicyView(root, vm, "en", actions);
+  const lock = byClass(root, "policy-lock")[0];
+  assert.equal(lock.getAttribute("aria-label"), STRINGS.en["policy.lock.exhausted"]);
+  lock.click();
+  assert.deepEqual(actions.calls.at(-1), ["cycleRegularLock", "worker", "astra"]);
+  assert.equal(byClass(root, "policy-issues").length, 1);
+  assert.match(byClass(root, "policy-issues")[0].textContent, /route fallback warning/);
+
+  // 4. Write controls disable while saving === true; EN leave dialog uses ASCII colon.
+  const savingRoot = region();
+  renderPolicyView(savingRoot, { ...vm, saving: true, advancedOpen: true }, "en", actions);
+  for (const node of find(savingRoot, (item) => item.getAttribute("data-write") === "true")) {
+    assert.ok(node.hasAttribute("disabled"), `saving disables ${node.getAttribute("data-fk") ?? node.tag}`);
+  }
+  const leaveEn = region();
+  renderPolicyLeaveDialog(leaveEn, { ...vm, draft: policy.cycleRegularLock(vm.draft, "worker", "astra"), dirty: true, confirmBack: true }, "en", actions);
+  assert.match(leaveEn.textContent, /Coding \(worker\): Lock changed/);
+  assert.equal(leaveEn.textContent.includes("："), false);
 });

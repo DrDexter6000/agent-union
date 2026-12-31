@@ -11,8 +11,10 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 const laneMap = (body) => Object.fromEntries((body?.lanes ?? []).map((lane) => [lane.id, lane]));
 const brandsOf = (body) => Object.fromEntries((body?.lanes ?? []).map((lane) => [lane.id, lane.brand]).filter(([, brand]) => typeof brand === "string"));
 const writableOf = (vm) => vm.body?.writable === true;
-const write = (vm, fk) => ({ "data-write": "true", "data-fk": fk, disabled: !writableOf(vm) });
+const editableOf = (vm) => writableOf(vm) && vm.saving !== true;
+const write = (vm, fk) => ({ "data-write": "true", "data-fk": fk, disabled: !editableOf(vm) });
 const purposeName = (lang, purpose, short = false) => t(lang, `policy.purpose.${purpose}${short ? ".short" : ""}`);
+let imeComposing = false;
 
 function menuNodes(vm, lang, actions, theme) {
   return h("div", { class: "menu policy-menu" },
@@ -97,11 +99,13 @@ function costBadge(cost) {
 
 function textInputHandlers(onCommit) {
   return {
+    compositionstart: () => { imeComposing = true; },
     input: (event) => {
-      if (event.isComposing === true) return;
+      if (event.isComposing === true || imeComposing) return;
       onCommit(event.target.value);
     },
     compositionend: (event) => {
+      imeComposing = false;
       onCommit(event.target.value);
     },
   };
@@ -123,7 +127,8 @@ function regularStatus(vm, purpose, lang) {
 
 function fieldError(vm, purpose, field, lane = null, index = null) {
   return (vm.errors ?? []).find((error) => error.purpose === purpose && error.field === field
-    && (lane === null || error.lane === lane) && (index === null || error.index === index));
+    && (lane === null || error.lane === undefined || error.lane === lane)
+    && (index === null || error.index === undefined || error.index === index));
 }
 
 function errorText(lang, field) {
@@ -140,36 +145,40 @@ function regularPool(vm, purpose, lang, actions, lanes, brands) {
   const used = new Set(route.order.flat());
   const available = vm.body.lanes.map((lane) => lane.id).filter((id) => !used.has(id));
   const picker = h("select", {
-    class: "policy-add-select", ...write(vm, `regular:select:${purpose}`), disabled: !writableOf(vm) || available.length === 0,
+    class: "policy-add-select", ...write(vm, `regular:select:${purpose}`), disabled: !editableOf(vm) || available.length === 0,
     "aria-label": t(lang, "policy.addRegular"),
   }, available.map((id) => h("option", { value: id, text: id })));
   return h("section", { class: "policy-pool" },
     h("div", { class: "policy-section-head" },
       h("h3", { text: t(lang, "policy.regular.title") }),
       h("span", { class: "policy-section-state", text: regularStatus(vm, purpose, lang) })),
-    h("div", { class: "policy-regular-list" }, route.order.map((cell, index) => h("div", { class: "policy-regular-row" },
-      h("span", { class: "policy-index", text: String(index + 1).padStart(2, "0") }),
-      laneCell(cell, lanes, brands, lang),
-      h("span", { class: "policy-row-actions" },
-        index === 0 ? lockButton(vm, purpose, cell[0], lang, actions) : null,
-        h("button", {
-          type: "button", class: "policy-square", ...write(vm, `up:${purpose}:${index}`), disabled: !writableOf(vm) || index === 0,
-          "aria-label": t(lang, "policy.up"), title: t(lang, "policy.up"), text: "↑",
-          on: { click: () => actions.moveRegularCell(purpose, index, -1) },
-        }),
-        h("button", {
-          type: "button", class: "policy-square", ...write(vm, `down:${purpose}:${index}`), disabled: !writableOf(vm) || index === route.order.length - 1,
-          "aria-label": t(lang, "policy.down"), title: t(lang, "policy.down"), text: "↓",
-          on: { click: () => actions.moveRegularCell(purpose, index, 1) },
-        }),
-        h("button", {
-          type: "button", class: "policy-square", ...write(vm, `remove:${purpose}:${index}`), disabled: !writableOf(vm) || route.order.length === 1,
-          "aria-label": t(lang, "policy.remove"), title: t(lang, "policy.remove"), text: "×",
-          on: { click: () => actions.removeRegularCell(purpose, index) },
-        }))))),
+    h("div", { class: "policy-regular-list" }, route.order.map((cell, index) => {
+      const lockTarget = index === 0 && route.lock !== null && cell.includes(route.lock.lane) ? route.lock.lane : cell[0];
+      return h("div", { class: "policy-regular-row" },
+        h("span", { class: "policy-index", text: String(index + 1).padStart(2, "0") }),
+        laneCell(cell, lanes, brands, lang),
+        h("span", { class: "policy-row-actions" },
+          index === 0 ? lockButton(vm, purpose, lockTarget, lang, actions) : null,
+          h("button", {
+            type: "button", class: "policy-square", ...write(vm, `up:${purpose}:${index}`), disabled: !editableOf(vm) || index === 0,
+            "aria-label": t(lang, "policy.up"), title: t(lang, "policy.up"), text: "↑",
+            on: { click: () => actions.moveRegularCell(purpose, index, -1) },
+          }),
+          h("button", {
+            type: "button", class: "policy-square", ...write(vm, `down:${purpose}:${index}`), disabled: !editableOf(vm) || index === route.order.length - 1,
+            "aria-label": t(lang, "policy.down"), title: t(lang, "policy.down"), text: "↓",
+            on: { click: () => actions.moveRegularCell(purpose, index, 1) },
+          }),
+          h("button", {
+            type: "button", class: "policy-square", ...write(vm, `remove:${purpose}:${index}`), disabled: !editableOf(vm) || route.order.length === 1,
+            "aria-label": t(lang, "policy.remove"), title: t(lang, "policy.remove"), text: "×",
+            on: { click: () => actions.removeRegularCell(purpose, index) },
+          })));
+    })),
     fieldError(vm, purpose, "order") ? h("p", { class: "policy-error", text: errorText(lang, "order") }) : null,
+    fieldError(vm, purpose, "lock") ? h("p", { class: "policy-error", text: errorText(lang, "lock") }) : null,
     h("div", { class: "policy-add-row" }, picker, h("button", {
-      type: "button", class: "btn", ...write(vm, `add:${purpose}`), disabled: !writableOf(vm) || available.length === 0,
+      type: "button", class: "btn", ...write(vm, `add:${purpose}`), disabled: !editableOf(vm) || available.length === 0,
       text: t(lang, "policy.addRegular"), on: { click: () => actions.addRegularLane(purpose, picker.value || available[0]) },
     })));
 }
@@ -221,7 +230,7 @@ function escalatePool(vm, purpose, lang, actions, lanes, brands) {
   const used = new Set(route.escalate.map((rule) => rule.lane));
   const available = vm.body.lanes.map((lane) => lane.id).filter((id) => !used.has(id));
   const picker = h("select", {
-    class: "policy-add-select", ...write(vm, `escalate:select:${purpose}`), disabled: !writableOf(vm) || available.length === 0,
+    class: "policy-add-select", ...write(vm, `escalate:select:${purpose}`), disabled: !editableOf(vm) || available.length === 0,
     "aria-label": t(lang, "policy.addEscalate"),
   }, available.map((id) => h("option", { value: id, text: id })));
   return h("section", { class: "policy-pool" },
@@ -229,8 +238,9 @@ function escalatePool(vm, purpose, lang, actions, lanes, brands) {
       h("h3", { text: t(lang, "policy.escalate.title") }),
       h("span", { class: "policy-section-state", text: t(lang, "policy.escalate.hint") })),
     route.escalate.map((rule) => escalateRule(vm, purpose, rule, lang, actions, lanes, brands)),
+    fieldError(vm, purpose, "escalate") ? h("p", { class: "policy-error", text: errorText(lang, "escalate") }) : null,
     h("div", { class: "policy-add-row" }, picker, h("button", {
-      type: "button", class: "btn", ...write(vm, `escalate:add:${purpose}`), disabled: !writableOf(vm) || available.length === 0,
+      type: "button", class: "btn", ...write(vm, `escalate:add:${purpose}`), disabled: !editableOf(vm) || available.length === 0,
       text: t(lang, "policy.addEscalate"), on: { click: () => actions.addEscalateLane(purpose, picker.value || available[0]) },
     })));
 }
@@ -278,8 +288,10 @@ function laneSettings(vm, lang, actions, brands) {
           }),
           h("span", { class: "policy-setting-control" },
             h("span", { class: "policy-setting-label", text: t(lang, "policy.hide") }),
-            switchButton(vm, `hidden:${lane.id}`, entry.hideOnDashboard, t(lang, "policy.hide"), () => actions.setLaneHidden(lane.id, !entry.hideOnDashboard))));
-      }))));
+            switchButton(vm, `hidden:${lane.id}`, entry.hideOnDashboard, t(lang, "policy.hide"), () => actions.setLaneHidden(lane.id, !entry.hideOnDashboard))),
+          fieldError(vm, null, "dispatchHold", lane.id) ? h("p", { class: "policy-error policy-lane-error", text: errorText(lang, "dispatchHold") }) : null);
+      }))),
+    fieldError(vm, null, "lanePolicy") ? h("p", { class: "policy-error", text: errorText(lang, "lanePolicy") }) : null);
 }
 
 function fallbackSettings(vm, purpose, lang, actions) {
@@ -314,7 +326,7 @@ function notesSettings(vm, lang, actions) {
       }),
       fieldError(vm, null, "notes", null, index) ? h("p", { class: "policy-error", text: errorText(lang, "notes") }) : null)),
     h("button", {
-      type: "button", class: "btn", ...write(vm, "note:add"), disabled: !writableOf(vm) || vm.draft.routes.notes.length >= 5,
+      type: "button", class: "btn", ...write(vm, "note:add"), disabled: !editableOf(vm) || vm.draft.routes.notes.length >= 5,
       text: t(lang, "policy.notes.add"), on: { click: () => actions.addRouteNote() },
     }));
 }
@@ -340,7 +352,17 @@ function statusNode(vm, lang, actions) {
   return h("p", { class: "policy-status policy-status-bad", role: "alert", text: t(lang, vm.status.kind === "previewFailed" ? "policy.previewFailed" : "policy.saveFailed") });
 }
 
+function issuesNode(vm, lang) {
+  const issues = Array.isArray(vm.body?.issues) ? vm.body.issues.filter((item) => typeof item === "string" && item.trim() !== "") : [];
+  if (issues.length === 0) return null;
+  return h("div", { class: "policy-issues", role: "status" },
+    h("p", { class: "policy-issues-title", text: t(lang, "policy.issues", { n: issues.length }) }),
+    h("ul", { class: "policy-issues-list" }, issues.map((issue) => h("li", { text: issue }))));
+}
+
 export function renderPolicyView(root, vm, lang, actions) {
+  if (vm.loading === true || vm.body === null) imeComposing = false;
+  if (imeComposing) return false;
   const active = document.activeElement;
   const keepSelection = active !== null && active !== undefined && root.contains(active)
     && typeof active.getAttribute === "function" && active.getAttribute("data-fk") !== null
@@ -362,6 +384,7 @@ export function renderPolicyView(root, vm, lang, actions) {
     return [h("div", { class: writableOf(vm) ? "policy-shell" : "policy-shell policy-readonly-mode" },
       !writableOf(vm) ? h("p", { class: "policy-readonly", role: "status", text: t(lang, "policy.readonly") }) : null,
       statusNode(vm, lang, actions),
+      issuesNode(vm, lang),
       paused > 0 ? h("button", {
         type: "button", class: "btn policy-paused-jump", "data-fk": "paused:jump", text: t(lang, "policy.paused", { n: paused }),
         on: { click: () => actions.openAdvanced() },
@@ -403,7 +426,7 @@ function diffNodes(vm, lang) {
   return summarizePolicyDiff(vm.baseline, vm.draft).map((entry) => {
     if (entry.purpose !== null) {
       const fields = entry.changes.map((field) => t(lang, `policy.diff.${field}`)).join(t(lang, "policy.diff.join"));
-      return h("li", { text: `${purposeName(lang, entry.purpose)}：${fields}` });
+      return h("li", { text: `${purposeName(lang, entry.purpose)}${t(lang, "policy.diff.colon")}${fields}` });
     }
     return h("li", { text: entry.changes.map((change) => {
       const [field, count] = change.split(":");
