@@ -337,7 +337,9 @@ export function createDashboardPolicy({
     const { rows, view, registryAgents, nowMs, quotaStates, preview, text } = await calculate(handle, routesResult);
     const hidden = handle.dashboardHiddenLanes();
     const lanes = rows.map((row) => {
-      const brand = brandFor(registryAgents[row.id]);
+      const brand = brandFor(registryAgents[row.id] ?? {
+        id: row.id, backend: row.backend, model: { id: row.modelId, providerID: row.providerID },
+      });
       const dispatchHold = text(row.dispatchHold);
       const { state, brief, leftPct, reason } = quotaStates[row.id];
       return {
