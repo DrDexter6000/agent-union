@@ -71,7 +71,12 @@ worker 不带你的个人技能、插件与连接器，你自己的 harness 配�
 
 ```jsonc
 "routes": { // 派工路线：用途 worker、frontend-design、image、plan-review、delivery-review
-  "worker": { "order": ["glm-flash", ["deepseek-flash", "kimi"]], "mode": "first", "escalate": ["sonnet"] }, // 数组=同组；mode first|rotate；可加 fallback
+  "worker": {
+    "order": ["glm-flash", ["deepseek-flash", "kimi"]], // 数组=同组；mode first|rotate；可加 fallback
+    "mode": "first",
+    "lock": { "lane": "glm-flash", "level": "until-tight" }, // 可选：首格主力锁 until-tight（至紧张让位）| until-exhausted（强锁直用至耗尽）
+    "escalate": [{ "lane": "sonnet", "when": ["surplus", "complex", "note"], "note": "自定义启用说明（≤100字）" }] // 兼容旧字符串写法；when 必选 ≥1 项（满足任一项即启用）
+  },
   "notes": ["选车道准则，至多 5 句、每句 ≤200 字"]
 },
 "lanePolicy": {
@@ -83,7 +88,7 @@ worker 不带你的个人技能、插件与连接器，你自己的 harness 配�
 }
 ```
 
-都可不写（没启用的车道也能写）。`routes` 就是潮汐派工的路线，驱动 `wao lanes`、预检 `lanePlan` 与派发/会审核对（见[派发](dispatch.md)、[会审](consult.md)）；`escalate` 里的车道额度富余（带重置时刻的订阅：最长那档（周或月）的 剩余额度% ÷ 剩余时间% > 1.2；任一周、月档 < 0.8 或剩不到 5%，或 5 小时额度剩不到 20%，算紧张）时自动进候选、排最前，进入候选的富余加码席免理由，非富余的加码席无论单派还是会审都须带 `--why` 才放行；候选都紧张时取剩得最多的，会审名单标“紧张，剩 X%”；`lanePolicy` 不进派发解析/运行记录，`dispatchHold`/`use` 在 `wao lanes`、`lead_preflight` 里提示，CLI 派发时 `dispatchHold` 另打一行；会审写了该用途路线时，暂停的席位要 `--why` 才放行。旧键 `ownerRules` 与 `lanePolicy` 的 `costTier`、`ratings`、`ratedAgainst` 已退役：不生效，`wao registry validate` 提示可删。认证跳过 `dispatchHold` 车道；看板读额度两者都跳过：`hideOnDashboard` 车道照常可派，车道页无卡；历史页「按订阅」的 WAO token 小计不含它（同一订阅全藏时整行不列），「按车道」「按项目」照常算它。写错只作废那一处，`wao registry validate` 指出位置；写进 `laneOverrides` 整表报错。
+都可不写（没启用的车道也能写）；本机浏览器也可在看板右上角 `··· → 派工设定` 可视化编辑并即时预览（边界见[维护](maintenance.md)「Owner 只读看板」）。`routes` 就是潮汐派工的路线，驱动 `wao lanes`、预检 `lanePlan` 与派发/会审核对（见[派发](dispatch.md)、[会审](consult.md)）；`lock` 仅可绑定首格车道：`until-tight` 在额度紧张、高峰、暂停或用尽时自动让位，`until-exhausted` 仅在暂停或用尽时让位；`escalate` 支持旧字符串写法（等价 `["surplus","complex"]`）与结构化规则（`when` 任一项满足即启用：`surplus` 额度富余时自动提前且免理由；`complex` 对应疑难/关键标尺；`note` 由 Lead 语义判断，非富余加码仍须带 `--why` 放行）。富余/紧张判定（带重置时刻的订阅：最长那档（周或月）的 剩余额度% ÷ 剩余时间% > 1.2 算富余；任一周、月档 < 0.8 或剩不到 5%，或 5 小时额度剩不到 20%，算紧张）；候选都紧张时取剩得最多的，会审名单标“紧张，剩 X%”。`lanePolicy` 不进派发解析/运行记录，`dispatchHold`/`use` 在 `wao lanes`、`lead_preflight` 里提示，CLI 派发时 `dispatchHold` 另打一行；会审写了该用途路线时，暂停的席位要 `--why` 才放行。旧键 `ownerRules` 与 `lanePolicy` 的 `costTier`、`ratings`、`ratedAgainst` 已退役：不生效，`wao registry validate` 提示可删。认证跳过 `dispatchHold` 车道；看板读额度两者都跳过：`hideOnDashboard` 车道照常可派，车道页无卡；历史页「按订阅」的 WAO token 小计不含它（同一订阅全藏时整行不列），「按车道」「按项目」照常算它。写错只作废那一处，`wao registry validate` 指出位置；写进 `laneOverrides` 整表报错。
 
 ### 车道画像的维护
 

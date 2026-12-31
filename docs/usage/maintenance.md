@@ -95,9 +95,9 @@ au dashboard --port 8123 [--run-dir DIR]            # 固定端口 / 自定义 r
 - 状态放在 `%LOCALAPPDATA%\wao\dashboard\`（Linux、macOS 为 `~/.wao-machine/dashboard/`），按运行目录分目录且仅当前用户可访问，核对不过即拒。
 - 同机暴露：本机其他账户与沙箱程序可经 `127.0.0.1` 无口令读取看板；不可信网络请用 `--local-only`。旧版（v0.12.0 之前）前台看板无实例记录，直接关窗口即可。`/` 与 `/index.html` 302 到 `/v2/`；`runs dashboard --web` 已退役。
 
-看板三页：车道、项目、历史，中英文；详情的动态页签经 `/api/worker/stream` 实时推送（断连退回 5 秒轮询），运行中另展示当前动作（`liveAction`）。看板每 10 分钟读各家额度（共用池合并；`dispatchHold`/`hideOnDashboard` 不读）。
+看板三页：车道、项目、历史，中英文；详情的动态页签经 `/api/worker/stream` 实时推送（断连退回 5 秒轮询），运行中另展示当前动作（`liveAction`）。看板每 10 分钟读各家额度（共用池合并；`dispatchHold`/`hideOnDashboard` 不读）。右上角 `··· → 派工设定` 提供 `routes` 与 `lanePolicy` 的声明式配置与真引擎预览（`GET /api/policy`、`POST /api/policy/preview`，字段语义见[车道](lanes.md)「Owner 的个人设定：潮汐派工（Tide Routing）路线与车道政策」）。
 
-安全边界：本机 loopback 免密、局域网走口令/`POST /api/auth` + 10 分钟一次性扫码票据（`--local-only` 仅监听 `127.0.0.1`）；所有请求校验 Host、数据接口校验 `Sec-Fetch-Site`、严格 CSP/no-store/nosniff/no-referrer/无 CORS；页面与接口零工作区写操作（不 stop/retry/continue/repackage/decide，不写 transcript/worktree/配置）。动态文本先脱敏、清控制字符、限长，不暴露工作树外路径。分层合同见[架构](../02-architecture.md) §1 可观测性条。
+安全边界：本机 loopback 免密、局域网走口令/`POST /api/auth` + 10 分钟一次性扫码票据（`--local-only` 仅监听 `127.0.0.1`）；所有请求校验 Host、数据接口校验 `Sec-Fetch-Site`、严格 CSP/no-store/nosniff/no-referrer/无 CORS；所有运行控制仍严格只读（不 stop/retry/continue/repackage/decide，不写 transcript/worktree）。唯一写入口 `PUT /api/policy` 严格限于本机 loopback（局域网一律 `writable:false` 且 `PUT` 403 只读），仅接受声明式白名单字段（绝不触碰 `agents.*`/`command`/`args`/`env`/`laneOverrides`），写盘前走锁、sha256 乐观并发、无损 JSON 校验、`.gitignore` 侧车核验、`.bak-*` 备份与原子替换。动态文本先脱敏、清控制字符、限长，不暴露工作树外路径。分层合同见[架构](../02-architecture.md) §1 可观测性条。
 
 ## worktree 清理失败（Permission denied）
 
