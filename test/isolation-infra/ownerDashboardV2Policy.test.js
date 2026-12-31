@@ -71,7 +71,7 @@ const { renderPolicyView, renderPolicyTopbar, renderPolicyLeaveDialog, renderPol
 const PURPOSES = ["worker", "frontend-design", "image", "plan-review", "delivery-review"];
 const route = (order, extra = {}) => ({ mode: "first", order, lock: null, escalateRules: [], fallback: null, ...extra });
 const lane = (id, extra = {}) => ({
-  id, brand: "codex", modelId: `model-${id}`, cost: null, quotaPool: "main", peak: false,
+  id, brand: "codex", modelId: `model-${id}`, cost: null, quotaPool: "main", peak: null,
   held: false, dispatchHold: null, hideOnDashboard: false,
   quota: { state: "ok", brief: "80% left", leftPct: 80, reason: null }, ...extra,
 });
@@ -115,6 +115,7 @@ function actionRecorder() {
     "removeEscalateLane", "toggleEscalateWhen", "setEscalateNote", "openCriteria", "toggleAdvanced",
     "setLaneHeld", "setLaneReason", "setLaneGroupHeld", "setLaneHidden", "setFallback", "addRouteNote",
     "setRouteNote", "removeRouteNote", "continueEditing", "discardPolicy", "saveAndClose", "closeCriteria",
+    "reloadPolicy",
   ];
   return { calls, ...Object.fromEntries(names.map((name) => [name, (...args) => calls.push([name, ...args])])) };
 }
@@ -412,4 +413,65 @@ test("policy CSS keeps the 28px lock controls, five fixed columns, zero radius a
   assert.match(css, /\.policy-purposes\s*\{[^}]*grid-template-columns:\s*repeat\(5,\s*minmax\(0,\s*1fr\)\)/s);
   assert.match(css, /\.policy-regular-row\s*\{[^}]*grid-template-columns:\s*26px\s+minmax\(0,\s*1fr\)\s+112px/s);
   assert.match(css, /html\[data-policy="open"\]/);
+});
+
+test("regression: private agents outside policy.lanePolicy are kept out of lanePolicy payloads and advanced switches", () => {
+  const body = bodyFixture();
+  body.lanes.push(lane("private-lane"));
+  const draft = policy.createPolicyDraft(body);
+  assert.equal(Object.hasOwn(draft.lanePolicy, "private-lane"), false);
+  const payload = policy.buildPreviewPayload(draft);
+  assert.equal(Object.hasOwn(payload.lanePolicy, "private-lane"), false);
+  const root = region();
+  renderPolicyView(root, viewFixture({ body, draft, baseline: policy.clonePolicyDraft(draft), advancedOpen: true }), "zh", actionRecorder());
+  assert.equal(byFk(root, "held:private-lane"), undefined);
+  assert.ok(byFk(root, "held:sol"));
+});
+
+test("regression: 409 conflict reload button invokes actions.reloadPolicy, peak object renders badge, and long cost text condenses to multiplier", () => {
+  const actions = actionRecorder();
+  const body = bodyFixture();
+  body.lanes = body.lanes.map((item) => item.id === "sol"
+    ? { ...item, peak: { state: "peak", until: "2026-12-31T10:00:00Z", untilLocal: "18:00" } }
+    : item.id === "image"
+      ? { ...item, cost: "codex 订阅额度（高耗加码档，API 价为 sol 的 4 倍）。API 价每百万 token 输入 $8" }
+      : item.id === "astra"
+        ? { ...item, cost: "codex 订阅额度，触顶后到点恢复；API 价每百万 token 输入 $2" }
+        : item);
+  const draft = policy.addEscalateLane(policy.createPolicyDraft(body), "worker", "astra");
+  const root = region();
+  renderPolicyView(root, viewFixture({ body, draft, baseline: policy.clonePolicyDraft(draft), status: { kind: "conflict", reason: "conflict" } }), "zh", actions);
+  const reload = byFk(root, "policy:reload");
+  assert.ok(reload);
+  reload.click();
+  assert.deepEqual(actions.calls.at(-1), ["reloadPolicy"]);
+  assert.match(byClass(root, "policy-quota")[0].textContent, /高峰/);
+  const costs = byClass(root, "policy-cost");
+  assert.equal(costs.length, 1);
+  assert.equal(costs[0].textContent, "4×");
+  assert.match(costs[0].getAttribute("title"), /API 价为 sol 的 4 倍/);
+});
+
+test("regression: text inputs keep focus keys, ignore IME composing input until compositionend, and previewing flag avoids redundant redraws", () => {
+  const actions = actionRecorder();
+  const vm = viewFixture({ advancedOpen: true });
+  vm.draft = policy.toggleEscalateWhen(vm.draft, "worker", "image", "note", true);
+  const root = region();
+  assert.equal(renderPolicyView(root, vm, "zh", actions), true);
+  assert.equal(renderPolicyView(root, { ...vm, previewing: true }, "zh", actions), false, "previewing toggle does not tear down inputs");
+  const noteInput = byFk(root, "note:worker:image");
+  assert.ok(noteInput);
+  assert.ok(byFk(root, "hold:sol"));
+  assert.ok(byFk(root, "route-note:0"));
+  for (const fn of noteInput.listeners.get("input") ?? []) fn({ isComposing: true, target: { value: "fa" } });
+  assert.equal(actions.calls.length, 0, "IME composing input waits for compositionend");
+  for (const fn of noteInput.listeners.get("compositionend") ?? []) fn({ target: { value: "发版终审" } });
+  assert.deepEqual(actions.calls.at(-1), ["setEscalateNote", "worker", "image", "发版终审"]);
+  const criteria = region();
+  renderPolicyCriteriaDialog(criteria, { criteria: { purpose: "worker", lane: "image" }, body: vm.body }, "zh", actions);
+  assert.equal(byTag(criteria, "dialog")[0].getAttribute("closedby"), "any");
+  const leave = region();
+  renderPolicyLeaveDialog(leave, { ...vm, dirty: true, confirmBack: true, saving: true }, "zh", actions);
+  assert.equal(byTag(leave, "dialog")[0].getAttribute("closedby"), "closerequest");
+  assert.ok(byClass(leave, "policy-save-return")[0].hasAttribute("disabled"));
 });

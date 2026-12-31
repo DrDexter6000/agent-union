@@ -2463,6 +2463,7 @@ html[data-policy="open"] .detailcol,
 html[data-policy="open"] .detailcol[hidden] { display: none; }
 
 .policy-top { gap: 12px; }
+.policy-shell { width: 100%; max-width: 880px; margin: 0 auto; }
 .policy-top-space { flex: 1; }
 .policy-title { font: 600 18px/28px var(--font); letter-spacing: -0.02em; }
 .policy-back { flex: none; }
@@ -2540,19 +2541,22 @@ html[data-policy="open"] .detailcol[hidden] { display: none; }
 .policy-lane-meta { display: inline-flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; }
 .policy-lane-meta .lane-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .policy-quota, .policy-model, .policy-hint, .policy-description { color: var(--mute); font-size: 12px; }
+.policy-quota { flex: none; white-space: nowrap; }
 .policy-row-actions { display: flex; justify-content: flex-end; gap: 0; width: 112px; }
 .policy-square, .policy-lock {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex: none;
   width: 28px;
   height: 28px;
+  padding: 0;
+  line-height: 1;
   border: 1px solid var(--line2);
   background: var(--surf);
   color: var(--fg);
 }
 .policy-lock {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
   width: 28px;
   height: 28px;
 }
@@ -2573,7 +2577,7 @@ html[data-policy="open"] .detailcol[hidden] { display: none; }
 }
 .policy-escalate-card { margin-top: 8px; padding: 10px; border: 1.5px solid var(--line2); background: var(--surf); }
 .policy-escalate-head { justify-content: space-between; }
-.policy-cost { flex: none; padding: 1px 5px; border: 1px solid var(--accent-line); color: var(--accent); font-size: 11px; }
+.policy-cost { flex: none; padding: 1px 5px; border: 1px solid var(--accent-line); color: var(--accent); font-family: var(--mono); font-size: 11px; white-space: nowrap; }
 .policy-when-list { margin-top: 8px; }
 .policy-when-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; min-height: 36px; border-top: 1px solid var(--line); }
 .policy-check-wrap { display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -2631,7 +2635,13 @@ html[data-policy="open"] .detailcol[hidden] { display: none; }
   background: var(--surf);
   color: var(--fg);
 }
-.policy-dialog::backdrop { background: var(--scrim); }
+dialog.policy-dialog:modal { overscroll-behavior: contain; }
+dialog.policy-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: var(--scrim);
+  backdrop-filter: blur(2px);
+}
 .policy-dialog h2 { margin: 0 0 8px; font: 600 18px/26px var(--font); }
 .policy-diff-list, .policy-criteria-list { padding-left: 22px; }
 .policy-diff-list li, .policy-criteria-list li { margin: 6px 0; }

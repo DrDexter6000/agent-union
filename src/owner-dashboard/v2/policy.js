@@ -41,17 +41,23 @@ export function createPolicyDraft(body) {
   const source = asObject(body);
   const lanes = Array.isArray(source.lanes) ? source.lanes.filter((lane) => lane !== null && typeof lane === "object" && typeof lane.id === "string") : [];
   const laneIds = lanes.map((lane) => lane.id);
-  const routes = asObject(asObject(source.policy).routes);
+  const policyObj = asObject(source.policy);
+  const routes = asObject(policyObj.routes);
   const purposes = asObject(routes.purposes);
-  const lanePolicySource = asObject(asObject(source.policy).lanePolicy);
+  const hasLanePolicy = Object.hasOwn(policyObj, "lanePolicy")
+    && policyObj.lanePolicy !== null && typeof policyObj.lanePolicy === "object" && !Array.isArray(policyObj.lanePolicy);
+  const lanePolicySource = hasLanePolicy ? policyObj.lanePolicy : {};
+  const laneById = Object.fromEntries(lanes.map((lane) => [lane.id, lane]));
+  const policyLaneIds = hasLanePolicy ? Object.keys(lanePolicySource) : laneIds;
   return {
     routes: {
       purposes: Object.fromEntries(POLICY_PURPOSES.map((purpose) => [purpose, routeOf(purposes[purpose], laneIds, Object.hasOwn(purposes, purpose))])),
       notes: Array.isArray(routes.notes) ? routes.notes.filter((note) => typeof note === "string") : [],
     },
-    lanePolicy: Object.fromEntries(lanes.map((lane) => {
-      const prior = asObject(lanePolicySource[lane.id]);
-      return [lane.id, {
+    lanePolicy: Object.fromEntries(policyLaneIds.map((id) => {
+      const lane = laneById[id] ?? {};
+      const prior = asObject(lanePolicySource[id]);
+      return [id, {
         held: prior.held === true || lane.held === true,
         dispatchHold: typeof prior.dispatchHold === "string" ? prior.dispatchHold : asText(lane.dispatchHold),
         hideOnDashboard: prior.hideOnDashboard === true || lane.hideOnDashboard === true,

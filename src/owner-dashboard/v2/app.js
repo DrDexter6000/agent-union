@@ -1318,7 +1318,13 @@ async function boot() {
       }
       return;
     }
-    if (state.policy.open) return;
+    if (state.policy.open) {
+      if (event.key === "Escape" && state.menu) {
+        event.preventDefault();
+        actions.toggleMenu(false);
+      }
+      return;
+    }
     if (state.ui.dd !== null) {
       // A menu is open: Esc closes just the menu, and the arrow keys walk its items (workersview), not the list.
       if (event.key === "Escape") {

@@ -82,8 +82,29 @@ function laneQuota(lane, lang) {
   if (typeof lane.quota?.leftPct === "number") pieces.push(`${Math.round(lane.quota.leftPct)}%`);
   else if (typeof lane.quota?.brief === "string") pieces.push(lane.quota.brief);
   if (lane.held === true) pieces.push(t(lang, "policy.held"));
-  if (lane.peak === true) pieces.push(t(lang, "policy.peak"));
+  if (lane.peak?.state === "peak") pieces.push(t(lang, "policy.peak"));
   return pieces.length === 0 ? null : h("span", { class: "policy-quota", text: pieces.join(" · ") });
+}
+
+function costBadge(cost) {
+  if (typeof cost !== "string") return null;
+  const trimmed = cost.trim();
+  if (trimmed === "") return null;
+  const mult = /(?<![A-Za-z0-9])(\d+(?:\.\d+)?)\s*(?:倍|×|x(?![A-Za-z]))/i.exec(trimmed);
+  if (mult !== null) return `${mult[1]}×`;
+  return trimmed.length <= 12 ? trimmed : null;
+}
+
+function textInputHandlers(onCommit) {
+  return {
+    input: (event) => {
+      if (event.isComposing === true) return;
+      onCommit(event.target.value);
+    },
+    compositionend: (event) => {
+      onCommit(event.target.value);
+    },
+  };
 }
 
 function laneCell(ids, lanes, brands, lang) {
@@ -119,7 +140,7 @@ function regularPool(vm, purpose, lang, actions, lanes, brands) {
   const used = new Set(route.order.flat());
   const available = vm.body.lanes.map((lane) => lane.id).filter((id) => !used.has(id));
   const picker = h("select", {
-    class: "policy-add-select", ...write(vm, null), disabled: !writableOf(vm) || available.length === 0,
+    class: "policy-add-select", ...write(vm, `regular:select:${purpose}`), disabled: !writableOf(vm) || available.length === 0,
     "aria-label": t(lang, "policy.addRegular"),
   }, available.map((id) => h("option", { value: id, text: id })));
   return h("section", { class: "policy-pool" },
@@ -153,22 +174,18 @@ function regularPool(vm, purpose, lang, actions, lanes, brands) {
     })));
 }
 
-function enterSave(actions) {
-  return (event) => {
-    if (event.key !== "Enter") return;
-    event.preventDefault();
-    if (!event.isComposing) actions.savePolicy();
-  };
-}
-
 function escalateRule(vm, purpose, rule, lang, actions, lanes, brands) {
   const labels = { surplus: "policy.when.surplus", complex: "policy.when.complex", note: "policy.when.note" };
   const whenError = fieldError(vm, purpose, "escalate.when", rule.lane);
   const noteError = fieldError(vm, purpose, "escalate.note", rule.lane);
   const cost = lanes[rule.lane]?.cost;
+  const badge = costBadge(cost);
   return h("article", { class: "policy-escalate-card" },
     h("div", { class: "policy-escalate-head" },
-      h("span", { class: "policy-lane-meta" }, laneNameNode(rule.lane, brands), cost ? h("span", { class: "policy-cost", text: cost }) : null, laneQuota(lanes[rule.lane], lang)),
+      h("span", { class: "policy-lane-meta" },
+        laneNameNode(rule.lane, brands),
+        badge !== null ? h("span", { class: "policy-cost", title: cost, text: badge }) : null,
+        laneQuota(lanes[rule.lane], lang)),
       h("button", {
         type: "button", class: "policy-square", ...write(vm, `escalate:remove:${purpose}:${rule.lane}`),
         "aria-label": t(lang, "policy.remove"), title: t(lang, "policy.remove"), text: "×",
@@ -179,7 +196,8 @@ function escalateRule(vm, purpose, rule, lang, actions, lanes, brands) {
       return h("div", { class: "policy-when-row" },
         h("span", { class: "policy-check-wrap" },
           h("input", {
-            id, type: "checkbox", class: "policy-when", checked: rule.when.includes(condition), ...write(vm, null),
+            id, type: "checkbox", class: "policy-when", checked: rule.when.includes(condition),
+            ...write(vm, `when:${purpose}:${rule.lane}:${condition}`),
             "data-lane": rule.lane, "data-when": condition,
             on: { change: (event) => actions.toggleEscalateWhen(purpose, rule.lane, condition, event.target.checked === true) },
           }),
@@ -190,9 +208,10 @@ function escalateRule(vm, purpose, rule, lang, actions, lanes, brands) {
         }) : condition === "note" ? h("span", { class: "policy-count", text: `${rule.note.length}/100` }) : h("span", { class: "policy-hint", text: t(lang, "policy.noReason") }));
     })),
     rule.when.includes("note") ? h("input", {
-      type: "text", class: "policy-note-input", value: rule.note, maxlength: "100", ...write(vm, null),
+      type: "text", class: "policy-note-input", value: rule.note, maxlength: "100",
+      ...write(vm, `note:${purpose}:${rule.lane}`),
       "aria-label": t(lang, "policy.when.note"),
-      on: { input: (event) => actions.setEscalateNote(purpose, rule.lane, event.target.value), keydown: enterSave(actions) },
+      on: textInputHandlers((value) => actions.setEscalateNote(purpose, rule.lane, value)),
     }) : null,
     whenError || noteError ? h("p", { class: "policy-error", text: errorText(lang, whenError ? "escalate.when" : "escalate.note") }) : null);
 }
@@ -202,7 +221,7 @@ function escalatePool(vm, purpose, lang, actions, lanes, brands) {
   const used = new Set(route.escalate.map((rule) => rule.lane));
   const available = vm.body.lanes.map((lane) => lane.id).filter((id) => !used.has(id));
   const picker = h("select", {
-    class: "policy-add-select", ...write(vm, null), disabled: !writableOf(vm) || available.length === 0,
+    class: "policy-add-select", ...write(vm, `escalate:select:${purpose}`), disabled: !writableOf(vm) || available.length === 0,
     "aria-label": t(lang, "policy.addEscalate"),
   }, available.map((id) => h("option", { value: id, text: id })));
   return h("section", { class: "policy-pool" },
@@ -226,6 +245,7 @@ function switchButton(vm, fk, pressed, label, action) {
 function laneSettings(vm, lang, actions, brands) {
   const groups = new Map();
   for (const lane of vm.body.lanes) {
+    if (!Object.hasOwn(vm.draft.lanePolicy, lane.id)) continue;
     const key = lane.brand ?? lane.quotaPool ?? "other";
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(lane);
@@ -251,9 +271,10 @@ function laneSettings(vm, lang, actions, brands) {
             h("span", { class: "policy-setting-label", text: t(lang, "policy.pause") }),
             switchButton(vm, `held:${lane.id}`, entry.held, t(lang, "policy.pause"), () => actions.setLaneHeld(lane.id, !entry.held))),
           h("input", {
-            type: "text", class: "policy-hold-input", value: entry.dispatchHold ?? "", maxlength: "200", ...write(vm, null),
+            type: "text", class: "policy-hold-input", value: entry.dispatchHold ?? "", maxlength: "200",
+            ...write(vm, `hold:${lane.id}`),
             placeholder: t(lang, "policy.holdPlaceholder"), "aria-label": t(lang, "policy.holdPlaceholder"),
-            on: { input: (event) => actions.setLaneReason(lane.id, event.target.value), keydown: enterSave(actions) },
+            on: textInputHandlers((value) => actions.setLaneReason(lane.id, value)),
           }),
           h("span", { class: "policy-setting-control" },
             h("span", { class: "policy-setting-label", text: t(lang, "policy.hide") }),
@@ -267,7 +288,7 @@ function fallbackSettings(vm, purpose, lang, actions) {
     h("h3", { text: t(lang, "policy.fallback.title") }),
     h("p", { class: "policy-description", text: t(lang, "policy.fallback.description") }),
     h("select", {
-      class: "policy-fallback-select", ...write(vm, null), "aria-label": t(lang, "policy.fallback.title"),
+      class: "policy-fallback-select", ...write(vm, `fallback:${purpose}`), "aria-label": t(lang, "policy.fallback.title"),
       on: { change: (event) => actions.setFallback(purpose, event.target.value || null) },
     },
       h("option", { value: "", selected: route.fallback === null, text: t(lang, "policy.fallback.none") }),
@@ -282,9 +303,9 @@ function notesSettings(vm, lang, actions) {
     h("h3", { text: t(lang, "policy.notes.title") }),
     vm.draft.routes.notes.map((note, index) => h("div", { class: "policy-route-note" },
       h("textarea", {
-        class: "policy-route-input", maxlength: "200", ...write(vm, null),
+        class: "policy-route-input", maxlength: "200", ...write(vm, `route-note:${index}`),
         "aria-label": t(lang, "policy.notes.title"),
-        on: { input: (event) => actions.setRouteNote(index, event.target.value) },
+        on: textInputHandlers((value) => actions.setRouteNote(index, value)),
       }, note),
       h("span", { class: "policy-count", text: `${note.length}/200` }),
       h("button", {
@@ -308,7 +329,7 @@ function advanced(vm, lang, actions, brands) {
       laneSettings(vm, lang, actions, brands), fallbackSettings(vm, vm.selected, lang, actions), notesSettings(vm, lang, actions)) : null);
 }
 
-function statusNode(vm, lang) {
+function statusNode(vm, lang, actions) {
   if (vm.status === null || vm.status === undefined) return null;
   if (vm.status.kind === "saved") return h("p", { class: "policy-status policy-status-ok", role: "status", text: t(lang, "policy.saved", { name: vm.status.backupFile }) });
   if (vm.status.kind === "conflict") return h("div", { class: "policy-status policy-status-bad", role: "alert" },
@@ -320,17 +341,27 @@ function statusNode(vm, lang) {
 }
 
 export function renderPolicyView(root, vm, lang, actions) {
-  return mount(root, JSON.stringify([vm, lang]), () => {
-    if (vm.loading === true || vm.body === null) return [h("p", { class: "policy-loading", text: t(lang, "state.loading") })];
-    if (vm.body.configured !== true) return [h("p", { class: "policy-loading", text: t(lang, "policy.unavailable") })];
+  const active = document.activeElement;
+  const keepSelection = active !== null && active !== undefined && root.contains(active)
+    && typeof active.getAttribute === "function" && active.getAttribute("data-fk") !== null
+    && typeof active.selectionStart === "number" && typeof active.selectionEnd === "number"
+    ? { fk: active.getAttribute("data-fk"), start: active.selectionStart, end: active.selectionEnd }
+    : null;
+  const signature = JSON.stringify([
+    vm.loading === true, vm.body, vm.draft, vm.selected, vm.preview, vm.errors,
+    vm.dirty === true, vm.advancedOpen === true, vm.saving === true, vm.status, lang,
+  ]);
+  const redrawn = mount(root, signature, () => {
+    if (vm.loading === true || vm.body === null) return [h("div", { class: "policy-shell" }, h("p", { class: "policy-loading", text: t(lang, "state.loading") }))];
+    if (vm.body.configured !== true) return [h("div", { class: "policy-shell" }, h("p", { class: "policy-loading", text: t(lang, "policy.unavailable") }))];
     const purpose = POLICY_PURPOSES.includes(vm.selected) ? vm.selected : POLICY_PURPOSES[0];
     const brands = brandsOf(vm.body);
     const lanes = laneMap(vm.body);
     const selectedPreview = vm.preview?.purposes?.[purpose] ?? null;
     const paused = Object.values(vm.draft.lanePolicy).filter((entry) => entry.held).length;
-    return [
+    return [h("div", { class: writableOf(vm) ? "policy-shell" : "policy-shell policy-readonly-mode" },
       !writableOf(vm) ? h("p", { class: "policy-readonly", role: "status", text: t(lang, "policy.readonly") }) : null,
-      statusNode(vm, lang),
+      statusNode(vm, lang, actions),
       paused > 0 ? h("button", {
         type: "button", class: "btn policy-paused-jump", "data-fk": "paused:jump", text: t(lang, "policy.paused", { n: paused }),
         on: { click: () => actions.openAdvanced() },
@@ -355,8 +386,17 @@ export function renderPolicyView(root, vm, lang, actions) {
         regularPool(vm, purpose, lang, actions, lanes, brands),
         escalatePool(vm, purpose, lang, actions, lanes, brands)),
       advanced(vm, lang, actions, brands),
-    ];
+    )];
   });
+  if (redrawn && keepSelection !== null) {
+    const restored = document.activeElement;
+    if (restored !== null && restored !== undefined && typeof restored.getAttribute === "function"
+      && restored.getAttribute("data-fk") === keepSelection.fk
+      && typeof restored.setSelectionRange === "function") {
+      try { restored.setSelectionRange(keepSelection.start, keepSelection.end); } catch { /* unsupported input type */ }
+    }
+  }
+  return redrawn;
 }
 
 function diffNodes(vm, lang) {
@@ -373,22 +413,24 @@ function diffNodes(vm, lang) {
 }
 
 export function renderPolicyLeaveDialog(root, vm, lang, actions) {
-  return mount(root, JSON.stringify([vm.confirmBack === true, vm.baseline, vm.draft, lang, vm.saving === true]), () => vm.confirmBack !== true ? [] : [
-    h("dialog", { class: "policy-dialog", open: true, "aria-labelledby": "policy-leave-title" },
+  const saving = vm.saving === true;
+  return mount(root, JSON.stringify([vm.confirmBack === true, vm.baseline, vm.draft, lang, saving]), () => vm.confirmBack !== true ? [] : [
+    h("dialog", { class: "policy-dialog", open: true, closedby: "closerequest", "aria-labelledby": "policy-leave-title" },
       h("h2", { id: "policy-leave-title", text: t(lang, "policy.unsavedTitle") }),
       h("p", { text: t(lang, "policy.unsavedNote") }),
       h("ul", { class: "policy-diff-list" }, diffNodes(vm, lang)),
       h("div", { class: "policy-dialog-actions" },
         h("button", {
-          type: "button", class: "btn policy-continue", autofocus: true, "data-fk": "leave:continue", text: t(lang, "policy.continue"),
+          type: "button", class: "btn policy-continue", autofocus: true, disabled: saving, "data-fk": "leave:continue", text: t(lang, "policy.continue"),
           on: { click: () => actions.continueEditing() },
         }),
         h("button", {
-          type: "button", class: "btn policy-discard", "data-fk": "leave:discard", text: t(lang, "policy.discard"),
+          type: "button", class: "btn policy-discard", disabled: saving, "data-fk": "leave:discard", text: t(lang, "policy.discard"),
           on: { click: () => actions.discardPolicy() },
         }),
         writableOf(vm) ? h("button", {
-          type: "button", class: "btn policy-save-return", "data-fk": "leave:save", text: t(lang, "policy.saveReturn"),
+          type: "button", class: "btn policy-save-return", disabled: saving, "data-fk": "leave:save",
+          text: t(lang, saving ? "policy.saving" : "policy.saveReturn"),
           on: { click: () => actions.saveAndClose() },
         }) : null)),
   ]);
@@ -397,7 +439,7 @@ export function renderPolicyLeaveDialog(root, vm, lang, actions) {
 export function renderPolicyCriteriaDialog(root, vm, lang, actions) {
   const open = vm.criteria !== null && vm.criteria !== undefined;
   return mount(root, JSON.stringify([open, vm.criteria, lang]), () => !open ? [] : [
-    h("dialog", { class: "policy-dialog policy-criteria-dialog", open: true, "aria-labelledby": "policy-criteria-title" },
+    h("dialog", { class: "policy-dialog policy-criteria-dialog", open: true, closedby: "any", "aria-labelledby": "policy-criteria-title" },
       h("h2", { id: "policy-criteria-title", text: t(lang, "policy.criteriaTitle") }),
       h("p", { class: "policy-description", text: `${purposeName(lang, vm.criteria.purpose)} · ${vm.criteria.lane}` }),
       h("ol", { class: "policy-criteria-list" },
