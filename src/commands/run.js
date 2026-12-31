@@ -34,7 +34,7 @@ import { renderRunSummary } from "../cliRunSummary.js";
 // （boundReportScope；commands → core 下向边，与 runs.js 既有 metrics import 同款）。
 import { boundReportScope } from "../metrics.js";
 import { parseOptions, loadPrompt, newRunManager, resolveIsolateFlag, resolveReadOnlyFlag, resolveInputFlag, lanesDocForCall, cliWaitOptions } from "./shared.js";
-import { resolveDispatchTarget, listRoleLibrary, laneDispatchHold, dispatchHoldAdvisoryLine } from "../dispatchResolution.js";
+import { resolveDispatchTarget, listRoleLibrary } from "../dispatchResolution.js";
 // 第 156 批：label（[车道] 任务名，TD-384）与 Owner 看板同一条脱敏链
 // （createSecretRedactor）。规则摘要与所选车道事实行已退出 stderr/JSON。
 import { buildDispatchLabel, appendLabelHint, isUsableLabel } from "../application/dispatchLabel.js";
@@ -483,14 +483,15 @@ export async function runCommand(args, config) {
   }
   // 第 346 批：--purpose 闭集门与 --why 形状门（都在任何副作用之前）。
   // --purpose 缺省推导见 resolveDispatchPurpose：带交付与普通派发都按 worker 算，
-  // 只读派发不核对；--why 是偏离路线时的坚持理由（脱敏+限长后进 run.started.route）。
+  // 只读派发不核对路线（暂停仍拦）；--why 是偏离路线时的理由（脱敏+限长后进
+  // run.started.route）。
   if (options.purpose !== undefined && (typeof options.purpose !== "string" || !WORKER_ROUTE_PURPOSES.includes(options.purpose))) {
     throw new Error(
       `--purpose must be one of the closed set: ${WORKER_ROUTE_PURPOSES.join(" | ")} — omit it to default by dispatch kind (worker; --read-only dispatches are not checked)`,
     );
   }
   if (options.why !== undefined && (typeof options.why !== "string" || options.why.trim().length === 0)) {
-    throw new Error("--why expects a non-empty reason text, e.g. --why \"用户指定\"");
+    throw new Error("--why expects a non-empty reason text, e.g. --why \"返工两轮未收敛\"");
   }
   if (options.routeNoRotation !== undefined && options.routeNoRotation !== true) {
     throw new Error("--route-no-rotation takes no value");
@@ -499,11 +500,8 @@ export async function runCommand(args, config) {
   // explicit × --background 具名拒绝（后台穿线）；--explain 只打印解析结果零
   // 副作用；错误=闭集码+received+完整合法全集+修正例。
   let resolvedTarget = null;
-  // TD-283：目标车道的 Owner 暂停派发说明——解析块内取（lanesDoc 已在作用域），
-  // 块外打印。--explain 在块内早退，不受影响。
-  let dispatchHoldLine = null;
-  // 第 346 批：解析所得车道键（路线核对与轮换记录的"所选车道"）。legacy-agent
-  // 裸键=车道键本身，与 dispatchHoldAdvisoryLine 的取法同一。
+  // 第 346 批：解析所得车道键（路线核对、暂停门禁与轮换记录的"所选车道"）。
+  // legacy-agent 裸键=车道键本身。
   let routeLaneId = null;
   const wantsLaneRole = options.lane !== undefined || options.role !== undefined;
   // 0045 W4d：别名派发也要经解析块（agentId 可能是车道别名）。原 A-1 顺序
@@ -623,12 +621,7 @@ export async function runCommand(args, config) {
       }
     }
     // legacy-agent：无注解可记，resolvedTarget 保持 null（行为与 W2 前一致）
-    // TD-283：按最终派发目标（解析所得 laneId，或裸键=车道键本身）取暂停说明。
-    // 暂停映射来自本次请求的注册表句柄（车道信息唯一合成入口）。目标不是带说明
-    // 的车道 → null（不打印）。仅提示，不改任何派发决策与退出码。
-    const holdLaneId = resolution.kind === "resolved" && typeof resolution.laneId === "string" ? resolution.laneId : agentId;
-    dispatchHoldLine = dispatchHoldAdvisoryLine(holdLaneId, laneDispatchHold(reg, holdLaneId));
-    routeLaneId = holdLaneId;
+    routeLaneId = resolution.kind === "resolved" && typeof resolution.laneId === "string" ? resolution.laneId : agentId;
   }
   // TD-103 Phase 3C-1: load and validate delivery spec before any side effects.
   // （已在解析块前提前加载 earlyDelivery——此处复用同一结果，不二次读盘。）
@@ -642,27 +635,25 @@ export async function runCommand(args, config) {
   const readOnly = resolveReadOnlyFlag(options);
   // 第 346 批：派发时按路线核对（CLI 与 MCP 同一个核对函数；拒派 = typed
   // LaneOffRouteError，在任何 fork/start 之前抛出，零副作用）。用途缺省：
-  // 带交付与普通派发都按 worker 算；只读派发不核对。核对行为本身不抛非拒派
-  // 错（preflightLanePlan 整段降级）；注入缝 checkDispatchRouteFn / 路线状态
-  // 路径 routeStatePath（测试绝不碰真实文件）。
-  const routePurposeInfo = resolveDispatchPurpose({ purposeFlag: options.purpose, readOnly });
-  const routePurpose = routePurposeInfo?.purpose ?? null;
-  let routeInfo = null;
-  if (routePurpose !== null) {
-    routeInfo = await (config?.checkDispatchRouteFn ?? checkWorkerDispatchRoute)({
-      purpose: routePurpose,
-      ...(routePurposeInfo.defaulted ? { purposeDefaulted: true } : {}),
-      lane: routeLaneId,
-      ...(typeof options.why === "string" && options.why.trim().length > 0 ? { why: options.why.trim() } : {}),
-      redactString: createSecretRedactor(process.env).redactString,
-      laneHandle: requestRegistry,
-      ...(lanesMergeDoc !== undefined ? { lanesDoc: lanesMergeDoc } : {}),
-      ...(config?.routeStatePath !== undefined ? { routeStatePath: config.routeStatePath } : {}),
-      ...(typeof config?.laneQuotaPeekFn === "function" ? { peekFn: config.laneQuotaPeekFn } : {}),
-      ...(config?.quotaSnapshotPath !== undefined ? { snapshotPath: config.quotaSnapshotPath } : {}),
-    });
-    if (routeInfo.line) console.error(`[wao] ${routeInfo.line}`);
-  }
+  // 带交付与普通派发都按 worker 算；只读派发不核对路线，只核暂停（purpose
+  // null）。核对行为本身不抛非拒派错（preflightLanePlan 整段降级）；注入缝
+  // checkDispatchRouteFn / 路线状态路径 routeStatePath（测试绝不碰真实文件）。
+  const routePurposeInfo = resolveDispatchPurpose({
+    purposeFlag: options.purpose, readOnly, hasDelivery: Boolean(delivery),
+  });
+  const routeInfo = await (config?.checkDispatchRouteFn ?? checkWorkerDispatchRoute)({
+    purpose: routePurposeInfo?.purpose ?? null,
+    ...(routePurposeInfo?.defaulted ? { purposeDefaulted: true } : {}),
+    lane: routeLaneId,
+    ...(typeof options.why === "string" && options.why.trim().length > 0 ? { why: options.why.trim() } : {}),
+    redactString: createSecretRedactor(process.env).redactString,
+    laneHandle: requestRegistry,
+    ...(lanesMergeDoc !== undefined ? { lanesDoc: lanesMergeDoc } : {}),
+    ...(config?.routeStatePath !== undefined ? { routeStatePath: config.routeStatePath } : {}),
+    ...(typeof config?.laneQuotaPeekFn === "function" ? { peekFn: config.laneQuotaPeekFn } : {}),
+    ...(config?.quotaSnapshotPath !== undefined ? { snapshotPath: config.quotaSnapshotPath } : {}),
+  });
+  if (routeInfo.line) console.error(`[wao] ${routeInfo.line}`);
 
   // ADR 0035 S3（fail-open advisory）：派发启动时向 Lead 报一行仓库资源存量
   // （注册 worktree 总数 + wao/run_* 分支总数，RAW 计数、无阈值）。计数走 git 子进程，失败/超时 → 该行完全省略，不报错、
@@ -675,9 +666,6 @@ export async function runCommand(args, config) {
     options.cwd ? resolve(options.cwd) : process.cwd(),
   );
   if (advisoryLine) console.error(advisoryLine);
-  // TD-283：目标车道带 Owner 暂停说明 → stderr 一行 advisory（dispatchResource-
-  // Advisory 同款纪律：只提示、不拦截、不改退出码、不污染 stdout 管道）。
-  if (dispatchHoldLine) console.error(dispatchHoldLine);
   // 决定 0066：派发发生在可识别的宿主会话里而该宿主未注册 WAO MCP 时，明确告知
   // Lead 自己走的是命令行通道（同为 fail-open advisory：stderr 一行，不阻塞）。
   const mcpHostAdvisory = renderMcpHostAdvisory({

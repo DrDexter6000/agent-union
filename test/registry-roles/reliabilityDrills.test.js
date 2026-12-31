@@ -365,3 +365,43 @@ test("runCli 给 run 派发补 --why 与 --route-no-rotation，调用方写了�
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+// ════ 8. 认证派发用去掉路线表的注册表副本 ════
+// 认证要逐条测尚未进 routes 的车道，生产门禁不开后门：runCli 把 --registry 换成
+// tmpDir 里只去掉顶层 routes 的副本（agents 与 lanePolicy 原样，暂停照拦）。
+
+test("runCli：注册表写了 routes → run 派发改用只去掉 routes 的副本；否则原样透传", () => {
+  const root = mkdtempSync(join(tmpdir(), "wao-drills-certreg-"));
+  try {
+    mkdirSync(join(root, "src"), { recursive: true });
+    writeFileSync(join(root, "src", "cli.js"), "process.stdout.write(JSON.stringify(process.argv.slice(2)));\n");
+    const doc = {
+      agents: { a: { backend: "claude-code", cwd: root } },
+      lanePolicy: { sol: { dispatchHold: "夹具：暂停" } },
+      routes: { worker: { order: ["a"], mode: "first" } },
+    };
+    const routed = join(root, "agents.json");
+    writeFileSync(routed, JSON.stringify(doc));
+    const plain = join(root, "plain.json");
+    writeFileSync(plain, JSON.stringify({ agents: doc.agents }));
+    const registryArgOf = (registry, args = ["run", "a", "--registry", registry]) => {
+      const drills = createDrills({
+        nodeBin: process.execPath, root, tmpDir: join(root, "tmp"),
+        waitTimeout: "1000", pollInterval: "10", registry,
+      });
+      const argv = JSON.parse(drills.runCli(args).stdout);
+      return argv[argv.indexOf("--registry") + 1];
+    };
+
+    const copy = registryArgOf(routed);
+    assert.equal(copy, join(root, "tmp", "wao-cert-registry.json"));
+    const { routes: _routes, ...rest } = doc;
+    assert.deepEqual(JSON.parse(readFileSync(copy, "utf8")), rest);
+    assert.deepEqual(JSON.parse(readFileSync(routed, "utf8")), doc, "原注册表不动");
+    assert.equal(registryArgOf(plain), plain);
+    assert.equal(registryArgOf(join(root, "missing.json")), join(root, "missing.json"));
+    assert.equal(registryArgOf(routed, ["runs", "list", "--registry", routed]), routed, "非 run 命令不换");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

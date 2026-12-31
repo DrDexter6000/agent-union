@@ -2723,7 +2723,11 @@ test("会审席位：按有无 reviewedRunId 把 plan_review / delivery_review �
           error: null,
           laneFacts: makeLaneFactsHandle(),
         },
-        readTranscriptFn: async () => { throw new Error("ENOENT stub"); },
+        // 被审 run 要读得出 run.started；席位转录照旧读不出。
+        readTranscriptFn: async (path) => {
+          if (String(path).includes("run_under_review")) return [{ type: "run.started", runId: "run_under_review" }];
+          throw new Error("ENOENT stub");
+        },
         writeFileFn: async () => {},
         mkdirFn: async () => {},
         renameFn: async () => {},

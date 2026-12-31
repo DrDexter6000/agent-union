@@ -33,7 +33,7 @@ function makeGitRepo(dir) {
   execSync("git add README.md && git commit -m i", { cwd: dir, stdio: "pipe" });
 }
 
-function writeRegistry(dir, ids) {
+function writeRegistry(dir, ids, { held = false } = {}) {
   const registryPath = join(dir, "agents.json");
   // 车道键走 laneOverrides（启用=本机差异）；其余键是自包含条目——夹具车道表
   // 的车道 id 出现在 agents 里会被合成器按 registry_migration_required 拒绝。
@@ -44,10 +44,9 @@ function writeRegistry(dir, ids) {
     if (laneIds.has(id)) laneOverrides[id] = { cwd: dir };
     else agents[id] = { backend: "claude-code", cwd: dir };
   }
-  // 275 批：夹具注册表带一条 lanePolicy 暂停说明（顺序测试用它；其他用例不受影响
-  // ——目标车道相同）。
+  // 275 批：按需带一条 lanePolicy 暂停说明（暂停车道会被拒派，只给要它的用例）。
   writeFileSync(registryPath, JSON.stringify({
-    lanePolicy: { "fixture-lane": { dispatchHold: "Owner 夹具暂停说明" } },
+    ...(held ? { lanePolicy: { "fixture-lane": { dispatchHold: "Owner 夹具暂停说明" } } } : {}),
     laneOverrides,
     agents,
   }), "utf8");
@@ -99,22 +98,22 @@ function baseConfig(dir, registryPath, over = {}) {
   };
 }
 
-test("347 CLI stderr：不再打印 Owner 规则/此刻/所选车道事实行；暂停说明行照旧；派发照常", async () => {
+test("347 CLI stderr：不再打印 Owner 规则/此刻/所选车道事实行；暂停车道经用户指定放行时留豁免行", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-347-cli-err-"));
   try {
     makeGitRepo(dir);
-    const registryPath = writeRegistry(dir, ["fixture-lane"]);
+    const registryPath = writeRegistry(dir, ["fixture-lane"], { held: true });
     const capture = { spawned: 0 };
     const cfg = baseConfig(dir, registryPath, {
       backendFor: () => fakeBackendFactory(capture),
     });
     const { stderr } = await withCapturedConsole(async () => {
-      await runCommand(["fixture-lane", "--prompt", "# 夹具任务\n正文"], cfg);
+      await runCommand(["fixture-lane", "--prompt", "# 夹具任务\n正文", "--why", "用户指定：本轮点名"], cfg);
     });
     assert.ok(!stderr.some((l) => l.includes("Owner 规则")), "不再打印 Owner 规则指针行");
     assert.ok(!stderr.some((l) => l.includes("此刻（北京时间")), "不再打印此刻高峰行");
     assert.ok(!stderr.some((l) => l.includes("所选车道事实")), "不再打印所选车道事实行");
-    assert.ok(stderr.some((l) => l.includes("dispatchHold=")), "暂停说明行照旧打印");
+    assert.ok(stderr.some((l) => l.includes("用户指定豁免（暂停）") && l.includes("Owner 夹具暂停说明")), "豁免行带暂停说明");
     assert.equal(capture.spawned, 1, "派发照常完成");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

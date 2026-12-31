@@ -1578,6 +1578,8 @@ test("349 wao lanes 一屏：会审两用途列多席候选（candidates，含�
     writeFileSync(lanesPath, JSON.stringify(lanesDoc), "utf8");
     const agentsPath = join(env2.dir, "agents.json");
     const agentsDoc = JSON.parse(readFileSync(agentsPath, "utf8"));
+    // 在本机启用这两条超长车道（未接线车道不参与挑选）。
+    for (const id of [longA, longB]) agentsDoc.laneOverrides[id] = { ...agentsDoc.laneOverrides.sol };
     agentsDoc.routes = {
       worker: { order: [[longA], [longB]], mode: "first", escalate: [longA, longB] },
     };

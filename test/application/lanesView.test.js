@@ -249,7 +249,8 @@ test("buildLanesView：dispatchHold=私有层 lanePolicy 事实（与接线状�
   const plain = buildLanesView(baseInputs());
   assert.equal(plain.lanes[0].dispatchHold, null, "无说明 → null");
   assert.ok(plain.sourceNotes.dispatchHold, "头部来源注记在场");
-  assert.ok(plain.sourceNotes.dispatchHold.includes("不拦截"), "注记明示只告知不拦截");
+  assert.ok(plain.sourceNotes.dispatchHold.includes("拦截新派发"), "注记明示新派发按它拦截");
+  assert.ok(plain.sourceNotes.dispatchHold.includes("用户明文指定"), "注记点名唯一豁免");
   assert.ok(plain.sourceNotes.dispatchHold.includes("lanePolicy"), "注记点名来源是私有注册表 lanePolicy");
 });
 

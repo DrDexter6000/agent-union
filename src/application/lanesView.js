@@ -176,7 +176,7 @@ export function buildLanesView({ handle = null, lanesDoc = null, traitsResult = 
       //（人读面与 --json 同源；未接线/无效/非 kimiHome 车道=null）。
       readyTokenFile: wiredForAxes ? (readyMap.get(id)?.requiresTokenFile ?? null) : null,
       // TD-283：私有注册表 lanePolicy 里的 Owner 暂停派发说明（与接线状态无关；
-      // 无该字段=null）。只告知不拦截。
+      // 无该字段=null）。新派发按它拦截（routeCheck）。
       dispatchHold: laneRow.dispatchHold ?? null,
       ...(laneRow.use ? { use: laneRow.use } : {}),
     });
@@ -223,7 +223,7 @@ export function buildLanesView({ handle = null, lanesDoc = null, traitsResult = 
     sourceNotes: {
       certification: "认证=reliability 台账简表口径（不比较 effort，非当前执行画像适用性结论）；无匹配记录的原因未区分：无记录/身份不匹配/台账缺失或不可读",
       readyState: "就绪=环境探测（口径同 wao onboarding；未接线/条目无效=跳过探测）",
-      dispatchHold: "暂停说明=私有注册表 lanePolicy 的 dispatchHold（Owner 原话；只告知不拦截，派发决定权在 Lead）",
+      dispatchHold: "暂停说明=私有注册表 lanePolicy 的 dispatchHold（Owner 原话；拦截新派发，仅当轮用户明文指定可豁免）",
     },
   };
 }
@@ -247,10 +247,12 @@ const UNTRACKED_QUOTA = Object.freeze({
  * @param {object} input.view        buildLanesView() 的产物（本模块自己的投影）
  * @param {object} [input.quotaStates] 车道 id → computeQuotaState 的结果（quotaState.js）
  * @param {number} input.nowMs       此刻（纯函数：时钟由参数给）
- * @returns {Map<string, object>} 车道 id → { id, family, held, peak, quota }
+ * @returns {Map<string, object>} 车道 id → { id, family, held, wired, peak, quota }
  */
 export function routeLaneRows({ view, quotaStates = {}, nowMs } = {}) {
   const rows = new Map();
+  // 接线态缺席（合成视图）按已接线算。
+  const wiredOf = (row) => row.wiring === undefined || row.wiring === "wired";
   for (const row of Array.isArray(view?.lanes) ? view.lanes : []) {
     const traits = row.traits ?? null;
     const peak = traits != null && traits.peak !== undefined ? peakNowAt(traits.peak, nowMs) : null;
@@ -258,6 +260,7 @@ export function routeLaneRows({ view, quotaStates = {}, nowMs } = {}) {
       id: row.id,
       family: row.family ?? null,
       held: row.dispatchHold != null,
+      wired: wiredOf(row),
       peak,
       quota: quotaStates[row.id] ?? UNTRACKED_QUOTA,
     });
@@ -268,6 +271,7 @@ export function routeLaneRows({ view, quotaStates = {}, nowMs } = {}) {
       id: row.id,
       family: laneFamilyLabelOfAxes({ backend: row.backend ?? null, modelId: row.modelId ?? null }),
       held: false, // 私有车道不在 lanePolicy 的暂停映射里（dispatchHolds 只收车道表的车道）
+      wired: wiredOf(row),
       peak: null, // 没有画像=没有高峰声明：永远不在高峰
       quota: quotaStates[row.id] ?? UNTRACKED_QUOTA,
     });

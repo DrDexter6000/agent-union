@@ -147,16 +147,40 @@ export function createDrills(deps) {
   }
   const { nodeBin, root, tmpDir, waitTimeout, pollInterval, registry, transcriptDir } = deps;
 
+  // 认证要逐条测尚未进 routes 的车道，而路线核对对池外车道不认普通理由：派发用
+  // 一份只去掉顶层 routes 的注册表副本（agents 与 lanePolicy 原样保留——暂停照
+  // 拦）。读不出或没写 routes → 原样透传。
+  let certRegistryPath = null;
+  function certificationRegistry(path) {
+    let doc;
+    try {
+      doc = JSON.parse(readFileSync(path, "utf8"));
+    } catch {
+      return path;
+    }
+    if (doc === null || typeof doc !== "object" || doc.routes === undefined) return path;
+    if (certRegistryPath === null || !existsSync(certRegistryPath)) {
+      const { routes: _routes, ...rest } = doc;
+      mkdirSync(tmpDir, { recursive: true });
+      certRegistryPath = join(tmpDir, "wao-cert-registry.json");
+      writeFileSync(certRegistryPath, JSON.stringify(rest, null, 2));
+    }
+    return certRegistryPath;
+  }
+
   function runCli(cmdArgs, options = {}) {
-    // 认证要逐条车道派发：私有注册表写了派工路线（routes）时，不在此刻首选格的
-    // 车道会被路线核对拒派（lane_off_route）。派发一律带一句理由，走核对的放行
-    // 口子（理由照常进 run.started.route）；同时带 --route-no-rotation，认证派发
-    // 照常核对路线但不推进派工轮换。调用方自己写了的都不重复。
+    // 派发带 --route-no-rotation（认证派发不推进派工轮换）与一句理由（照常进
+    // run.started.route；它不是用户指定，暂停车道照样拒派）。调用方自己写了的
+    // 都不重复。
     if (cmdArgs[0] === "run") {
       cmdArgs = [...cmdArgs,
         ...(!cmdArgs.includes("--why") ? ["--why", RELIABILITY_ROUTE_WHY] : []),
         ...(!cmdArgs.includes("--route-no-rotation") ? ["--route-no-rotation"] : []),
       ];
+      const at = cmdArgs.indexOf("--registry");
+      if (at !== -1 && cmdArgs[at + 1] === registry) {
+        cmdArgs = cmdArgs.with(at + 1, certificationRegistry(registry));
+      }
     }
     // 用 spawnSync 而非 execFileSync：execFileSync 在 Windows 上退出时会清理整个进程树，
     // 连 detached background runner（run --background 路径）都被回收，stop drill 拿不到 transcript。

@@ -5,8 +5,9 @@
 // 断言对应任务书：
 //   - 席位不在 order/escalate → 拒派 lane_off_route，**任何席位派出之前**抛出
 //     （dispatchFn 零调用、零组记录）；
-//   - 带 routeWhy（CLI --why / MCP why）：照派，组记录与结果带 route 事实，
-//     受理后逐席位按顺序记轮换（临时路线状态文件）；
+//   - 带 routeWhy（CLI --why / MCP why）：池内偏离照派，组记录与结果带 route 事实；
+//     池外席位只认"用户指定："开头的理由，且不记轮换；
+//   - --reviewed-run 指向的运行读不出 run.started → 具名拒绝、零席位派出；
 //   - 被审 run（delivery-review）的作者族系取 run.started 身份事实（读不出=
 //     未知不拦；族系核对本身在 routeCheck 单测钉）；
 //   - 用途推导：--reviewed-run → delivery-review，否则 plan-review；
@@ -155,16 +156,24 @@ test("在 order 内照派：结果与组记录带 route 事实（ok），受理�
   } finally { h.cleanup(); }
 });
 
-test("routeWhy（--why）：偏离照派 off_route_why，理由（脱敏后）进记录与派发事实", async () => {
+test("routeWhy 用户指定：池外席位照派 off_route_why、不记轮换；普通理由拒派且零席位派出", async () => {
   const h = await makeHarness();
+  const seats = [{ agentId: "rev-1" }, { agentId: "exp-z" }];
   try {
-    const result = await runConsult({ ...h.base, routeWhy: "用户指定", seats: [{ agentId: "rev-1" }, { agentId: "exp-z" }] });
+    await assert.rejects(
+      () => runConsult({ ...h.base, routeWhy: "确有理由", seats }),
+      (error) => error.name === "LaneOffRouteError" && error.blockKind === "out_of_pool",
+    );
+    assert.equal(h.calls.length, 0);
+    const why = "用户指定：本轮点名 exp-z";
+    const result = await runConsult({ ...h.base, routeWhy: why, seats });
     assert.deepEqual(result.route, {
-      verdict: "off_route_why", purpose: "plan-review", expected: ["rev-1", "rev-2"], why: "用户指定",
+      verdict: "off_route_why", purpose: "plan-review", expected: ["rev-1", "rev-2"], why,
     });
     assert.equal(result.record.route.verdict, "off_route_why");
     assert.equal(h.calls[1].routeFact.verdict, "off_route_why");
-    assert.equal(h.calls[1].routeFact.why, "用户指定");
+    assert.equal(h.calls[1].routeFact.why, why);
+    assert.ok(!existsSync(h.routeStatePath), "豁免不记轮换");
   } finally { h.cleanup(); }
 });
 
@@ -192,15 +201,34 @@ test("席位紧张：advisorySink 与结果 routeNotes 带一行额度提醒，�
 
 // ── 用途推导与作者族系（delivery-review） ────────────────────────────────────
 
-test("带 --reviewed-run → delivery-review；作者族系取被审 run.started 身份事实（读不出不拦）", async () => {
-  const h = await makeHarness();
+test("带 --reviewed-run → delivery-review；作者族系取被审 run.started 身份事实（没带身份不拦）", async () => {
+  const h = await makeHarness({ reviewedEvents: authorEvents({}) });
   try {
-    // 被审 run 的转录读不出 → 作者族系未知 → 不拦（照派），verdict=unsure。
+    // 被审 run 的 run.started 没有身份事实 → 作者族系未知 → 不拦（照派），verdict=unsure。
     const result = await runConsult({ ...h.base, reviewedRunId: "run_author_x" });
     assert.equal(result.route.verdict, "unsure", "族系未知 = 没核全（不拦但不是 ok）");
     assert.equal(result.record.route.purpose, "delivery-review");
     assert.equal(h.calls[0].taskType, "delivery_review", "用途推导与 taskType 同源");
   } finally { h.cleanup(); }
+});
+
+test("--reviewed-run 指向的运行读不出 run.started → 具名拒绝，零席位派出、零组记录", async () => {
+  for (const reviewedEvents of [
+    undefined, // 转录读不出
+    [],
+    [{ type: "run.started", runId: "run_other", backend: "claude-code" }],
+  ]) {
+    const h = await makeHarness({ reviewedEvents });
+    try {
+      await assert.rejects(
+        () => runConsult({ ...h.base, reviewedRunId: "run_author_x" }),
+        (error) => error.name === "ReviewedRunNotFoundError" && error.reasonCode === "reviewed_run_not_found",
+      );
+      assert.equal(h.calls.length, 0);
+      assert.ok(!existsSync(h.base.consultsDir), "零组记录");
+      assert.ok(!existsSync(h.routeStatePath));
+    } finally { h.cleanup(); }
+  }
 });
 
 test("路线表在场但该用途没写 → skipped：无行、无事实、不记轮换，照常扇出", async () => {
@@ -350,8 +378,8 @@ test("重读（rerenderConsultFromRecord）：记录里的 verdict=ok 事实回�
     });
     assert.equal(rerendered.route, "ok", "verdict ok 的记录事实重读为字符串 \"ok\"（与创建回执一致）");
 
-    // unsure 记录 → 回放为对象（回执看得出没核全）。作者转录读不出 → 族系未知 → unsure。
-    const unsure = await makeHarness();
+    // unsure 记录 → 回放为对象（回执看得出没核全）。作者没带身份事实 → 族系未知 → unsure。
+    const unsure = await makeHarness({ reviewedEvents: authorEvents({}) });
     try {
       const result = await runConsult({ ...unsure.base, reviewedRunId: "run_author_x" });
       assert.equal(result.route.verdict, "unsure");

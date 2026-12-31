@@ -10,9 +10,11 @@
 //   - 带 --why：照派，run.started.route.why 在场（原文脱敏后）；
 //   - escalate 车道要 --why；
 //   - --read-only 不核对；没写路线表完全不变（无 route 键/无行/无轮换文件）；
-//   - 路线表写坏：照派 + stderr 一行"路线不可用，未核对"、route.verdict=unchecked；
+//   - 路线表写坏（允许池无法确定）：拒派、零副作用；
+//   - 池外车道普通 --why 拒派；"用户指定："照派且不记轮换；
 //   - --purpose 闭集外具名拒绝；
-//   - 后台派发：routeFact 穿线 dispatchRun，受理后记轮换。
+//   - 后台派发：routeFact 穿线 dispatchRun，受理后记轮换；
+//   - CLI retry 同样过暂停与池外门禁（拒派零 spawn；用户指定放行）。
 //
 // 夹具与 dispatchHold.test.js 同款：车道表/路线表走 tmpdir 注册表文件（私有层
 // routes 键），额度借读注入空读数（全部 untracked=可用），backend 全注入——零
@@ -28,6 +30,7 @@ import { execSync } from "node:child_process";
 
 import { readRegistry, readRegistryAttempt } from "../../src/registry.js";
 import { runCommand } from "../../src/commands/run.js";
+import { retryCommand } from "../../src/commands/lifecycle.js";
 import { resolveTranscriptPath } from "../../src/projectBuckets.js";
 import { readTranscript, JsonlTranscript } from "../../src/transcript.js";
 import { LANE_OFF_ROUTE_CODE } from "../../src/application/routeCheck.js";
@@ -98,7 +101,7 @@ function fakeBackendFactory(capture) {
   };
 }
 
-async function makeEnv({ routes = ROUTES_RAW } = {}) {
+async function makeEnv({ routes = ROUTES_RAW, holds = null } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "wao-routegate-"));
   makeGitRepo(dir);
   const registryPath = join(dir, "agents.json");
@@ -107,6 +110,7 @@ async function makeEnv({ routes = ROUTES_RAW } = {}) {
   writeFileSync(registryPath, JSON.stringify({
     laneOverrides,
     ...(routes ? { routes } : {}),
+    ...(holds ? { lanePolicy: holds } : {}),
   }), "utf8");
   const routeStatePath = join(dir, "route-state.json");
   const capture = { spawned: 0 };
@@ -273,18 +277,39 @@ test("没写路线表：完全不变——无 route 键、无行、偏离车道�
   } finally { h.cleanup(); }
 });
 
-test("路线表写坏：照派 + stderr 恰一行「路线不可用，未核对」、route.verdict=unchecked", async () => {
+test("路线表写坏：允许池无法确定 → 拒派，零副作用、不记轮换", async () => {
   const h = await makeEnv({ routes: { worker: { order: "not-a-cell" } } });
   try {
+    await assert.rejects(
+      () => runCommand(["glm-a", "--prompt", "t", "--format", "json"], h.cfg),
+      (error) => {
+        assert.equal(error.name, "LaneOffRouteError");
+        assert.equal(error.blockKind, "route_invalid");
+        assert.ok(error.message.includes("wao registry validate"), error.message);
+        return true;
+      },
+    );
+    assert.equal(h.capture.spawned, 0);
+    assert.ok(!existsSync(h.routeStatePath));
+  } finally { h.cleanup(); }
+});
+
+test("池外车道：普通 --why 拒派；--why 用户指定：… 照派 off_route_why、不记轮换", async () => {
+  const h = await makeEnv({ routes: { worker: { order: [["glm-a"]], mode: "first", escalate: [] } } });
+  try {
+    await assert.rejects(
+      () => runCommand(["exp-z", "--prompt", "t", "--why", "确有理由"], h.cfg),
+      (error) => error.blockKind === "out_of_pool" && error.hardBlock === true,
+    );
+    assert.equal(h.capture.spawned, 0);
     const { stdout, stderr } = await withCapturedConsole(async () => {
-      await runCommand(["glm-a", "--prompt", "t", "--format", "json"], h.cfg);
+      await runCommand(["exp-z", "--prompt", "t", "--format", "json", "--why", "用户指定：本轮点名 exp-z"], h.cfg);
     });
     const parsed = JSON.parse(stdout.join("\n"));
-    assert.equal(parsed.route.verdict, "unchecked");
-    assert.equal(stderr.filter((l) => l.includes("路线不可用，未核对")).length, 1);
+    assert.equal(parsed.route.verdict, "off_route_why");
+    assert.ok(stderr.includes("[wao] 用户指定豁免（池外）：exp-z"), stderr.join("\n"));
     assert.equal(h.capture.spawned, 1);
-    const started = await readStartedFact(h.cfg, parsed.runId);
-    assert.equal(started?.route?.verdict, "unchecked");
+    assert.ok(!existsSync(h.routeStatePath), "豁免不记轮换");
   } finally { h.cleanup(); }
 });
 
@@ -489,6 +514,59 @@ test("后台派发：routeFact 穿线 dispatchRun，受理后记轮换；拒派�
       (error) => error.name === "LaneOffRouteError",
     );
     assert.equal(dispatchCalls, 0, "拒派零 fork");
+  } finally { h.cleanup(); }
+});
+
+// ── CLI retry：重派同样过门禁 ─────────────────────────────────────────────────
+
+/** 落一份可重派的原运行转录。 */
+async function writeSourceRun(h, runId, agentId, startedFields = {}) {
+  const t = new JsonlTranscript(join(h.cfg.runDir, `${runId}.jsonl`), { runId, agentId });
+  await t.append("run.started", { backend: "claude-code", cwd: h.dir, ...startedFields });
+  await t.append("prompt.sent", { prompt: "# 原任务" });
+  await t.transitionState(null, "pending", "seed");
+  await t.transitionState("pending", "completed", "done");
+}
+
+test("CLI retry：暂停与池外车道不能借重派复活（零 spawn）；用户指定放行；不记轮换", async () => {
+  const h = await makeEnv({
+    routes: {
+      worker: { order: [["glm-a", "glm-b"]], mode: "first", escalate: [] },
+      image: { order: [["glm-a"]], mode: "first", escalate: [] },
+    },
+    holds: { "glm-b": { dispatchHold: "夹具：暂停" } },
+  });
+  const config = { ...h.cfg, pollInterval: 10, waitTimeout: 5000, timeout: 5000, retries: 0 };
+  const retry = (runId, ...extra) => withCapturedConsole(
+    () => retryCommand([runId, "--run-dir", h.cfg.runDir, ...extra], config),
+  );
+  try {
+    await writeSourceRun(h, "run_src_held", "glm-b", { taskType: "code" });
+    await writeSourceRun(h, "run_src_off", "exp-z");
+    await writeSourceRun(h, "run_src_image", "glm-b", { taskType: "image" });
+    await writeSourceRun(h, "run_src_ok", "glm-a");
+    for (const [runId, blockKind] of [["run_src_held", "paused"], ["run_src_off", "out_of_pool"], ["run_src_image", "paused"]]) {
+      for (const extra of [[], ["--why", "原来就是派它"]]) {
+        await assert.rejects(() => retry(runId, ...extra), (error) => error.blockKind === blockKind, runId);
+      }
+    }
+    assert.equal(h.capture.spawned, 0, "拒派零 spawn");
+    await assert.rejects(() => retry("run_src_ok", "--purpose", "no-such"), /--purpose must be one of the closed set/);
+    await assert.rejects(() => retry("run_src_ok", "--why", "  "), /--why expects a non-empty reason text/);
+
+    const exempt = await retry("run_src_off", "--why", "用户指定：本轮点名 exp-z");
+    assert.ok(exempt.stderr.includes("[wao] 用户指定豁免（池外）：exp-z"), exempt.stderr.join("\n"));
+    const plain = await retry("run_src_ok");
+    for (const [out, verdict, retryOf] of [[exempt, "off_route_why", "run_src_off"], [plain, "ok", "run_src_ok"]]) {
+      const printed = out.stdout.join("\n");
+      const parsed = JSON.parse(printed.slice(printed.indexOf("{"), printed.lastIndexOf("}") + 1));
+      const started = (await readTranscript(parsed.transcript)).find((e) => e.type === "run.started");
+      assert.equal(started.route.verdict, verdict);
+      assert.equal(started.retryOf, retryOf);
+    }
+    assert.equal(h.capture.spawned, 2);
+    assert.ok(!existsSync(h.routeStatePath), "retry 不记轮换");
+    await new Promise((resolve) => setTimeout(resolve, 200));
   } finally { h.cleanup(); }
 });
 

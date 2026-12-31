@@ -106,7 +106,7 @@ import {
   routeReceiptValue,
   recordRouteRotation,
 } from "./routeCheck.js";
-import { resolveDispatchTarget, listRoleLibrary, laneDispatchHold, dispatchHoldAdvisoryLine } from "../dispatchResolution.js";
+import { resolveDispatchTarget, listRoleLibrary, laneDispatchHold } from "../dispatchResolution.js";
 // 车道事实的唯一来源是调用面合成的注册表句柄（展示部分从它投影）。
 import { deriveStartedIdentity, laneFingerprint } from "./identityProjection.js";
 // R9（决定 0023）：modelFamily 是展示闭集模块，本文件（dispatch/delivery 控制
@@ -655,6 +655,18 @@ export class DeclaredFieldRefusalError extends Error {
 }
 
 /**
+ * reviewedRunId 指向的运行读不出（没有可读转录，或没有它自己的 run.started）：
+ * 扇出前拒绝、零席位派出——绝不当"族系未知"继续。message 不回显传入的 id。
+ */
+export class ReviewedRunNotFoundError extends Error {
+  constructor() {
+    super("reviewed_run_not_found: --reviewed-run 指向的运行读不出 run.started（零席位派出）——核对 runId 与运行目录");
+    this.name = "ReviewedRunNotFoundError";
+    this.reasonCode = "reviewed_run_not_found";
+  }
+}
+
+/**
  * 决定 0128 第 2 条"声明即合同"：fields 有值时追加在每席提示词固定会审合同
  * 之后的格式段。按声明顺序机械生成，每个声明的 Qn 一行；候选值从 fields 原样
  * 取、不改写。声明键不是 Qn 形或候选为空 → 该行不生成（与 compareFields 的
@@ -881,6 +893,18 @@ export async function runConsult({
   const consultId = idFn(nowFn);
   const createdAt = new Date(nowFn()).toISOString();
 
+  // 带 reviewedRunId 就必须是读得出、且有它自己 run.started 的真实运行（在任何派发
+  // 之前核；读到的 run.started 同时是下面被审作者身份的来源）。
+  let reviewedStarted = null;
+  if (typeof reviewedRunId === "string" && reviewedRunId.length > 0) {
+    try {
+      const events = await readTranscriptFn(resolveTranscriptPath(resolvedRunDir, reviewedRunId));
+      reviewedStarted = (Array.isArray(events) ? events : [])
+        .find((e) => e?.type === "run.started" && e.runId === reviewedRunId) ?? null;
+    } catch { reviewedStarted = null; }
+    if (reviewedStarted === null) throw new ReviewedRunNotFoundError();
+  }
+
   // 第 155 批（TD-385）：轮次在任何派发之前算出（follows 读不出 = 具名拒绝，零派发）。
   // 每轮经 advisory 通道打一行提醒（第 344 批起第 1 轮也带采纳提醒；第 2 轮起再接轮数句）
   // ——只提醒，不阻止、不改任何结果。历史扫描可能很慢，
@@ -963,7 +987,7 @@ export async function runConsult({
   // 句柄由调用面合成一次；读不出（registry 为 null）不阻断会审——厂族砖如实
   // 降级为 null。
   //
-  // 展示部分（暂停提示/路线核对）从读取结果里的车道事实句柄投影：
+  // 暂停门禁与路线核对从读取结果里的车道事实句柄投影：
   // 注册表可读时它就是注册表句柄本身；读不出时是合成模块按同一份车道表降级出的
   // 车道事实句柄（与 main 的降级同源）。
   const laneFactsHandle = registryAttempt?.laneFacts ?? null;
@@ -1025,24 +1049,13 @@ export async function runConsult({
   // 第 346 批：扇出前按路线核对席位（拒派在任何席位派出之前抛 typed
   // LaneOffRouteError——零席位、零记录）。用途由 --reviewed-run 推导（有被审
   // run 是 delivery-review，否则 plan-review）；作者族系取被审 run 的
-  // run.started 身份事实（backend+model 经 routeCheck 的同一族系函数；读不出
-  // =未知，不拦）。核对行为失败自降级（照派 + 提示行）；提示行走 advisory
-  // 通道，事实随组记录持久。
-  const routePurpose = typeof reviewedRunId === "string" && reviewedRunId.length > 0
-    ? "delivery-review"
-    : "plan-review";
-  let routeAuthorIdentity = null;
-  if (routePurpose === "delivery-review") {
-    try {
-      const events = await readTranscriptFn(resolveTranscriptPath(resolvedRunDir, reviewedRunId));
-      const started = (Array.isArray(events) ? events : [])
-        .find((e) => e?.type === "run.started" && e.runId === reviewedRunId) ?? null;
-      routeAuthorIdentity = started
-        ? { backend: typeof started.backend === "string" ? started.backend : null,
-            modelId: started.model && typeof started.model.id === "string" ? started.model.id : null }
-        : null;
-    } catch { routeAuthorIdentity = null; } // 读不出 = 族系未知，不拦
-  }
+  // run.started 身份事实（backend+model 经 routeCheck 的同一族系函数；事实缺席
+  // =未知，不拦）。提示行走 advisory 通道，事实随组记录持久。
+  const routePurpose = reviewedStarted !== null ? "delivery-review" : "plan-review";
+  const routeAuthorIdentity = reviewedStarted !== null
+    ? { backend: typeof reviewedStarted.backend === "string" ? reviewedStarted.backend : null,
+        modelId: reviewedStarted.model && typeof reviewedStarted.model.id === "string" ? reviewedStarted.model.id : null }
+    : null;
   let routeCheckResult = null;
   {
     const seatLaneIds = seats.map((s) => seatTargets.get(s.agentId)?.dispatchAgentId ?? s.agentId);
@@ -1091,12 +1104,6 @@ export async function runConsult({
       // 派发目标取扇出前的那次解析（seatTargets），与身份事实同源。
       const { dispatchAgentId, policy } = seatTargets.get(seat.agentId);
       if (policy) seatPolicies.set(seat.agentId, policy);
-      // TD-283：席位目标（别名解析后的车道键，或裸键本身）带 Owner 暂停说明 →
-      // 一行 advisory。暂停映射来自本次会审的车道事实句柄（与名册同一份）。
-      {
-        const holdLine = dispatchHoldAdvisoryLine(dispatchAgentId, laneDispatchHold(laneFactsHandle, dispatchAgentId));
-        if (holdLine) advisorySink(holdLine);
-      }
       const seatPolicy = seatPolicies.get(seat.agentId);
 
       // 第 163 批：本席的 provider 会话路由（能力 → 认领 → 克隆；见 consultSeatRoute.js）。

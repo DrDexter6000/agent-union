@@ -171,10 +171,10 @@ function isBlank(v) { return v === undefined || v === null || (typeof v === "str
 
 // ===== dispatchHold（Owner 的车道暂停派发说明，TD-283 语义合同） =====
 //
-// 它是结构化事实，不是接线轴：laneAxes 不含它，解析器不因它改变任何裁定
-//（WAO 只告知、不拦截，决定权在 Lead）。原话住私有注册表
-// lanePolicy[id].dispatchHold——车道表不携带；这里保留形状校验（lanePolicy 的
-// 值与 advisory 行共用）与残留观察。
+// 它是结构化事实，不是接线轴：laneAxes 不含它，解析器不因它改变任何裁定；新派发
+// 按它拦截在 application/routeCheck.js（只有当轮用户明文指定可豁免）。原话住
+// 私有注册表 lanePolicy[id].dispatchHold——车道表不携带；这里保留形状校验
+//（lanePolicy 的值与 advisory 行共用）与残留观察。
 //
 // 形状约束 = 可选字符串，去首尾空白后非空、不超过 200 字符、不含控制字符或行
 // 分隔符；不合法按"未给"处理（fail-to-null，不拦任何读取面）。
@@ -214,7 +214,7 @@ export function laneResidueObservations(doc) {
 /**
  * 某车道的暂停派发说明（纯读取）：**只从句柄取**（`handle.dispatchHolds()`——车道
  * 信息的唯一合成入口；不再接受原始车道表，一处事实只有这一个取法）。无该车道/
- * 无句柄视图 → null。CLI run、会审席位与 onboarding/doctor 的派发 advisory 共用本面。
+ * 无句柄视图 → null。派发门禁（routeCheck）与 onboarding/doctor 的展示共用本面。
  */
 export function laneDispatchHold(handle, laneId) {
   if (typeof laneId !== "string") return null;

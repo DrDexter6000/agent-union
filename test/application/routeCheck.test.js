@@ -3,16 +3,15 @@
 // 第 346 批：派工路线的派发时核对（src/application/routeCheck.js）契约测试。
 //
 // 钉住（任务书断言逐条对应）：
-//   - 符合路线照派（verdict ok）；pick 所在格的同组成员也算符合（routePlan 的
-//     派生字段 cell）；
-//   - 不符合且 firm、没带 why → 拒派 LaneOffRouteError（消息含该派谁 + --how）；
-//   - 不符合但不 firm → 照派 unsure + 提示行；
-//   - 带 why → 照派 off_route_why，why 脱敏 + 既有长度帽（DISPATCH_LABEL_MAX_CHARS）；
-//   - escalate 车道按"不符合"处理（要 why）；
-//   - 降级：路线表写坏 → unchecked + "路线不可用，未核对"；没写路线表 →
+//   - 静态硬门禁先于动态推荐：暂停车道与池外车道，普通 why、路线不 firm 都拒；
+//     唯一豁免是 why 以"用户指定："开头，照派且不记轮换；暂停门禁不依赖路线表；
+//   - 环 1 免理由：pick 所在格（同组未暂停成员都算）与富余加码时的常规首选格；
+//   - 环 2 池内偏离：带任意 why 照派；不带时 firm 或非富余加码拒派、否则 unsure；
+//   - 降级：路线表结构损坏 → 拒派（blockKind=route_invalid）；表读得出只是算路
+//     失败 → 池外/暂停照拒、池内 unsure + "路线不可用，未核对"；没写路线表 →
 //     skipped（无行、无事实、不记轮换——老用户完全不变）；
-//   - 会审：暂停席位 / 不在 order∪escalate / 与作者同族系 / 席位之间同族系，
-//     四种各一条；族系未知不拦（"族系未知，未核对"）；轮换顺序只提示不拒；
+//   - 会审：暂停席位 / 不在 order∪escalate 硬拒；与作者同族系 / 席位之间同族系
+//     带 why 可过；族系未知不拦（"族系未知，未核对"）；轮换顺序只提示不拒；
 //     plan-review 不核族系；
 //   - 会审加码席位（TD-499）：本用途 escalate 里非富余的席位没带 why 拒派
 //     （消息点名加码席与常规替代）、带 why 照派 off_route_why；富余进候选的
@@ -43,6 +42,10 @@ import {
   CONSULT_ROUTE_PURPOSES,
   LANE_OFF_ROUTE_CODE,
   ROUTE_PRUNED_LINE,
+  DispatchPurposeConflictError,
+  USER_DIRECTIVE_PREFIX_RE,
+  isUserExplicitDirective,
+  laneOffRouteBody,
 } from "../../src/application/routeCheck.js";
 import { normalizeRouteFact, ROUTE_FACT_VERDICTS } from "../../src/runManager.js";
 import { quotaReadingOk, quotaWindow as w } from "../../src/backends/quotaRead.js";
@@ -54,12 +57,12 @@ const LANES = {
   ok: true, path: "fixture", sha256: "ab".repeat(32), issues: [], rolesHint: [],
   lanes: [
     { id: "glm-a", backend: "zcode", model: { id: "bigmodel-api/GLM-5" }, reasoning: {}, aliases: {} },
-    { id: "glm-b", backend: "zcode", model: { id: "glm-4-air" }, reasoning: {}, aliases: {} },
+    { id: "glm-b", backend: "zcode", model: { id: "bigmodel-api/glm-4-air" }, reasoning: {}, aliases: {} },
     { id: "kimi-c", backend: "kimi-web", model: { id: "kimi-k3" }, reasoning: {}, aliases: {} },
     { id: "exp-z", backend: "claude-code", model: { id: "claude-opus-5" }, reasoning: {}, aliases: {} },
     { id: "rev-1", backend: "zcode", model: { id: "bigmodel-api/GLM-5" }, reasoning: {}, aliases: {} },
     { id: "rev-2", backend: "codex", model: { id: "gpt-5.6" }, reasoning: {}, aliases: {} },
-    { id: "rev-3", backend: "zcode", model: { id: "glm-4-air" }, reasoning: {}, aliases: {} },
+    { id: "rev-3", backend: "zcode", model: { id: "bigmodel-api/glm-4-air" }, reasoning: {}, aliases: {} },
   ],
 };
 
@@ -74,6 +77,14 @@ const ROUTES_RAW = {
 /** 空额度借读：全部车道 no_source → untracked（可用、非 unknown → firm 成立）。 */
 const peekEmpty = async () => ({ readings: new Map(), cacheKeys: new Map() });
 
+/** 表结构损坏的拒派判据：硬拒、不可按理由放行。 */
+const isRouteInvalid = (error) => error instanceof LaneOffRouteError
+  && error.hardBlock === true && error.blockKind === "route_invalid"
+  && error.message.includes("路线表结构损坏") && error.message.includes("wao registry validate");
+
+/** 额度借读抛错：表读得出、算路备料失败。 */
+const peekBroken = async () => { throw new Error("peek exploded"); };
+
 /** 核对基座（每次夹具一个）：额度借读注入空读数；路线状态文件注入夹具目录下
  * 的临时路径——缺省路径的兜底在 routeCheck 一处，但单测绝不碰真实文件。 */
 const checkBase = (dir) => ({
@@ -86,7 +97,12 @@ async function makeHandle({ routes = ROUTES_RAW, holds = {} } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "wao-routecheck-"));
   const registryPath = join(dir, "agents.json");
   const laneOverrides = {};
-  for (const lane of LANES.lanes) laneOverrides[lane.id] = { cwd: dir };
+  // 每条都给到能归一的最小接线（未接线车道不参与路线挑选）。
+  const wiring = {
+    zcode: { binary: join(dir, "zcode.cjs") },
+    "kimi-web": { serveUrl: "http://127.0.0.1:1", tokenEnv: "WAO_FIXTURE_TOKEN" },
+  };
+  for (const lane of LANES.lanes) laneOverrides[lane.id] = { cwd: dir, ...wiring[lane.backend] };
   writeFileSync(registryPath, JSON.stringify({
     laneOverrides,
     ...(holds && Object.keys(holds).length > 0 ? { lanePolicy: holds } : {}),
@@ -416,30 +432,29 @@ test("带 why 照派 off_route_why；why 过脱敏链与既有长度帽（80，�
   } finally { h.cleanup(); }
 });
 
-test("当前用途结构坏（格形不对）→ 该用途作废 → unchecked + 恰一行「路线不可用，未核对」，照派", async () => {
+test("当前用途结构坏（格形不对）→ 该用途作废 → 拒派（允许池无法确定，用户指定也不放行）", async () => {
   const h = await makeHandle({ routes: { worker: { order: "not-a-cell" } } });
   try {
-    const r = await checkWorkerDispatchRoute({
-      ...checkBase(h.dir), purpose: "worker", lane: "glm-a", laneHandle: h.handle, lanesDoc: h.lanesDoc,
-    });
-    assert.equal(r.status, "unchecked");
-    assert.equal(r.fact.verdict, "unchecked");
-    assert.deepEqual(r.fact.expected, []);
-    assert.equal(r.line, "路线不可用，未核对");
+    for (const why of [undefined, "有理由", "用户指定：本轮点名 glm-a"]) {
+      await assert.rejects(
+        () => checkWorkerDispatchRoute({
+          ...checkBase(h.dir), purpose: "worker", lane: "glm-a", why, laneHandle: h.handle, lanesDoc: h.lanesDoc,
+        }),
+        isRouteInvalid,
+      );
+    }
   } finally { h.cleanup(); }
 });
 
-test("降级口径：整表读坏 → unchecked + 一行且不写轮换；用途没写 → skipped 无行无事实；没写路线表 → skipped 完全不变", async () => {
-  // 整表读坏（order 形状非法 → routes=null + issues）：unchecked，且不记轮换
-  //（没核对就不入账——route-state.json 不落盘）。
+test("降级口径：整表读坏 → 拒派且不写轮换；用途没写 → skipped 无行无事实；没写路线表 → skipped 完全不变", async () => {
   const h = await makeHandle({ routes: { worker: { order: "not-a-cell" } } });
   try {
-    const r = await checkWorkerDispatchRoute({
-      ...checkBase(h.dir), purpose: "worker", lane: "glm-a", laneHandle: h.handle, lanesDoc: h.lanesDoc,
-    });
-    assert.equal(r.status, "unchecked");
-    assert.equal(r.line, "路线不可用，未核对");
-    assert.equal(r.rotationEligible, false, "没核对不记轮换");
+    await assert.rejects(
+      () => checkWorkerDispatchRoute({
+        ...checkBase(h.dir), purpose: "worker", lane: "glm-a", laneHandle: h.handle, lanesDoc: h.lanesDoc,
+      }),
+      isRouteInvalid,
+    );
     assert.ok(!existsSync(join(h.dir, "route-state.json")), "坏表不写路线状态文件");
   } finally { h.cleanup(); }
 
@@ -470,7 +485,7 @@ test("降级口径：整表读坏 → unchecked + 一行且不写轮换；用途
   } finally { h2.cleanup(); }
 });
 
-test("无关用途结构坏不影响当前用途；当前用途自己的结构 issue → unchecked（不是顶层 issue）", async () => {
+test("无关用途结构坏不影响当前用途；当前用途自己的结构 issue → 拒派（不是顶层 issue）", async () => {
   const h = await makeHandle({
     routes: {
       worker: ROUTES_RAW.worker,
@@ -485,28 +500,28 @@ test("无关用途结构坏不影响当前用途；当前用途自己的结构 i
     assert.equal(r.status, "checked", "无关用途结构坏不连累 worker");
     assert.equal(r.fact.verdict, "ok");
     assert.equal(r.line, null);
-    // 作废的用途自己 → unchecked（按未给处理，但与"没写"的 skipped 分开）。
-    const img = await checkWorkerDispatchRoute({
-      ...checkBase(h.dir), purpose: "image", lane: "glm-a", laneHandle: h.handle, lanesDoc: h.lanesDoc,
-    });
-    assert.equal(img.status, "unchecked", "当前用途结构坏 → unchecked");
-    assert.equal(img.fact.verdict, "unchecked");
-    assert.equal(img.line, "路线不可用，未核对");
-    assert.equal(img.rotationEligible, false);
+    // 作废的用途自己 → 拒派（与"没写"的 skipped 分开）。
+    await assert.rejects(
+      () => checkWorkerDispatchRoute({
+        ...checkBase(h.dir), purpose: "image", lane: "glm-a", laneHandle: h.handle, lanesDoc: h.lanesDoc,
+      }),
+      isRouteInvalid,
+    );
   } finally { h.cleanup(); }
 
-  // 仅当前用途写坏（别的用途没有路线）：同样 unchecked，不是 skipped。
+  // 仅当前用途写坏（别的用途没有路线）：同样拒派，不是 skipped。
   const h2 = await makeHandle({ routes: { worker: { order: [["glm-a"]], mode: "最快" } } });
   try {
-    const own = await checkWorkerDispatchRoute({
-      ...checkBase(h2.dir), purpose: "worker", lane: "glm-a", laneHandle: h2.handle, lanesDoc: h2.lanesDoc,
-    });
-    assert.equal(own.status, "unchecked", "routes[\"worker\"] 属于当前用途，不是顶层 issue");
-    assert.equal(own.line, "路线不可用，未核对");
+    await assert.rejects(
+      () => checkWorkerDispatchRoute({
+        ...checkBase(h2.dir), purpose: "worker", lane: "glm-a", laneHandle: h2.handle, lanesDoc: h2.lanesDoc,
+      }),
+      isRouteInvalid,
+    );
   } finally { h2.cleanup(); }
 });
 
-test("当前用途结构坏 → 作废 → unchecked：mode 非法 / order 为空 / 格形不对 / fallback 不合法 / 条目不是对象", async () => {
+test("当前用途结构坏 → 作废 → 拒派：mode 非法 / order 为空 / 格形不对 / fallback 不合法 / 条目不是对象", async () => {
   const cases = [
     { name: "mode 非法", routes: { worker: { order: [["glm-a"]], mode: "最快" } } },
     { name: "order 为空", routes: { worker: { order: [], mode: "first" } } },
@@ -517,14 +532,11 @@ test("当前用途结构坏 → 作废 → unchecked：mode 非法 / order 为�
   for (const { name, routes } of cases) {
     const h = await makeHandle({ routes });
     try {
-      const r = await checkWorkerDispatchRoute({
+      // 指向不存在用途的 fallback 只切断那条边（非结构 issue），不作废本用途。
+      const run = () => checkWorkerDispatchRoute({
         ...checkBase(h.dir), purpose: "worker", lane: "glm-a", laneHandle: h.handle, lanesDoc: h.lanesDoc,
       });
-      assert.equal(r.status, "unchecked", `${name} → unchecked`);
-      assert.equal(r.fact.verdict, "unchecked", `${name}: verdict unchecked`);
-      assert.deepEqual(r.fact.expected, [], `${name}: 不可用不带 expected`);
-      assert.equal(r.line, "路线不可用，未核对", `${name}: 恰一行降级行`);
-      assert.equal(r.rotationEligible, false, `${name}: 不记轮换`);
+      await assert.rejects(run, isRouteInvalid, name);
       assert.ok(!existsSync(join(h.dir, "route-state.json")), `${name}: 不写路线状态文件`);
     } finally { h.cleanup(); }
   }
@@ -601,7 +613,7 @@ test("fallback 指向作废用途：只切断 fallback 边，按自身路线核�
   } finally { h.cleanup(); }
 });
 
-test("fallback 成环只作废环上用途：环外依赖者照常核对、偏离照拒，环上用途 unchecked", async () => {
+test("fallback 成环只作废环上用途：环外依赖者照常核对、偏离照拒，环上用途拒派", async () => {
   const h = await makeHandle({
     routes: {
       worker: { order: [["glm-a"]], mode: "first", fallback: "image" },
@@ -626,12 +638,14 @@ test("fallback 成环只作废环上用途：环外依赖者照常核对、偏�
       "环外依赖者偏离且 firm → 照拒",
     );
     for (const purpose of ["worker", "image"]) {
-      const r = await checkWorkerDispatchRoute({
-        ...checkBase(h.dir), purpose, lane: purpose === "worker" ? "glm-a" : "kimi-c",
-        laneHandle: h.handle, lanesDoc: h.lanesDoc,
-      });
-      assert.equal(r.status, "unchecked", `${purpose} 在环上 → unchecked`);
-      assert.equal(r.line, "路线不可用，未核对");
+      await assert.rejects(
+        () => checkWorkerDispatchRoute({
+          ...checkBase(h.dir), purpose, lane: purpose === "worker" ? "glm-a" : "kimi-c",
+          laneHandle: h.handle, lanesDoc: h.lanesDoc,
+        }),
+        isRouteInvalid,
+        `${purpose} 在环上 → 拒派`,
+      );
     }
   } finally { h.cleanup(); }
 });
@@ -689,16 +703,26 @@ test("采纳链上有非结构 issue（fallback 用途有车道被剔出）→ �
   } finally { h.cleanup(); }
 });
 
-test("算路线抛错（注入缝抛出）→ unchecked 照派 + 一行，不拒派", async () => {
+test("算路线抛错（注入缝抛出）→ 池内车道 unsure 照派 + 一行、不记轮换", async () => {
   const h = await makeHandle();
   try {
     const r = await checkWorkerDispatchRoute({
       ...checkBase(h.dir),
-      peekFn: async () => { throw new Error("peek exploded"); },
+      peekFn: peekBroken,
       purpose: "worker", lane: "glm-a", laneHandle: h.handle, lanesDoc: h.lanesDoc,
     });
     assert.equal(r.status, "unchecked");
+    assert.equal(r.fact.verdict, "unsure");
     assert.equal(r.line, "路线不可用，未核对");
+    assert.equal(r.rotationEligible, false);
+    // 静态池照样硬核对：算路失败不等于全池放开。
+    await assert.rejects(
+      () => checkWorkerDispatchRoute({
+        ...checkBase(h.dir), peekFn: peekBroken,
+        purpose: "worker", lane: "rev-2", why: "有理由", laneHandle: h.handle, lanesDoc: h.lanesDoc,
+      }),
+      (error) => error.blockKind === "out_of_pool" && error.hardBlock === true,
+    );
   } finally { h.cleanup(); }
 });
 
@@ -813,17 +837,18 @@ test("会审 plan-review 不核族系（同族系席位照派）；轮换顺序�
   } finally { h.cleanup(); }
 });
 
-test("会审带 --why：偏离照派 off_route_why，理由进事实（脱敏后）", async () => {
+test("会审带用户指定：池外席位照派 off_route_why、不记轮换，理由进事实", async () => {
   const h = await makeHandle();
   try {
     const r = await checkConsultSeats({
-      ...checkBase(h.dir), purpose: "plan-review", seats: ["rev-2", "exp-z"], why: "用户指定",
+      ...checkBase(h.dir), purpose: "plan-review", seats: ["rev-2", "exp-z"], why: "用户指定：本轮点名 exp-z",
       redactString: (s) => s,
       laneHandle: h.handle, lanesDoc: h.lanesDoc, agentsById: AGENTS_BY_ID,
     });
     assert.equal(r.fact.verdict, "off_route_why");
-    assert.equal(r.fact.why, "用户指定");
-    assert.ok(r.lines.some((l) => l.includes("路线偏离")));
+    assert.equal(r.fact.why, "用户指定：本轮点名 exp-z");
+    assert.equal(r.rotationEligible, false);
+    assert.ok(r.lines.some((l) => l.startsWith("用户指定豁免（池外）：exp-z")), JSON.stringify(r.lines));
   } finally { h.cleanup(); }
 });
 
@@ -845,7 +870,7 @@ test("会审席位认实际采纳链的 order：首格暂停经 fallback 借车�
     });
     assert.equal(r.status, "checked");
     assert.equal(r.fact.verdict, "ok", "借来的车道无理由照派（旧实现会拒派）");
-    assert.deepEqual(r.fact.expected, ["rev-1", "rev-2", "rev-3"], "允许集含采纳链上各用途的 order 格成员");
+    assert.deepEqual(r.fact.expected, ["rev-2", "rev-3"], "允许集含采纳链上各用途的 order 格成员；暂停的不推荐");
     assert.deepEqual(r.lines, []);
   } finally { h.cleanup(); }
 });
@@ -1028,7 +1053,7 @@ test("fallback 链锁让位补发 T2 提醒；锁让位但轮替仍选中原车�
   } finally { h.cleanup(); }
 });
 
-test("单派和会审的 CLI 拒派文案逐项解释结构化加码，旧字符串文案逐字保留", async () => {
+test("单派和会审的 CLI 拒派文案逐项解释结构化加码；字符串加码没有附加说明", async () => {
   const route = { order: ["rev-1", "rev-2"], mode: "first", escalate: [
     { lane: "exp-z", when: ["surplus"] },
     { lane: "glm-a", when: ["complex", "note"], note: "需要独立交叉检查" },
@@ -1062,19 +1087,19 @@ test("单派和会审的 CLI 拒派文案逐项解释结构化加码，旧字符
     await assert.rejects(() => worker("kimi-c", "image"), (error) => {
       assert.equal(error.escalateDetail, null);
       assert.equal(error.message,
-        '拒派（lane_off_route）：按 image 路线此刻该派 rev-1——rev-1 无数据源，按首选。坚持派 kimi-c 请加 --why "<理由>"（kimi-c 在路线的 escalate 里，同样要理由）');
+        '拒派（lane_off_route）：按 image 路线此刻该派 rev-1——rev-1 无数据源，按首选。kimi-c 是本用途的合法加码车道（escalate），偏离首选要附理由。常规顺位：1. rev-1；加码：kimi-c。可改派首选 rev-1（免理由）；确要派 kimi-c，附 --why "<理由>" 即可');
       return true;
     });
     await assert.rejects(() => worker("kimi-c"), (error) => {
       assert.equal(error.escalateDetail, null);
       assert.equal(error.message,
-        '拒派（lane_off_route）：按 worker 路线此刻该派 rev-1——rev-1 无数据源，按首选。坚持派 kimi-c 请加 --why "<理由>"（kimi-c 在路线的 escalate 里，同样要理由）');
+        '拒派（lane_off_route）：按 worker 路线此刻该派 rev-1——rev-1 无数据源，按首选。kimi-c 是本用途的合法加码车道（escalate），偏离首选要附理由。常规顺位：1. rev-1 → 2. rev-2；加码：exp-z、glm-a、kimi-c。可改派首选 rev-1（免理由）；确要派 kimi-c，附 --why "<理由>" 即可');
       return true;
     });
     await assert.rejects(() => consult("kimi-c"), (error) => {
       assert.equal(error.escalateDetail, null);
       assert.equal(error.message,
-        '拒派（lane_off_route）：plan-review 会审席位不合格——kimi-c 是 plan-review 路线的加码席（escalate，常规席 rev-1、rev-2 可替代），需附 --why。按路线该用这些席位：rev-1、rev-2、exp-z、glm-a、kimi-c。坚持本次席位请加 --why "<理由>"');
+        '拒派（lane_off_route）：plan-review 会审席位不合格——kimi-c 是 plan-review 路线的加码席（escalate，常规席 rev-1、rev-2 可替代），需附 --why。按路线该用这些席位：rev-1、rev-2、exp-z、glm-a、kimi-c。本次席位确有理由时附 --why "<理由>" 即可');
       return true;
     });
   } finally { h.cleanup(); }
@@ -1102,20 +1127,20 @@ test("worker 额度提醒：所选车道紧张/用尽时多一段，verdict 与�
 
 test("worker 额度提醒与已有提示用「；」并在一行：带理由偏离、不 firm 照派、剔除项", async () => {
   const h = await makeHandle({
-    routes: { worker: { order: [["retired-x", "glm-a"]], mode: "first", escalate: ["exp-z"] } },
+    routes: { worker: { order: [["retired-x", "glm-a"], ["glm-b"]], mode: "first", escalate: ["exp-z"] } },
   });
   const check = (lane, peekFn, why) => checkWorkerDispatchRoute({
     ...checkBase(h.dir), peekFn, purpose: "worker", lane, why, redactString: (s) => s,
     laneHandle: h.handle, lanesDoc: h.lanesDoc,
   });
   try {
-    const onRoute = await check("glm-a", quotaPeek({ "glm-a": 90 }));
+    const onRoute = await check("glm-a", quotaPeek({ "glm-a": 90, "glm-b": 90 }));
     assert.equal(onRoute.line, `${ROUTE_PRUNED_LINE}；额度提醒：glm-a 紧张，剩 10%`);
     const why = await check("exp-z", quotaPeek({ "exp-z": 90 }), "用户指定");
     assert.equal(why.fact.verdict, "off_route_why");
     assert.equal(why.line,
       `路线偏离（带理由照派）：按 worker 路线该派 glm-a；所选 exp-z；${ROUTE_PRUNED_LINE}；额度提醒：exp-z 紧张，剩 10%`);
-    // glm-a 读数失败 → 不 firm；偏离的 glm-b 紧张。
+    // glm-a 读数失败 → 不 firm；偏离的池内 glm-b 紧张。
     const unsurePeek = async () => {
       const borrowed = await quotaPeek({ "glm-b": 90 })();
       borrowed.readings.set("glm-a", { status: "read_failed", reasonCode: "timeout", observedAt: "2026-01-01T00:00:00Z", source: null });
@@ -1130,19 +1155,19 @@ test("worker 额度提醒与已有提示用「；」并在一行：带理由偏�
 
 test("没有真核对（skipped / unchecked）不提醒", async () => {
   const peekFn = quotaPeek({ "glm-a": 90, "rev-1": 90 });
-  const broken = await makeHandle({ routes: { worker: { order: "not-a-cell" }, "plan-review": { order: "not-a-cell" } } });
+  const listed = await makeHandle();
   const absent = await makeHandle({ routes: null });
   try {
     const args = (h) => ({ ...checkBase(h.dir), peekFn, laneHandle: h.handle, lanesDoc: h.lanesDoc });
-    const unchecked = await checkWorkerDispatchRoute({ ...args(broken), purpose: "worker", lane: "glm-a" });
+    const unchecked = await checkWorkerDispatchRoute({ ...args(listed), peekFn: peekBroken, purpose: "worker", lane: "glm-a" });
     assert.equal(unchecked.line, "路线不可用，未核对");
-    const uncheckedSeats = await checkConsultSeats({ ...args(broken), purpose: "plan-review", seats: ["rev-1"] });
+    const uncheckedSeats = await checkConsultSeats({ ...args(listed), peekFn: peekBroken, purpose: "plan-review", seats: ["rev-1"] });
     assert.deepEqual(uncheckedSeats.lines, ["路线不可用，未核对"]);
     const skipped = await checkWorkerDispatchRoute({ ...args(absent), purpose: "worker", lane: "glm-a" });
     assert.equal(skipped.line, null);
     const skippedSeats = await checkConsultSeats({ ...args(absent), purpose: "plan-review", seats: ["rev-1"] });
     assert.deepEqual(skippedSeats.lines, []);
-  } finally { broken.cleanup(); absent.cleanup(); }
+  } finally { listed.cleanup(); absent.cleanup(); }
 });
 
 test("会审额度提醒：多席合成一行（顿号隔开），紧张写剩余、用尽写用尽；不紧张没有", async () => {
@@ -1161,6 +1186,163 @@ test("会审额度提醒：多席合成一行（顿号隔开），紧张写剩�
     const calm = await check(quotaPeek({ "rev-1": 10, "rev-2": 10 }));
     assert.equal(calm.lines.some((line) => line.startsWith("额度提醒")), false);
   } finally { h.cleanup(); }
+});
+
+// ── 静态硬门禁与豁免 ─────────────────────────────────────────────────────────
+
+test("用户指定前缀是闭集：冒号后要有实质内容，其余说法都不算", () => {
+  for (const why of ["用户指定：派 exp-z", "  用户指定: x ", "user override: use exp-z", "User-Specified：x", "userspecified: x"]) {
+    assert.equal(isUserExplicitDirective(why), true, why);
+    assert.match(why.trim(), USER_DIRECTIVE_PREFIX_RE);
+  }
+  for (const why of ["用户指定", "用户指定：", "用户指定：   ", "按用户指定：x", "用户说要 exp-z", "override: x", "", undefined, 7]) {
+    assert.equal(isUserExplicitDirective(why), false, String(why));
+  }
+});
+
+test("暂停与池外：普通理由、路线不 firm 都拒，硬拒文案不诱导补理由；只有用户指定放行且不记轮换", async () => {
+  const h = await makeHandle({ holds: { "glm-b": { dispatchHold: "夹具：暂停", use: "只做会审" }, "rev-2": { use: "只做会审" } } });
+  const unsurePeek = async () => ({
+    readings: new Map([["glm-a", { status: "read_failed", reasonCode: "timeout", observedAt: "2026-01-01T00:00:00Z", source: null }]]),
+    cacheKeys: new Map(),
+  });
+  const check = (lane, why, peekFn = peekEmpty) => checkWorkerDispatchRoute({
+    ...checkBase(h.dir), peekFn, purpose: "worker", lane, why, redactString: (s) => s,
+    laneHandle: h.handle, lanesDoc: h.lanesDoc,
+  });
+  try {
+    for (const [lane, blockKind] of [["glm-b", "paused"], ["rev-2", "out_of_pool"]]) {
+      for (const [why, peekFn] of [[undefined, peekEmpty], ["确有理由", peekEmpty], [undefined, unsurePeek]]) {
+        await assert.rejects(() => check(lane, why, peekFn), (error) => {
+          assert.ok(error instanceof LaneOffRouteError);
+          assert.equal(error.hardBlock, true);
+          assert.equal(error.blockKind, blockKind);
+          assert.equal(error.holdReason, blockKind === "paused" ? "夹具：暂停" : null);
+          assert.equal(error.laneUse, "只做会审");
+          assert.deepEqual(error.regularLadder.usable, ["glm-a", "kimi-c"], "常规顺位去掉暂停的");
+          assert.deepEqual(error.escalateLanes, ["exp-z"]);
+          assert.ok(error.message.includes("当前可用常规顺位：1. glm-a → 2. kimi-c；合法加码：exp-z"), error.message);
+          assert.ok(error.message.includes("严禁冒充用户指定"), error.message);
+          assert.ok(!error.message.includes("坚持派"), error.message);
+          assert.ok(!error.message.includes("确有理由"), "不回显调用方理由");
+          assert.ok(laneOffRouteBody(error, "mcp").includes("附 why: \"用户指定："), "MCP 版参数写法");
+          return true;
+        });
+      }
+      const exempt = await check(lane, "用户指定：本轮点名");
+      assert.equal(exempt.fact.verdict, "off_route_why");
+      assert.equal(exempt.fact.why, "用户指定：本轮点名");
+      assert.equal(exempt.rotationEligible, false, "豁免不推进轮换指针");
+      assert.ok(exempt.line.startsWith(`用户指定豁免（${blockKind === "paused" ? "暂停" : "池外"}）：${lane}`), exempt.line);
+    }
+  } finally { h.cleanup(); }
+});
+
+test("暂停门禁不依赖路线表：没写 routes、只读派发（purpose=null）也拒；没暂停的照旧 skipped", async () => {
+  const holds = { "glm-a": { dispatchHold: "夹具：暂停" } };
+  for (const routes of [null, ROUTES_RAW]) {
+    const h = await makeHandle({ routes, holds });
+    const check = (purpose, lane, why) => checkWorkerDispatchRoute({
+      ...checkBase(h.dir), purpose, lane, why, redactString: (s) => s, laneHandle: h.handle, lanesDoc: h.lanesDoc,
+    });
+    try {
+      for (const purpose of routes === null ? ["worker", null] : [null]) {
+        await assert.rejects(() => check(purpose, "glm-a", "有理由"), (error) => error.blockKind === "paused");
+        const exempt = await check(purpose, "glm-a", "用户指定：本轮点名");
+        assert.equal(exempt.fact.verdict, "off_route_why");
+        assert.equal(exempt.fact.purpose, "worker");
+        assert.equal(exempt.rotationEligible, false);
+        const free = await check(purpose, "kimi-c");
+        assert.deepEqual([free.status, free.fact, free.line], ["skipped", null, null]);
+      }
+      await assert.rejects(
+        () => checkConsultSeats({
+          ...checkBase(h.dir), purpose: "plan-review", seats: ["glm-a"], why: "有理由",
+          laneHandle: h.handle, lanesDoc: h.lanesDoc,
+        }),
+        (error) => error.blockKind === "paused",
+      );
+    } finally { h.cleanup(); }
+  }
+});
+
+test("同组暂停成员不借格子放行：派它是暂停硬拒，expected 也不带它", async () => {
+  const h = await makeHandle({ holds: { "glm-b": { dispatchHold: "夹具：暂停" } } });
+  const check = (lane) => checkWorkerDispatchRoute({
+    ...checkBase(h.dir), purpose: "worker", lane, laneHandle: h.handle, lanesDoc: h.lanesDoc,
+  });
+  try {
+    await assert.rejects(() => check("glm-b"), (error) => error.blockKind === "paused");
+    assert.deepEqual((await check("glm-a")).fact.expected, ["glm-a"]);
+  } finally { h.cleanup(); }
+});
+
+test("富余加码提前时常规首选同样免理由；其余常规车道仍要理由", async () => {
+  const h = await makeHandle();
+  const peekFn = async () => ({
+    readings: new Map([["exp-z", quotaReadingOk(
+      { limits: [{ limitId: null, limitName: null, windows: [w(10080, 2, 1700000000000 + 2.5 * 86_400_000)] }], balances: [] },
+      new Date(1700000000000).toISOString(),
+      "fake-source",
+    )]]),
+    cacheKeys: new Map([["exp-z", "K-exp-z"]]),
+  });
+  const check = (lane) => checkWorkerDispatchRoute({
+    ...checkBase(h.dir), peekFn, purpose: "worker", lane, laneHandle: h.handle, lanesDoc: h.lanesDoc,
+  });
+  try {
+    for (const lane of ["exp-z", "glm-a", "glm-b"]) {
+      const r = await check(lane);
+      assert.equal(r.fact.verdict, "ok", lane);
+      assert.deepEqual(r.fact.expected, ["exp-z"]);
+    }
+    await assert.rejects(() => check("kimi-c"), (error) => {
+      assert.equal(error.hardBlock, false);
+      assert.deepEqual(error.regularPick, ["glm-a", "glm-b"]);
+      assert.ok(error.message.includes("常规首选 glm-a、glm-b 同样免理由"), error.message);
+      assert.ok(error.message.includes("常规顺位：1. glm-a → 2. glm-b → 3. kimi-c"), error.message);
+      return true;
+    });
+  } finally { h.cleanup(); }
+});
+
+test("会审里池外与同族避险同时出现：按硬拒报，不提示普通 why 可放行", async () => {
+  const h = await makeHandle();
+  const check = (why) => checkConsultSeats({
+    ...checkBase(h.dir), purpose: "delivery-review", seats: ["rev-1", "exp-z"], why, redactString: (s) => s,
+    authorIdentity: { backend: "zcode", modelId: "bigmodel-api/GLM-5" },
+    laneHandle: h.handle, lanesDoc: h.lanesDoc, agentsById: { ...AGENTS_BY_ID, "exp-z": { backend: "claude-code", model: { id: "claude-opus-5" } } },
+  });
+  try {
+    for (const why of [undefined, "确有理由"]) {
+      await assert.rejects(() => check(why), (error) => {
+        assert.equal(error.hardBlock, true);
+        assert.equal(error.blockKind, "out_of_pool");
+        assert.ok(error.message.includes("exp-z 不在 delivery-review 路线"), error.message);
+        assert.ok(error.message.includes("与被审作者同族系"), error.message);
+        assert.ok(!error.message.includes("即可"), error.message);
+        assert.ok(!error.message.includes("需附"), error.message);
+        return true;
+      });
+    }
+    const exempt = await check("用户指定：本轮点名");
+    assert.equal(exempt.fact.verdict, "off_route_why");
+    assert.equal(exempt.rotationEligible, false);
+  } finally { h.cleanup(); }
+});
+
+test("生图任务按 image 用途推导；与别的用途、或 image 用途配代码交付都是用途冲突", () => {
+  assert.deepEqual(resolveDispatchPurpose({ taskType: "image" }), { purpose: "image", defaulted: true });
+  assert.deepEqual(resolveDispatchPurpose({ taskType: "image", readOnly: true }), { purpose: "image", defaulted: true });
+  assert.deepEqual(resolveDispatchPurpose({ taskType: "image", purposeFlag: "image" }), { purpose: "image", defaulted: false });
+  assert.deepEqual(resolveDispatchPurpose({ taskType: "review", hasDelivery: true }), { purpose: "worker", defaulted: true });
+  for (const input of [
+    { taskType: "image", purposeFlag: "worker" },
+    { purposeFlag: "image", hasDelivery: true },
+  ]) {
+    assert.throws(() => resolveDispatchPurpose(input), (error) => error instanceof DispatchPurposeConflictError
+      && error.reasonCode === "dispatch_purpose_conflict");
+  }
 });
 
 // ── 轮换记录 ─────────────────────────────────────────────────────────────────
@@ -1237,7 +1419,7 @@ test("缺省路线状态路径：不传 routeStatePath 时走 defaultRouteStateP
   const rootSkipped = mkdtempSync(join(tmpdir(), "wao-routecheck-pkgroot-skip-"));
   const rootUnchecked = mkdtempSync(join(tmpdir(), "wao-routecheck-pkgroot-unchecked-"));
   const hs = await makeHandle({ routes: { worker: ROUTES_RAW.worker } });
-  const hu = await makeHandle({ routes: { worker: { order: [["glm-a"]], mode: "最快" } } });
+  const hu = await makeHandle();
   try {
     const skipped = await checkWorkerDispatchRoute({
       ...checkBase(hs.dir), routeStatePath: undefined, packageRoot: rootSkipped,
@@ -1247,7 +1429,7 @@ test("缺省路线状态路径：不传 routeStatePath 时走 defaultRouteStateP
     assert.equal(skipped.rotationEligible, false);
     assert.ok(!existsSync(defaultRouteStatePath({ packageRoot: rootSkipped })), "skipped 不写缺省路径文件");
     const unchecked = await checkWorkerDispatchRoute({
-      ...checkBase(hu.dir), routeStatePath: undefined, packageRoot: rootUnchecked,
+      ...checkBase(hu.dir), peekFn: peekBroken, routeStatePath: undefined, packageRoot: rootUnchecked,
       purpose: "worker", lane: "glm-a", laneHandle: hu.handle, lanesDoc: hu.lanesDoc,
     });
     assert.equal(unchecked.status, "unchecked");

@@ -20,7 +20,11 @@
 //   - 理由：紧张但没被选中的车道进 skipped（原因"紧张（<quota.reason>）"）并出现在
 //     reason 里；没有轮换记录不说"上一单"；
 //   - 候选：candidates[0] 恒为 pick（pick 非 null 时），之后按本次轮换顺序展开、
-//     不紧张的在前紧张的在后，再做族系去重与条数上限；
+//     不紧张的在前紧张的在后；会审两用途再做族系去重与条数上限，单席用途不去重、
+//     上限 8；
+//   - 未接线车道不算能用；暂停/未接线的同组成员不进实际采纳的格；
+//   - 内部派生 regularPickCells / regularLadders / ladderCauses（富余加码不惩罚常规
+//     首选、拒派提示用的常规顺位）；
 //   - firm 只看挑选用到的车道（本路线 order + fallback 实际采用的路线），不看
 //     escalate；unknown 才破坏、untracked 不破坏；
 //   - routes=null：只透出 notes/issues，不算任何用途。
@@ -56,7 +60,7 @@ const quota = (state, brief = "剩 10%", reason = state) => ({ state, reason, br
 const routesOf = (purposes, over = {}) => ({ purposes, quota: {}, notes: over.notes ?? [], ...over });
 const route = (order, mode, over = {}) => ({ order, mode, escalate: over.escalate ?? [], fallback: over.fallback ?? null });
 
-test("至紧张锁绑定同组主力，压过后排富余与富余加码，并按族系补齐候选", () => {
+test("至紧张锁绑定同组主力，压过后排富余与富余加码；单席候选不按族系去重", () => {
   const lock = { lane: "a", level: "until-tight" };
   const routes = routesOf({ worker: { ...route([["a", "peer"], ["b"]], "rotate", { escalate: ["x"] }), lock } });
   const plan = computeRoutePlan({
@@ -67,7 +71,7 @@ test("至紧张锁绑定同组主力，压过后排富余与富余加码，并�
     }),
   });
   assert.equal(plan.purposes.worker.pick, "a");
-  assert.deepEqual(plan.purposes.worker.candidates, ["a", "x", "peer"]);
+  assert.deepEqual(plan.purposes.worker.candidates, ["a", "x", "peer", "b"]);
   assert.deepEqual(plan.adoptedCells.worker, ["a"]);
   assert.deepEqual(plan.lockStates.worker, { ...lock, status: "active", cause: null });
   assert.match(plan.purposes.worker.reason, /已锁定主力（至紧张）/);
@@ -151,6 +155,7 @@ test("结构化 reason 上限保留锁定词和加码摘要，内部映射也覆
   assert.deepEqual(computeRoutePlan({ includeAdoptedCells: true }), {
     purposes: {}, notes: [], issues: [],
     adoptedCells: {}, adoptedChains: {}, adoptedChainCells: {}, lockStates: {}, escalateRulesByPurpose: {}, baseReasons: {},
+    regularPickCells: {}, regularLadders: {}, ladderCauses: {},
   });
 });
 
@@ -464,17 +469,21 @@ test("候选：candidates[0] 恒为 pick，之后按本次轮换顺序展开、�
   }).purposes.worker;
   assert.equal(plan.pick, "b");
   assert.deepEqual(plan.candidates, ["b", "a", "c"], "candidates[0]===pick；不紧张的 a 在紧张的 c 前");
-  // 族系去重仍然生效：c 与 a 同族时被挤出。
+  // 族系去重只在会审用途生效：c 与 a 同族时被挤出；单席用途保留完整顺位。
+  const sameFamily = { a: { family: "GLM" }, b: { family: "GPT" }, c: { family: "GLM" } };
   const deduped = computeRoutePlan({
-    routes,
-    laneRows: rows({
-      a: { family: "GLM" }, b: { family: "GPT" }, c: { family: "GLM" },
-    }),
-    rotation: { worker: { lane: "a", runId: "r", at: NOW } },
+    routes: routesOf({ "plan-review": route([["a"], ["b"], ["c"]], "rotate") }),
+    laneRows: rows(sameFamily),
+    rotation: { "plan-review": { lane: "a", runId: "r", at: NOW } },
     nowMs: NOW,
     candidateCap: 3,
-  }).purposes.worker;
+  }).purposes["plan-review"];
   assert.deepEqual(deduped.candidates, ["b", "c"], "轮换顺序 b → c → a 里 c 先占住 GLM 族，a 被去重");
+  const single = computeRoutePlan({
+    routes, laneRows: rows(sameFamily), rotation: { worker: { lane: "a", runId: "r", at: NOW } },
+    nowMs: NOW, candidateCap: 3,
+  }).purposes.worker;
+  assert.deepEqual(single.candidates, ["b", "c", "a"], "单席不做族系去重");
   // pick 是紧张格（都紧张、无 fallback）：candidates[0] 仍是 pick，其余按轮换顺序。
   const allTight = computeRoutePlan({
     routes,
@@ -785,17 +794,40 @@ test("排在 pick 之后被跳过的车道不进 reason、但仍在 skipped（9b
   assert.ok(!plan.reason.includes("c 剩 20%"), "c 的任何跳过描述都不进理由");
 });
 
-test("candidateCap 截断：5 条互不同族系只取前 N", () => {
+test("candidateCap 截断只管会审：5 条互不同族系只取前 N；单席上限固定 8", () => {
   const plan = computeRoutePlan({
-    routes: routesOf({ worker: route([["a"], ["b"], ["c"], ["d"], ["e"]], "rotate") }),
+    routes: routesOf({ "delivery-review": route([["a"], ["b"], ["c"], ["d"], ["e"]], "rotate") }),
     laneRows: rows({
       a: { family: "GLM" }, b: { family: "GPT" }, c: { family: "KIMI" }, d: { family: "DS" }, e: { family: "MM" },
     }),
     rotation: {},
     nowMs: NOW,
     candidateCap: 2,
-  }).purposes.worker;
+  }).purposes["delivery-review"];
   assert.deepEqual(plan.candidates, ["a", "b"], "截到 2 条");
+  const ids = Array.from({ length: 10 }, (_, i) => `l${i}`);
+  for (const name of ["worker", "frontend-design", "image"]) {
+    const single = computeRoutePlan({
+      routes: routesOf({ [name]: route(ids.map((id) => [id]), "first") }),
+      laneRows: rows(Object.fromEntries(ids.map((id) => [id, { family: "GLM" }]))),
+      nowMs: NOW,
+      candidateCap: 2,
+    }).purposes[name];
+    assert.deepEqual(single.candidates, ids.slice(0, 8), `${name}: 单席不去重、上限 8`);
+  }
+});
+
+test("单席/会审按发起用途判定：借别的路线也按发起方的席数算", () => {
+  const laneRows = rows({ a: { held: true }, b: { family: "GLM" }, c: { family: "GLM" } });
+  const borrowed = computeRoutePlan({
+    routes: routesOf({
+      worker: route([["a"]], "first", { fallback: "plan-review" }),
+      "plan-review": route([["b"], ["c"]], "first"),
+    }),
+    laneRows, nowMs: NOW,
+  });
+  assert.deepEqual(borrowed.purposes.worker.candidates, ["b", "c"], "worker 借会审路线：不去重");
+  assert.deepEqual(borrowed.purposes["plan-review"].candidates, ["b"], "会审自己：同族去重");
 });
 
 test("fallback 采用时 firm 取两者合取：fallback 路线里有 unknown → firm=false", () => {
@@ -957,17 +989,21 @@ test("候选：不紧张的照旧排在紧张的前面且互相不换序；末�
   assert.deepEqual(plan.candidates, ["a", "c", "e", "b", "d"]);
 });
 
-test("候选：同族系的紧张车道留剩得多的那条", () => {
-  const plan = computeRoutePlan({
-    routes: routesOf({ worker: route([["a"], ["b"], ["c"]], "first") }),
-    laneRows: rows({
-      a: { family: "GLM" },
-      b: { family: "GPT", quota: tightQuota(5) },
-      c: { family: "GPT", quota: tightQuota(31) },
-    }),
-    rotation: {}, nowMs: NOW,
+test("候选：会审里同族系的紧张车道留剩得多的那条；单席两条都留", () => {
+  const laneRows = rows({
+    a: { family: "GLM" },
+    b: { family: "GPT", quota: tightQuota(5) },
+    c: { family: "GPT", quota: tightQuota(31) },
+  });
+  const order = [["a"], ["b"], ["c"]];
+  const consult = computeRoutePlan({
+    routes: routesOf({ "plan-review": route(order, "first") }), laneRows, rotation: {}, nowMs: NOW,
+  }).purposes["plan-review"];
+  assert.deepEqual(consult.candidates, ["a", "c"]);
+  const single = computeRoutePlan({
+    routes: routesOf({ worker: route(order, "first") }), laneRows, rotation: {}, nowMs: NOW,
   }).purposes.worker;
-  assert.deepEqual(plan.candidates, ["a", "c"]);
+  assert.deepEqual(single.candidates, ["a", "c", "b"]);
 });
 
 test("全部高峰时的兜底：落在紧张车道上时也取剩得最多的", () => {
@@ -1052,7 +1088,7 @@ test("includeAdoptedCells：实际采纳的格（多跳 fallback 递归带下来
     includeAdoptedCells: true,
   });
   assert.equal(fallbackOwn.purposes.worker.pick, "x");
-  assert.deepEqual(fallbackOwn.adoptedCells.worker, ["b", "x"], "兜底 pick 所在格");
+  assert.deepEqual(fallbackOwn.adoptedCells.worker, ["x"], "兜底 pick 所在格；暂停的同组成员不带进来");
   assert.deepEqual(fallbackOwn.adoptedChains.worker, ["worker"], "兜底没采纳 fallback：采纳链只有本用途");
 
   // fallback 没被采纳（本路线还有可用 pick）→ 采纳链只有本用途。
@@ -1108,4 +1144,70 @@ test("351 修：公共 lanePlan.issues 有界汇总（前 N 条 + 一条汇总�
     nowMs: NOW,
   });
   assert.deepEqual(short.issues, ["routes 必须是对象"]);
+});
+
+// ── 静态资格：未接线与同组暂停；富余加码不惩罚常规首选 ──────────────────────────
+
+test("未接线车道不算能用：跳过并写明原因、锁定让位、不进实际采纳的格；没写 wired 视为已接线", () => {
+  const laneRows = rows({ a: {}, b: {}, c: {} });
+  laneRows.get("a").wired = false;
+  const lock = { lane: "a", level: "until-exhausted" };
+  const result = computeRoutePlan({
+    routes: routesOf({ worker: { ...route([["a", "b"], ["c"]], "first"), lock } }),
+    laneRows, nowMs: NOW, includeAdoptedCells: true,
+  });
+  const plan = result.purposes.worker;
+  assert.equal(plan.pick, "b");
+  assert.deepEqual(plan.skipped, [{ lane: "a", reason: "未接线" }]);
+  assert.deepEqual(plan.candidates, ["b", "c"]);
+  assert.deepEqual(result.adoptedCells.worker, ["b"]);
+  assert.deepEqual(result.lockStates.worker, { ...lock, status: "yielded_missing", cause: "未接线" });
+  assert.deepEqual(result.ladderCauses.worker, { a: "未接线" });
+
+  const only = computeRoutePlan({
+    routes: routesOf({ worker: route([["a"]], "first") }), laneRows, nowMs: NOW,
+  }).purposes.worker;
+  assert.equal(only.pick, null, "未接线不参与高峰/暂停兜底");
+  assert.match(only.reason, /未接线/);
+});
+
+test("同组暂停成员不进实际采纳的格", () => {
+  const result = computeRoutePlan({
+    routes: routesOf({ worker: route([["a", "b"]], "first") }),
+    laneRows: rows({ a: { held: true }, b: {} }), nowMs: NOW, includeAdoptedCells: true,
+  });
+  assert.equal(result.purposes.worker.pick, "b");
+  assert.deepEqual(result.adoptedCells.worker, ["b"]);
+});
+
+test("富余加码提前时给出常规首选格与常规顺位；没有加码提前时常规首选为空", () => {
+  const routes = routesOf({ worker: route([["a", "peer"], ["b"]], "first", { escalate: ["x"] }) });
+  const boosted = computeRoutePlan({
+    routes, laneRows: rows({ a: {}, peer: { held: true }, b: {}, x: { quota: quota("surplus") } }),
+    nowMs: NOW, includeAdoptedCells: true,
+  });
+  assert.equal(boosted.purposes.worker.pick, "x");
+  assert.deepEqual(boosted.adoptedCells.worker, ["x"]);
+  assert.deepEqual(boosted.regularPickCells.worker, ["a"], "常规首选格（暂停成员不算）");
+  assert.deepEqual(boosted.regularLadders.worker, ["a", "peer", "b"], "完整顺位，不含提到最前的加码格");
+  assert.deepEqual(boosted.ladderCauses.worker, { peer: "暂停" });
+
+  const plain = computeRoutePlan({
+    routes, laneRows: rows({ a: {}, peer: {}, b: {}, x: {} }), nowMs: NOW, includeAdoptedCells: true,
+  });
+  assert.equal(plain.purposes.worker.pick, "a");
+  assert.deepEqual(plain.regularPickCells.worker, []);
+
+  // 借来的路线有富余加码：常规首选按不提前加码的同一套算法走完整条采纳链。
+  const borrowed = computeRoutePlan({
+    routes: routesOf({
+      worker: route([["a"]], "first", { fallback: "plan-review" }),
+      "plan-review": route([["b"]], "first", { escalate: ["x"] }),
+    }),
+    laneRows: rows({ a: { held: true }, b: {}, x: { quota: quota("surplus") } }),
+    nowMs: NOW, includeAdoptedCells: true,
+  });
+  assert.equal(borrowed.purposes.worker.pick, "x");
+  assert.deepEqual(borrowed.regularPickCells.worker, ["b"]);
+  assert.deepEqual(borrowed.regularLadders.worker, ["a", "b"]);
 });

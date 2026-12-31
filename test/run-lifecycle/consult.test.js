@@ -1995,9 +1995,9 @@ test("组记录收尾：改名换不上去时退回就地覆盖并清掉临时�
   assert.deepEqual(sleeps, [100]);
 });
 
-// ── TD-283：席位目标车道带 Owner 暂停说明 → 每席一行 advisory（不拦截） ────────
+// ── TD-283：席位目标车道带 Owner 暂停说明 → 拒派，仅用户指定放行 ───────────────
 
-test("TD-283: 会审席位目标是带 dispatchHold 的车道 → 每席一行（347 批：旧规则/车道事实行已退出）", async () => {
+test("TD-283: 会审席位目标是带 dispatchHold 的车道 → 零派发拒绝；用户指定放行并留一行豁免", async () => {
   const { laneDispatchHold } = await import("../../src/dispatchResolution.js");
   // 夹具车道表（lanesDocFn 测试缝注入——不读真实 config/lanes.json，解除暂停
   // 改表后这里不红；Owner 原话不抄第二份）。
@@ -2018,7 +2018,8 @@ test("TD-283: 会审席位目标是带 dispatchHold 的车道 → 每席一行�
     [`run_stub_${heldLane.id}`, makeTranscript(`run_stub_${heldLane.id}`, { finalText: "Q1: 意见\n" })],
     ["run_stub_seat_b", makeTranscript("run_stub_seat_b", { finalText: "Q1: 意见\n" })],
   ]));
-  const result = await runConsult(baseInput({
+  const input = (routeWhy) => baseInput({
+    ...(routeWhy !== undefined ? { routeWhy } : {}),
     seats: [{ agentId: heldLane.id }, { agentId: "seat_b" }],
     dispatchFn,
     readTranscriptFn,
@@ -2031,16 +2032,20 @@ test("TD-283: 会审席位目标是带 dispatchHold 的车道 → 每席一行�
     // 车道事实由入口读取结果里的 laneFacts 承载（合成模块按同一份表降级）。
     registryAttempt: { registry: null, error: new Error("ENOENT stub registry"), laneFacts: makeLaneFactsHandle(lanesDoc, { personal: heldPersonal }) },
     advisorySink: (line) => advisories.push(line),
-  }));
-  assert.equal(calls.length, 2, "两席都照常派发（advisory 不拦截）");
-  assert.equal(result.seats.filter((s) => s.runState === "completed").length, 2, "派发照常完成");
-  // 第 344 批起每轮都带采纳提醒；347 批起规则行与每席车道事实行不再出现。
-  assert.equal(advisories.length, 2, "采纳提醒 1 行 + 带说明席位的 hold 一行；其余席位零行");
-  assert.equal(advisories[0], REVIEW_ADOPTION_ADVISORY, "第一行是采纳提醒（第 1 轮只有这句）");
-  assert.ok(advisories[1].startsWith(`[wao] advisory: lane ${heldLane.id} dispatchHold=`), "advisory 行形制同资源计数行");
+  });
   // 暂停映射只从句柄取（车道事实句柄与服务的合成同源）。
-  assert.ok(advisories[1].includes(laneDispatchHold(makeLaneFactsHandle(lanesDoc, { personal: heldPersonal }), heldLane.id)), "夹具说明原文入行");
-  assert.ok(advisories[1].includes("照常进行"), "文案明示派发照常进行");
+  const hold = laneDispatchHold(makeLaneFactsHandle(lanesDoc, { personal: heldPersonal }), heldLane.id);
+  await assert.rejects(
+    () => runConsult(input("确有理由")),
+    (error) => error.name === "LaneOffRouteError" && error.blockKind === "paused" && error.message.includes(hold),
+  );
+  assert.equal(calls.length, 0, "暂停席位：任何席位派出之前拒绝");
+  advisories.length = 0;
+  const result = await runConsult(input("用户指定：本轮点名 held-lane"));
+  assert.equal(calls.length, 2, "用户指定：两席都派发");
+  assert.equal(result.seats.filter((s) => s.runState === "completed").length, 2, "派发照常完成");
+  assert.equal(advisories.filter((l) => l === REVIEW_ADOPTION_ADVISORY).length, 1);
+  assert.equal(advisories.filter((l) => l.includes(`用户指定豁免（暂停）：${heldLane.id} 被暂停（${hold}）`)).length, 1, advisories.join(" | "));
   assert.ok(!advisories.some((l) => l.includes("Owner 规则") || l.includes("此刻（北京时间") || l.includes("所选车道事实")),
     "旧规则/此刻/车道事实行不再打印");
 });

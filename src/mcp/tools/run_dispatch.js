@@ -47,6 +47,8 @@ import {
   LANE_OFF_ROUTE_CODE,
   DEFAULTED_PURPOSE_NOTE_MCP,
   ROUTE_PRUNED_LINE,
+  laneOffRouteBody,
+  DispatchPurposeConflictError,
 } from "../../application/routeCheck.js";
 // why 的边界脱敏链（与 CLI run / Owner 看板同一条精确脱敏）。
 import { createSecretRedactor } from "../../secretRedaction.js";
@@ -151,21 +153,20 @@ export const DISPATCH_CWD_NOT_FOUND_TEXT =
   "exist; pass an existing --cwd or fix the registry entry cwd (dispatch_cwd_not_found).";
 
 // 第 346 批：路线核对的具名拒派文案。与 selector 文案同一先例（注册表派生的
-// 事实可回显）：该派谁（expected）与路线理由（reason）都来自 Owner 的路线表，
-// 绝不回显 why 入参原文。构造自 typed LaneOffRouteError 的闭集字段。
+// 事实可回显）：正文与 CLI 同一份（laneOffRouteBody），只含路线表/注册表派生的
+// 事实，绝不回显 why 入参原文。
 export function dispatchRouteOffText(error) {
-  const expectedText = Array.isArray(error.expected) && error.expected.length > 0
-    ? error.expected.join(", ")
-    : "the route has no usable pick right now";
-  // 与 CLI 同口径：escalate 车道不论 firm 都要理由。
-  const escalateNote = error.inEscalate === true ? "（在路线的 escalate 里，同样要理由）" : "";
   const prunedNote = error.pruned === true ? `。${ROUTE_PRUNED_LINE}` : "";
   const defaultedNote = error.purposeDefaulted === true ? DEFAULTED_PURPOSE_NOTE_MCP : "";
   const detail = typeof error.escalateDetail === "string" ? ` ${error.escalateDetail}` : "";
-  return `run_dispatch refused: ${LANE_OFF_ROUTE_CODE}. The ${error.purpose} route expects `
-    + `${expectedText} right now (${error.reason ?? "route reason unavailable"}). `
-    + `To insist on ${error.lane}, pass why: "<your reason>".${escalateNote}${prunedNote}${defaultedNote}${detail}`;
+  return `run_dispatch refused: ${LANE_OFF_ROUTE_CODE}. ${laneOffRouteBody(error, "mcp")}`
+    + `${prunedNote}${defaultedNote}${detail}`;
 }
+
+// 用途冲突的固定文案（不回显任何入参）。
+export const DISPATCH_PURPOSE_CONFLICT_TEXT =
+  "run_dispatch refused: dispatch_purpose_conflict. taskType image goes only with purpose image, " +
+  "and purpose image never takes a delivery block. Drop one of them.";
 
 // M12-6 (FR-03): fixed, actionable error when a supplied workspace/head
 // expectation mismatches the freshly-proven call target at dispatch time. The ONLY
@@ -806,36 +807,35 @@ export function registerRunDispatch(ctx) {
       }
 
       // 第 346 批：派发时按路线核对（与 CLI run 同一个核对函数；在任何副作用
-      // 之前）。用途缺省推导：带交付与普通派发=worker，readOnly=true 不核对；
-      // 显式 purpose 优先。拒派（偏离 firm 路线且无 why）= 具名文案 + 闭集码
+      // 之前）。用途缺省推导：taskType=image 按 image，带交付与普通派发=worker，
+      // readOnly=true 只核暂停；显式 purpose 优先。拒派 = 具名文案 + 闭集码
       // lane_off_route（该派谁/理由来自 Owner 路线表，可回显；why 入参原文不回显）。
-      // 核对失败自降级（unchecked 照派带回执行）；注入缝 checkDispatchRouteFn。
-      const routePurposeInfo = resolveDispatchPurpose({ purposeFlag: purpose, readOnly: readOnly === true });
-      const routePurpose = routePurposeInfo?.purpose ?? null;
+      // 算路失败自降级（静态池照样硬核对）；注入缝 checkDispatchRouteFn。
       let routeInfo = null;
-      if (routePurpose !== null) {
-        try {
-          routeInfo = await (checkDispatchRouteFn ?? checkWorkerDispatchRoute)({
-            purpose: routePurpose,
-            ...(routePurposeInfo.defaulted ? { purposeDefaulted: true } : {}),
-            lane: routeLaneId,
-            ...(typeof why === "string" && why.trim().length > 0 ? { why: why.trim() } : {}),
-            // why 在边界先过脱敏链（与 CLI 同一条 createSecretRedactor），再截断进事实。
-            redactString: createSecretRedactor(process.env).redactString,
-            laneHandle: requestRegistry,
-            ...(requestLanesDoc !== undefined ? { lanesDoc: requestLanesDoc } : {}),
-            ...(routeStatePath !== undefined ? { routeStatePath } : {}),
-            ...(typeof laneQuotaPeekFn === "function" ? { peekFn: laneQuotaPeekFn } : {}),
-          });
-        } catch (e) {
-          if (e && e.name === "LaneOffRouteError") {
-            return {
-              isError: true,
-              content: [{ type: "text", text: dispatchRouteOffText(e) }],
-            };
-          }
-          throw e;
+      try {
+        const routePurposeInfo = resolveDispatchPurpose({
+          purposeFlag: purpose, readOnly: readOnly === true, taskType, hasDelivery: Boolean(delivery),
+        });
+        routeInfo = await (checkDispatchRouteFn ?? checkWorkerDispatchRoute)({
+          purpose: routePurposeInfo?.purpose ?? null,
+          ...(routePurposeInfo?.defaulted ? { purposeDefaulted: true } : {}),
+          lane: routeLaneId,
+          ...(typeof why === "string" && why.trim().length > 0 ? { why: why.trim() } : {}),
+          // why 在边界先过脱敏链（与 CLI 同一条 createSecretRedactor），再截断进事实。
+          redactString: createSecretRedactor(process.env).redactString,
+          laneHandle: requestRegistry,
+          ...(requestLanesDoc !== undefined ? { lanesDoc: requestLanesDoc } : {}),
+          ...(routeStatePath !== undefined ? { routeStatePath } : {}),
+          ...(typeof laneQuotaPeekFn === "function" ? { peekFn: laneQuotaPeekFn } : {}),
+        });
+      } catch (e) {
+        if (e instanceof DispatchPurposeConflictError) {
+          return { isError: true, content: [{ type: "text", text: DISPATCH_PURPOSE_CONFLICT_TEXT }] };
         }
+        if (e && e.name === "LaneOffRouteError") {
+          return { isError: true, content: [{ type: "text", text: dispatchRouteOffText(e) }] };
+        }
+        throw e;
       }
 
       // 第 147 批：分支帽/资源计数提示——与 CLI 同一判定与静默规则（帽内且与上次

@@ -20,7 +20,7 @@ import {
 import { DISPATCH_LABEL_MAX_CHARS } from "../../application/dispatchLabel.js";
 // 第 346 批：会审席位路线核对（拒派 typed LaneOffRouteError 的具名文案；route
 // 回执值形状门经 runDispatch 转出的 core SSOT；路线状态路径测试缝）。
-import { LANE_OFF_ROUTE_CODE, ROUTE_PRUNED_LINE, unreportedRoutePulses } from "../../application/routeCheck.js";
+import { LANE_OFF_ROUTE_CODE, ROUTE_PRUNED_LINE, unreportedRoutePulses, laneOffRouteBody } from "../../application/routeCheck.js";
 import { ROUTE_FACT_VERDICTS, ROUTE_FACT_PURPOSE_MAX, ROUTE_FACT_WHY_MAX, ROUTE_FACT_EXPECTED_MAX, ROUTE_FACT_LANE_MAX } from "../../application/runDispatch.js";
 import { TERMINAL_STATES } from "../../transcript.js";
 import {
@@ -56,6 +56,9 @@ import { resolveDispatchTarget, listRoleLibrary } from "../../dispatchResolution
 // 留 15s 余量）；expiry = observation cutoff ONLY: seats keep running, states stay
 // truthful (running/budgetExpired), never killed, never re-dispatched.
 export const RUN_CONSULT_ERROR_TEXT = "run_consult failed before any seat was dispatched";
+export const RUN_CONSULT_REVIEWED_RUN_NOT_FOUND_TEXT =
+  "run_consult refused: reviewed_run_not_found. No readable transcript with a run.started for this reviewedRunId " +
+  "(records live in the workspace's .wao/runs); zero seats were dispatched — check the run id.";
 export const RUN_CONSULT_READ_ERROR_TEXT =
   "run_consult read failed: no readable consult record with this consultId — records live in " +
   "<workspace>/.wao/runs/consults (this call's expectedWorkspaceRoot, or the bound workspace; " +
@@ -728,23 +731,19 @@ export function registerRunConsult(ctx) {
         // 与不合格原因来自 Owner 路线表/注册表（可回显，同 dispatchSelectorErrorText
         // 先例）；why 入参原文不回显。
         if (error && error.name === "LaneOffRouteError") {
-          const expectedText = Array.isArray(error.expected) && error.expected.length > 0
-            ? error.expected.join(", ")
-            : "none (the route has no order/escalate seats)";
-          const offenders = Array.isArray(error.seats)
-            ? error.seats.join("；")
-            : String(error.reason ?? "route reason unavailable");
-          const prunedNote = error.pruned === true ? ` ${ROUTE_PRUNED_LINE}.` : "";
+          const prunedNote = error.pruned === true ? `。${ROUTE_PRUNED_LINE}` : "";
           const detail = typeof error.escalateDetail === "string" ? ` ${error.escalateDetail}` : "";
           return {
             isError: true,
             content: [{
               type: "text",
-              text: `run_consult refused: ${LANE_OFF_ROUTE_CODE}. Consult seat(s) fail the ${error.purpose} route `
-                + `(${offenders}). Seats the route expects: ${expectedText}. `
-                + `To insist on these seats, pass why: "<your reason>".${prunedNote}${detail}`,
+              text: `run_consult refused: ${LANE_OFF_ROUTE_CODE}. ${laneOffRouteBody(error, "mcp")}${prunedNote}${detail}`,
             }],
           };
+        }
+        // 被审运行读不到：固定文案（不回显传入的 id 与路径），零席位派出。
+        if (error && error.name === "ReviewedRunNotFoundError") {
+          return { isError: true, content: [{ type: "text", text: RUN_CONSULT_REVIEWED_RUN_NOT_FOUND_TEXT }] };
         }
         // 旧格式注册表 → 具名拒绝 + 迁移命令（零派发，不折成通用失败）。
         {

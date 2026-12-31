@@ -36,6 +36,9 @@ import { parseOptions, loadRun, newRunManager, resolveIsolateFlag, cliWaitOption
 import { assertLanesMergeDocUsable, readRegistry, readRegistryAttempt } from "../registry.js";
 // ADR-0030（TD-151）：前台等待的到期通知行（单一定义处，run/resume/retry 共用）。
 import { printObservationDeadlineNotice } from "./run.js";
+// 重派的路线与暂停核对（与 run / run_dispatch 同一函数）。
+import { checkWorkerDispatchRoute, resolveDispatchPurpose, WORKER_ROUTE_PURPOSES } from "../application/routeCheck.js";
+import { createSecretRedactor } from "../secretRedaction.js";
 // R12: the per-dispatch override shape SSOT (hosted in src/run/dispatchInputs.js;
 // re-exported through runManager.js). Same import discipline as run.js's validators — one source
 // for the CLI/MCP/start faces, zero drift. Adapters(0)→core(2) is downward.
@@ -93,6 +96,12 @@ export async function retryCommand(args, config) {
   }
   if (options.reasoning !== undefined) {
     assertValidReasoningOverride(options.reasoning);
+  }
+  if (options.purpose !== undefined && !WORKER_ROUTE_PURPOSES.includes(options.purpose)) {
+    throw new Error(`--purpose must be one of the closed set: ${WORKER_ROUTE_PURPOSES.join(" | ")}`);
+  }
+  if (options.why !== undefined && (typeof options.why !== "string" || options.why.trim().length === 0)) {
+    throw new Error("--why expects a non-empty reason text");
   }
   const { events } = await loadRun(runId, options, config);
   const agentId = events[0]?.agentId;
@@ -169,12 +178,32 @@ export async function retryCommand(args, config) {
   const manager = newRunManager(config);
   // 重派的注册表句柄：retry 也是派发面——命令入口合成一次，RunManager 不再读盘
   //（读取失败原样带给 start，在它原来的读取点重放，同一失败面与文案）。
+  const retryLanesDoc = lanesDocForCall(options, config, config?.loadLanesConfigFn);
   const retryRegistryAttempt = await readRegistryAttempt(
     resolve(options.registry ?? config.registry),
-    lanesDocForCall(options, config, config?.loadLanesConfigFn),
+    retryLanesDoc,
     {},
     config?.readRegistry ?? readRegistry,
   );
+  // 重派同样按当前路线与暂停说明核对（用途按继承的任务类型推导：生图=image，
+  // 其余=worker；--purpose / --why 与 run 同义）——不能借 retry 复活已暂停或池外的
+  // 车道。拒派在 start 之前抛出，零副作用。
+  const retryPurpose = resolveDispatchPurpose({
+    purposeFlag: options.purpose, taskType: inheritedTaskType ?? undefined,
+  });
+  const routeInfo = await checkWorkerDispatchRoute({
+    purpose: retryPurpose?.purpose ?? null,
+    ...(retryPurpose?.defaulted ? { purposeDefaulted: true } : {}),
+    lane: agentId,
+    ...(options.why !== undefined ? { why: options.why.trim() } : {}),
+    redactString: createSecretRedactor(process.env).redactString,
+    laneHandle: retryRegistryAttempt.registry,
+    ...(retryLanesDoc !== undefined ? { lanesDoc: retryLanesDoc } : {}),
+    ...(config?.routeStatePath !== undefined ? { routeStatePath: config.routeStatePath } : {}),
+    ...(typeof config?.laneQuotaPeekFn === "function" ? { peekFn: config.laneQuotaPeekFn } : {}),
+    ...(config?.quotaSnapshotPath !== undefined ? { snapshotPath: config.quotaSnapshotPath } : {}),
+  });
+  if (routeInfo.line) console.error(`[wao] ${routeInfo.line}`);
   const run = await manager.start(agentId, {
     prompt: promptEvent.prompt,
     registry: options.registry,
@@ -187,6 +216,7 @@ export async function retryCommand(args, config) {
     cwd: options.cwd,
     isolate: resolveIsolateFlag(options),
     ...(inheritedTaskType !== null ? { taskType: inheritedTaskType } : {}),
+    ...(routeInfo.fact ? { routeFact: routeInfo.fact } : {}),
     retryOf: runId,
     // R12: inherited (or flag-replaced) overrides ride start's EXISTING gates —
     // the closed-set/shape assert, the requireCertified mutex (retry has no

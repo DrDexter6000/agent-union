@@ -271,13 +271,16 @@ test("R155-B1: 交付会审——同一谱系第 1、2、3 轮；跨谱系不串
     assert.deepEqual(x1.advisories, [ADOPT]);
     const x2 = await consult(world, { reviewedRunId: "run_other_x" });
     assert.equal(recordOnDisk(world, x2.result.consultId).round, 2);
-    // 被审运行转录读不出：按自己是根，只会少算（不报错、不影响会审）。
-    const ghost = await consult(world, { reviewedRunId: "run_missing_transcript" });
-    assert.equal(recordOnDisk(world, ghost.result.consultId).round, 1);
-    // 第 155 批修正二：核实不到谱系根就不写 lineageRoot，改标"轮次可能偏低"；核实到的不带该标。
-    const ghostRecord = recordOnDisk(world, ghost.result.consultId);
-    assert.ok(!("lineageRoot" in ghostRecord));
-    assert.equal(ghostRecord.roundMayBeLow, true);
+    // 被审运行转录读不出：具名拒绝，零派发、零新记录。
+    const before = readdirSync(world.consultsDir).sort();
+    const calls = [];
+    await assert.rejects(
+      () => runConsult({ ...makeServiceInput(world, calls), reviewedRunId: "run_missing_transcript" }),
+      (error) => error.name === "ReviewedRunNotFoundError",
+    );
+    assert.equal(calls.length, 0);
+    assert.deepEqual(readdirSync(world.consultsDir).sort(), before);
+    // 核实到谱系根的记录写 lineageRoot、不带"轮次可能偏低"。
     assert.equal(recordOnDisk(world, r1.result.consultId).lineageRoot, "run_root_a");
     assert.ok(!("roundMayBeLow" in recordOnDisk(world, r1.result.consultId)));
   } finally {
@@ -750,13 +753,9 @@ test("R155-D3c: 1000 份新记录（带谱系根）——计数不读任何别�
   }
 });
 
-test("R155-D3d: 被审转录读不出——不写 lineageRoot，写 roundMayBeLow:true；没有被审运行的会审两者都不带", async () => {
+test("R155-D3d: 被审运行的谱系根核实不了——不写 lineageRoot，写 roundMayBeLow:true；没有被审运行的会审两者都不带", async () => {
   const world = makeWorld("wao-r155-d3d-");
   try {
-    const unreadable = await consult(world, { reviewedRunId: "run_nowhere" });
-    const record = recordOnDisk(world, unreadable.result.consultId);
-    assert.ok(!("lineageRoot" in record));
-    assert.equal(record.roundMayBeLow, true);
     const plan = await consult(world);
     const planRecord = recordOnDisk(world, plan.result.consultId);
     assert.ok(!("lineageRoot" in planRecord) && !("roundMayBeLow" in planRecord));
