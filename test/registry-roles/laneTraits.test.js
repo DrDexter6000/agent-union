@@ -134,11 +134,13 @@ export function literalOffenders(files) {
  *  同守——第 229 批起 MCP 面拆到 tools/）。 */
 export function importEdgeOffenders(files) {
   const ALLOWED_IMPORTERS = {
-    "src/application/laneProfile.js": new Set(["src/application/lanesView.js", "src/application/leadPreflight.js"]),
-    "src/application/lanesView.js": new Set(["src/commands/lanes.js", "src/application/lanePlan.js"]),
+    "src/application/laneProfile.js": new Set(["src/application/lanesView.js", "src/application/leadPreflight.js", "src/application/dashboardPolicy.js"]),
+    "src/application/lanesView.js": new Set(["src/commands/lanes.js", "src/application/lanePlan.js", "src/application/dashboardPolicy.js"]),
     // 346 批：routeCheck（派发时按路线核对）经 lanePlan 取路线结果；路线数学只用
     // routeLaneRows 的 id/族系/暂停/高峰/额度，不读评分与成本档。
-    "src/application/lanePlan.js": new Set(["src/commands/lanes.js", "src/application/leadPreflight.js", "src/application/routeCheck.js"]),
+    // 派工设定批：dashboardPolicy（看板声明式设定与真引擎预览服务，不进派发/门禁/MCP）
+    // 复用 lanePlan/lanesView/laneProfile，与命令面同源。
+    "src/application/lanePlan.js": new Set(["src/commands/lanes.js", "src/application/leadPreflight.js", "src/application/routeCheck.js", "src/application/dashboardPolicy.js"]),
     "src/commands/lanes.js": new Set(["src/commands/wao.js"]),
     "src/application/leadPreflight.js": new Set(["src/mcp/tools/lead_preflight.js"]),
   };
@@ -184,6 +186,7 @@ const RAW_BLOCKS_WHITELIST = new Set([
   "src/commands/registry.js", // registry validate：两块形状/归属校验
   "src/commands/doctor.js", // 退役覆盖 INFO + 块级配置错误 WARN
   "src/application/onboarding.js", // 原样保留两块写新格式（读原文 + 受护栏写盘）
+  "src/application/dashboardPolicy.js", // 看板本机声明式策略无损写盘（读原文 + 锁/sha256/备份/原子替换，不进派发）
   "src/dispatchResolution.js", // 车道表读取（config/lanes.json，不是 agent 注册表）
   "scripts/migration/registry-lane-overrides.mjs", // 一次性迁移（读原文 → 规划 → 受护栏写盘）
   "scripts/canonical-test.mjs", // 读的是测试干扰登记册（不是 agent 注册表）
