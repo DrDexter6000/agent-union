@@ -145,6 +145,11 @@ const ALLOWED = Object.freeze([
     counts: { handleRead: 2 },
     reason: "看板额度服务：看板进程常驻，每轮读取前取一次句柄（车道、暂停与品牌都从它来）",
   },
+  {
+    path: "src/application/dashboardPolicy.js",
+    counts: { handleRead: 5 },
+    reason: "看板策略服务：每次请求用同一份注册表原文合成句柄；预览与保存共用候选文档的内存合成校验",
+  },
   // ── 例外（非入口、非执行链）：第 264 批只读面/CLI onboarding 的既有读取缝，本批不改 ──
   {
     path: "src/application/registryInventory.js",

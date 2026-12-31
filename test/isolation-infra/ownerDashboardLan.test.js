@@ -24,8 +24,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { createServer } from "node:net";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { createOwnerDashboardServer } from "../../src/ownerDashboardServer.js";
+import { createDashboardPolicy } from "../../src/application/dashboardPolicy.js";
 import { listenerPidsOfPort } from "../../src/application/dashboardWinFacts.js";
 import {
   createLanAuth,
@@ -87,7 +91,7 @@ function deterministicRandom() {
 }
 
 /** 一个 lan:true 的真监听服务（随机端口、注入 fake 网卡与读模型；可选拨钟与随机源）。 */
-function makeLanServer({ nowFn, randomBytesFn, streams, readModel } = {}) {
+function makeLanServer({ nowFn, randomBytesFn, streams, readModel, policyService } = {}) {
   const server = createOwnerDashboardServer({
     runDir: "/server/owned/runs",
     env: {},
@@ -96,6 +100,7 @@ function makeLanServer({ nowFn, randomBytesFn, streams, readModel } = {}) {
     networkInterfacesFn: () => FAKE_IFACES,
     createReadModelFn: readModel ?? stubReadModel,
     createWorkerStreamsFn: streams ?? stubStreams,
+    ...(policyService !== undefined ? { policyService } : {}),
     ...(nowFn !== undefined ? { nowFn } : {}),
     ...(randomBytesFn !== undefined ? { randomBytesFn } : {}),
   });
@@ -183,6 +188,59 @@ test("LAN local: loopback socket + Host 127.0.0.1:<port> keeps the pass-free loc
   assert.deepEqual([typed.status, typed.headers.location], [302, `http://127.0.0.1:${port}/v2/`], "the localhost entry goes to the one real address");
   const notEntry = await rawRequest(port, "/api/overview", { host: `localhost:${port}` });
   assert.equal(notEntry.status, 401, "localhost as a Host on a data route is not a page entry: 401");
+});
+
+test("policy over TCP: local save works, LAN preview requires a session, and authenticated LAN cannot save", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-policy-lan-"));
+  const registryPath = join(dir, "agents.json");
+  const raw = '{"routes":{"notes":["original"]}}\n';
+  writeFileSync(registryPath, raw);
+  const service = createDashboardPolicy({
+    registryPath, snapshotPath: join(dir, "quota.json"), routeStatePath: join(dir, "rotation.json"),
+    lanesDoc: { ok: true, sha256: "1".repeat(64), lanes: [], issues: [] },
+  });
+  const s = makeLanServer({ policyService: service });
+  t.after(async () => {
+    await s.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  await s.listen();
+  const port = s.address().port;
+  const localHost = LOCAL_HOST_AT(port);
+  const lanHost = LAN_HOST_AT(port);
+  const path = "/api/policy";
+  const previewPath = path + "/preview";
+  const local = await rawRequest(port, path, { host: localHost });
+  assert.deepEqual([local.status, local.json.configured, local.json.writable], [200, true, true]);
+  const draft = { routes: { notes: ["updated"] } };
+  const body = JSON.stringify({ ...draft, expectedVersion: local.json.version });
+  const headers = { "content-type": "application/json" };
+  for (const [url, method, payload] of [[path, "GET", null], [path, "PUT", body], [previewPath, "POST", JSON.stringify(draft)]]) {
+    const r = await rawRequest(port, url, { host: lanHost, method, headers, body: payload });
+    assert.deepEqual([r.status, r.json], [401, { error: "unauthorized" }]);
+  }
+  const connection = await rawRequest(port, "/api/lan", { host: localHost });
+  const auth = await rawRequest(port, "/api/auth", {
+    host: lanHost, method: "POST", headers, body: JSON.stringify({ ticket: connection.json.ticket }),
+  });
+  assert.equal(auth.status, 200);
+  const lanHeaders = { ...headers, cookie: auth.setCookie.split(";")[0], "x-forwarded-host": localHost };
+  const lan = await rawRequest(port, path, { host: lanHost, headers: lanHeaders });
+  assert.deepEqual([lan.status, lan.json.writable], [200, false]);
+  const preview = await rawRequest(port, previewPath, { host: lanHost, method: "POST", headers: lanHeaders, body: JSON.stringify(draft) });
+  assert.deepEqual([preview.status, preview.json.ok, preview.json.preview.notes], [200, true, ["updated"]]);
+  const forbidden = await rawRequest(port, path, {
+    host: lanHost, method: "PUT", headers: { ...lanHeaders, origin: "http://" + localHost }, body,
+  });
+  assert.deepEqual([forbidden.status, forbidden.json], [403, { error: "forbidden" }]);
+  assert.equal(readFileSync(registryPath, "utf8"), raw);
+  assert.deepEqual(readdirSync(dir), ["agents.json"]);
+  const saved = await rawRequest(port, path, {
+    host: localHost, method: "PUT", headers: { ...headers, origin: "http://" + localHost }, body,
+  });
+  assert.deepEqual([saved.status, saved.json.ok, saved.json.writable], [200, true, true]);
+  assert.deepEqual(JSON.parse(readFileSync(registryPath, "utf8")).routes.notes, ["updated"]);
+  assert.equal(readFileSync(join(dir, saved.json.backupFile), "utf8"), raw);
 });
 
 // =====================================================================

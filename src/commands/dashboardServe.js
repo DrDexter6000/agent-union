@@ -43,6 +43,7 @@ import { resolve } from "node:path";
 import { parseOptions } from "./shared.js";
 import { createOwnerDashboardServer } from "../ownerDashboardServer.js";
 import { createQuotaBoard } from "../application/quotaBoard.js";
+import { createDashboardPolicy } from "../application/dashboardPolicy.js";
 // LAN 批：局域网选址（shared 平台层注入读数；serve 进程在本机跑，读真实网卡表）。
 import { selectLanAddresses, isValidLanIpv4 } from "../platform/lanAddress.js";
 import {
@@ -77,7 +78,7 @@ const GENERATION_RE = /^[0-9a-f]{16}$/;
  * --local-only 互斥，值必须是合法的局域网 IPv4（fail-closed）。
  *
  * @param {string[]} args — serve 之后的参数
- * @param {object} config — 进程配置（serve 只用显式参数，不读 config 的路径）
+ * @param {object} config — 进程配置（registry 用于额度与派工策略）
  * @param {object} [injections] — { createServerFn, verifyStateDirFn, readCreatedAtFn, exitFn, log,
  *   stopBudgetMs, writeCandidateFn, createLoggerFn, buildSnapshotFn, readInstanceFn,
  *   nowFn, pollMs, selectLanAddressesFn }（测试缝；exitFn 缺省是 process.exit）
@@ -241,8 +242,8 @@ export async function dashboardServeCommand(args, config, injections = {}) {
   // 修正一 #8：实例日志写不进去也是启动失败——同一条收尾，不抛错、不挂住。
   if (!await logOrFail(`serve start generation ${generation} port ${port} bind ${bindHost}`)) return;
 
-  // 3. 服务（构造即校验固定静态资源，缺了起不来）。车道页的额度面由进程配置里的
-  //    注册表路径（已按安装根解析）建出来；没有配置就不建，/api/quota 应答全空、不读。
+  // 3. 服务（构造即校验固定静态资源，缺了起不来）。额度和派工策略使用进程配置里的
+  //    注册表路径；认证读取本看板的运行目录。未配注册表时，两项读取接口返回空形状。
   //    LAN 批：缺省 lan:true + host 0.0.0.0（本机免密 + 局域网口令锁）；--local-only
   //    退回 lan:false + 127.0.0.1。只有显式 --lan-host 才把 lanHost 传给服务端（固定）；
   //    自动选址时不传——服务端按 5 秒 TTL 自己刷新。配置里只有监听事实，没有任何秘密。
@@ -253,7 +254,10 @@ export async function dashboardServeCommand(args, config, injections = {}) {
       host: bindHost,
       ...(lan && typeof lanHostArg === "string" ? { lanHost: lanHostArg } : {}),
       ...(typeof config?.registry === "string" && config.registry.length > 0
-        ? { quotaBoard: createQuotaBoard({ registryPath: config.registry }) }
+        ? {
+          quotaBoard: createQuotaBoard({ registryPath: config.registry }),
+          policyService: createDashboardPolicy({ registryPath: config.registry, runDir }),
+        }
         : {}),
     });
   } catch {

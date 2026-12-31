@@ -11,7 +11,7 @@
 //   - Sec-Fetch-Site: same-origin (or absent) on every data route; the /v2 page entry
 //     accepts a bookmark navigation (Sec-Fetch-Site: none) — both with the right Host,
 //   - bind 127.0.0.1 only + port 0|1024..65535, any other host/port rejected BEFORE listen,
-//   - GET only (other methods → 405), unknown route → fixed 404,
+//   - each route only accepts its declared methods, unknown route → fixed 404,
 //   - 145a: the retired "/" and "/index.html" answer 302 → /v2/ (empty body, safe headers);
 //     the retired UI files and /api/runs + /api/activity are gone,
 //   - mandatory safe headers (no-store/nosniff/no-referrer/CSP) and NO CORS opt-in.
@@ -27,9 +27,11 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { Readable } from "node:stream";
 
 import { createOwnerDashboardServer } from "../../src/ownerDashboardServer.js";
 import { defaultControlIo } from "../../src/application/dashboardControl.js";
+import { EMPTY_DASHBOARD_POLICY, POLICY_BODY_MAX_BYTES } from "../../src/application/dashboardPolicy.js";
 
 const PORT = 18090;
 const HOST = `127.0.0.1:${PORT}`;
@@ -37,8 +39,9 @@ const HERE = join(fileURLToPath(new URL(".", import.meta.url)));
 
 // ===== Fake req/res + drive helper (pure, in-memory) =====
 
-function drive(handler, { method = "GET", url = "/", headers = {} } = {}) {
-  const req = { method, url, headers: { host: HOST, ...headers } };
+function drive(handler, { method = "GET", url = "/", headers = {}, body } = {}) {
+  const requestBody = body instanceof Readable ? body : Readable.from(body === undefined ? [] : [Buffer.from(body)]);
+  const req = Object.assign(requestBody, { method, url, headers: { host: HOST, ...headers } });
   const state = { statusCode: 200, headers: {}, body: "", ended: false };
   const res = {
     setHeader(k, v) { state.headers[String(k).toLowerCase()] = v; },
@@ -55,7 +58,7 @@ function drive(handler, { method = "GET", url = "/", headers = {} } = {}) {
 const jsonOf = (r) => JSON.parse(r.body);
 
 // Build a server with deterministic config. No credential exists (batch 272).
-function makeServer({ host, port, randomBytesFn, createReadModelFn } = {}) {
+function makeServer({ host, port, randomBytesFn, createReadModelFn, policyService } = {}) {
   return createOwnerDashboardServer({
     runDir: "/server/owned/runs",
     env: {},
@@ -63,6 +66,7 @@ function makeServer({ host, port, randomBytesFn, createReadModelFn } = {}) {
     ...(host !== undefined ? { host } : {}),
     ...(randomBytesFn !== undefined ? { randomBytesFn } : {}),
     ...(createReadModelFn !== undefined ? { createReadModelFn } : {}),
+    ...(policyService !== undefined ? { policyService } : {}),
     nowFn: () => 1_000_000,
   });
 }
@@ -99,7 +103,8 @@ test("HOST GUARD (272): a wrong Host is 401 on EVERY route", async () => {
     "/api/overview", "/api/workers", "/api/attention", "/api/worker?runId=run_1",
     "/api/artifact?runId=run_1&commit=" + "c".repeat(40) + "&fileIndex=0",
     "/api/worker/activity?runId=run_1", "/api/worker/event?runId=run_1&seq=1&part=output",
-    "/api/worker/stream?runId=run_1", "/api/session", "/v2/", "/v2/app.js", "/health", "/", "/unknown",
+    "/api/worker/stream?runId=run_1", "/api/policy", "/api/policy/preview",
+    "/api/session", "/v2/", "/v2/app.js", "/health", "/", "/unknown",
   ];
   for (const url of routes) {
     for (const host of ["attacker.example:18090", "127.0.0.1:1", "", undefined]) {
@@ -132,7 +137,7 @@ test("FETCH METADATA (272): a data route accepts only same-origin (or NO Sec-Fet
     "/api/overview", "/api/workers", "/api/attention", "/api/worker?runId=run_1",
     "/api/artifact?runId=run_1&commit=" + "c".repeat(40) + "&fileIndex=0",
     "/api/worker/activity?runId=run_1", "/api/worker/event?runId=run_1&seq=1&part=output",
-    "/api/worker/stream?runId=run_1",
+    "/api/worker/stream?runId=run_1", "/api/policy", "/api/policy/preview",
   ];
   // Bad parameters and odd spellings that collapse onto a data path meet the guard first as well.
   const collapsed = ["/x/../api/overview", "//x/api/overview", "/api\\overview", "http://attacker.example/api/overview"];
@@ -493,6 +498,7 @@ test("CONFIG (272): unknown config keys are rejected before any side effect — 
     createWorkerStreamsFn: () => ({ full: () => false, open: async () => ({ ok: true }), closeAll: () => {} }),
     refreshIntervalMs: 5000,
     quotaBoard: { read: async () => ({ refreshing: false, readAt: null, subscriptions: [], laneBrands: {} }), close: () => {} },
+    policyService: { read: async () => ({}), preview: async () => ({}), save: async () => ({}) },
     lan: false,
     lanHost: null,
     networkInterfacesFn: () => ({}),
@@ -577,6 +583,7 @@ test("ownerDashboardServer.js imports exactly the pinned set (node builtins + ap
   const sources = [...src.matchAll(/^import\s+(?:[\s\S]*?)\s+from\s+"([^"]+)";$/gm)].map((m) => m[1]).sort();
   assert.deepEqual(sources, [
     "./application/dashboardLanAuth.js", // LAN: the in-memory passcode/ticket/session store
+    "./application/dashboardPolicy.js", // dispatch policy DTO and request body limit
     "./application/openFailures.js", // 270: the one unresolved-failure list (overview counts + History filter)
     "./application/ownerArtifact.js", // 141a: Git object reads (numstat, image bytes) for /api/worker + /api/artifact
     "./application/ownerAttention.js", // 140c: the attention derivation
@@ -605,4 +612,91 @@ test("ownerDashboardServer.js imports exactly the pinned set (node builtins + ap
   assert.ok(!src.includes("dashboardLink.js"), "272: the long-term link key module is gone");
   // LAN 批：凭据只存内存——服务不许再引入任何落盘的口令/票据存储。
   assert.ok(!src.includes("writeFileSync") && !src.includes("appendFile"), "LAN: the server never writes files (credentials are in-memory only)");
+});
+
+test("policyService config is fail-closed and the default policy is read-only", async () => {
+  const read = () => ({});
+  const preview = () => ({});
+  const save = () => ({});
+  for (const policyService of [null, [], 1, {}, { preview, save }, { read, save }, { read, preview, save: "no" }]) {
+    assert.throws(() => createOwnerDashboardServer({ runDir: "/x", policyService }), /invalid policyService/);
+  }
+  const empty = await drive(makeServer().handler, { url: "/api/policy" });
+  assert.equal(empty.status, 200);
+  assert.deepEqual(jsonOf(empty), EMPTY_DASHBOARD_POLICY);
+  assertSafeHeaders(empty);
+});
+
+test("policy routes dispatch bounded JSON to the service and hide unexpected exceptions", async () => {
+  const calls = [];
+  const service = {
+    read(options) { calls.push(["read", options]); return { configured: true, writable: false }; },
+    preview(payload) { calls.push(["preview", payload]); return { ok: true, preview: null, issues: [] }; },
+    save(payload) { calls.push(["save", payload]); return { ok: false, status: 409, error: "conflict" }; },
+  };
+  const { handler } = makeServer({ policyService: service });
+  const draft = { routes: { notes: [] } };
+  const save = { ...draft, expectedVersion: "1".repeat(64) };
+  const headers = { "content-type": "application/json; charset=utf-8", origin: "http://" + HOST };
+  assert.deepEqual(jsonOf(await drive(handler, { url: "/api/policy" })), { configured: true, writable: true });
+  const preview = await drive(handler, { method: "POST", url: "/api/policy/preview", headers, body: JSON.stringify(draft) });
+  assert.equal(preview.status, 200);
+  assert.deepEqual(jsonOf(preview), { ok: true, preview: null, issues: [] });
+  const saved = await drive(handler, { method: "PUT", url: "/api/policy", headers, body: JSON.stringify(save) });
+  assert.equal(saved.status, 409);
+  assert.equal(jsonOf(saved).error, "conflict");
+  assert.deepEqual(calls, [["read", { writable: true }], ["preview", draft], ["save", save]]);
+  service.save = () => { throw new Error("private C:\\fixtures\\agents.json"); };
+  const failed = await drive(handler, { method: "PUT", url: "/api/policy", headers, body: "{}" });
+  assert.deepEqual([failed.status, jsonOf(failed)], [500, { error: "internal" }]);
+});
+
+test("policy routes enforce raw path, methods, query, origin and body limits before service calls", async () => {
+  const fail = () => assert.fail("guarded request called the policy service");
+  const { handler } = makeServer({ policyService: { read: fail, preview: fail, save: fail } });
+  const headers = { "content-type": "application/json" };
+  for (const [url, method, allow] of [
+    ["/api/policy", "POST", "GET, PUT"],
+    ["/api/policy/preview", "GET", "POST"],
+    ["/api/overview", "PUT", "GET"],
+  ]) {
+    const response = await drive(handler, { url, method });
+    assert.deepEqual([response.status, response.headers.allow], [405, allow]);
+  }
+  for (const [url, method] of [
+    ["/api/policy", "GET"], ["/api/policy", "PUT"], ["/api/policy/preview", "POST"],
+  ]) {
+    for (const alias of ["/v2/.." + url, "/v2/%2e%2e" + url, "http://" + HOST + url]) {
+      const response = await drive(handler, { method, url: alias, headers, body: "{}" });
+      assert.deepEqual([response.status, jsonOf(response)], [404, { error: "not_found" }]);
+    }
+    const query = await drive(handler, { method, url: url + "?writable=true", headers, body: "{}" });
+    assert.deepEqual([query.status, jsonOf(query)], [400, { error: "bad_request" }]);
+  }
+  for (const origin of ["null", "https://" + HOST, "http://" + HOST + "/", "http://localhost:" + PORT]) {
+    const response = await drive(handler, { method: "PUT", url: "/api/policy", headers: { ...headers, origin }, body: "{}" });
+    assert.deepEqual([response.status, jsonOf(response)], [403, { error: "forbidden" }]);
+  }
+  for (const [method, url] of [["PUT", "/api/policy"], ["POST", "/api/policy/preview"]]) {
+    const response = await drive(handler, { method, url, headers, body: " ".repeat(POLICY_BODY_MAX_BYTES + 1) });
+    assert.deepEqual([response.status, response.headers.connection, jsonOf(response)], [400, "close", { error: "bad_request" }]);
+    const wrongType = await drive(handler, { method, url, headers: { "content-type": "text/plain" }, body: "{}" });
+    assert.deepEqual([wrongType.status, wrongType.headers.connection], [400, "close"]);
+    const malformed = await drive(handler, { method, url, headers, body: '{"unterminated"' });
+    assert.deepEqual([malformed.status, jsonOf(malformed)], [400, { error: "bad_request" }]);
+  }
+});
+
+test("a stalled policy request returns a bounded 400 and closes the connection", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const unexpected = () => assert.fail("a stalled request reached the policy service");
+  const { handler } = makeServer({ policyService: { read: unexpected, preview: unexpected, save: unexpected } });
+  const body = new Readable({ read() {} });
+  t.after(() => body.destroy());
+  const pending = drive(handler, {
+    method: "POST", url: "/api/policy/preview", headers: { "content-type": "application/json" }, body,
+  });
+  t.mock.timers.tick(5000);
+  const result = await pending;
+  assert.deepEqual([result.status, result.headers.connection, jsonOf(result)], [400, "close", { error: "bad_request" }]);
 });

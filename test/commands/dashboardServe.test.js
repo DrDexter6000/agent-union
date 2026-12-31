@@ -213,7 +213,7 @@ test("serve (272): a leftover link.key is deleted before listen, and the server 
   assert.deepEqual([created[0].lan, created[0].host], [true, "0.0.0.0"], "the DEFAULT serve is the dual-bind LAN mode");
 });
 
-test("serve: 进程配置带注册表路径时，服务的配置里带上建好的车道额度面（quotaBoard.read/close）", async (t) => {
+test("serve: 进程配置带注册表路径时，同时接入额度和派工策略服务", async (t) => {
   const setup = world({});
   t.after(setup.cleanup);
   setup.injections.pollMs = 25;
@@ -230,7 +230,9 @@ test("serve: 进程配置带注册表路径时，服务的配置里带上建好�
   const board = created[0].quotaBoard;
   assert.ok(board && typeof board.read === "function" && typeof board.close === "function",
     "额度面是 { read, close } 形状的服务（注册表路径在它自己肚子里，不进服务配置）");
-  assert.deepEqual(Object.keys(created[0]).filter((k) => k !== "quotaBoard").sort(), ["host", "lan", "port", "runDir"]);
+  const policy = created[0].policyService;
+  for (const method of ["read", "preview", "save"]) assert.equal(typeof policy[method], "function");
+  assert.deepEqual(Object.keys(created[0]).sort(), ["host", "lan", "policyService", "port", "quotaBoard", "runDir"]);
 });
 
 test("serve (272): an undeletable link.key (a directory) does not stop the start", async (t) => {

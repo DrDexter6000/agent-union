@@ -1,10 +1,7 @@
 // src/ownerDashboardServer.js
 //
-// M12-8C Package C: ownerDashboardServer — a read-only HTTP boundary for the local
-// trusted Owner client to observe worker runs in real time WITHOUT increasing Lead
-// context cost. It is facts-only: it NEVER stops / retries / continues / repackages /
-// decides, and performs NO semantic judgment. Every endpoint projects a bounded,
-// read-only view of the Owner read model (which reuses the SINGLE application SSOTs).
+// Owner dashboard HTTP boundary for observing worker runs and editing dispatch policy.
+// Run data comes from the Owner read model. The policy service owns the registry I/O.
 //
 // Trust boundary (enforced fail-closed, in order):
 //   - LAN 批前只绑 127.0.0.1；LAN 批起 createOwnerDashboardServer({ lan: true }) 双开：
@@ -25,7 +22,7 @@
 //     有效的 wao_dash_sid 会话 Cookie（POST /api/auth 用口令或一次性票据换）；
 //     /health 与 /api/lan 只对真本机可见。口令、票据、会话全部只存于 serve 进程内存，
 //     不落盘、不进环境变量/命令行/URL——看板重启即全部失效。
-//   - GET only（lan:true 下唯一例外：POST /api/auth）— every other method → 405.
+//   - GET for reads, POST for LAN authentication and policy previews, PUT for local policy saves.
 //     No CORS opt-in: OPTIONS is NOT preflight-handled and never sets
 //     Access-Control-Allow-*.
 //   - No client-supplied runDir / host. Server-owned paths are bound at
@@ -40,8 +37,7 @@
 //   - Any injected service error → fixed 500 {error:"internal"} — NEVER raw
 //     exception text, path, token, prompt, command, PID, provider session, or
 //     credential.
-//   - Every route is a single-snapshot read — this server appends NO transcript
-//     and mutates NO worktree.
+//   - Policy saves require a true local connection and an exact loopback Origin when supplied.
 //
 // Batch 140c (decision 0131 §7): /api/overview, /api/workers and /api/attention
 // read ONE in-memory publication built from the Owner read model.
@@ -236,6 +232,7 @@ import { OWNER_STREAM_CURSOR_RE, createWorkerStreams } from "./application/owner
 import { readVerificationGateFact, readVerificationWaiterFact } from "./application/verificationGateView.js";
 // 车道页的额度面：没配注册表时 /api/quota 的固定空应答（形状的唯一出处）。
 import { EMPTY_QUOTA_BOARD } from "./application/quotaBoard.js";
+import { EMPTY_DASHBOARD_POLICY, POLICY_BODY_MAX_BYTES } from "./application/dashboardPolicy.js";
 import { SAFE_BUCKET_SLUG_RE } from "./projectBuckets.js";
 // LAN 批（第 1A 批）：多网卡选址在 shared 平台层；口令/票据/会话在 application 层。
 // 凭据（口令、票据、会话）全部只在进程内存里（createLanAuth），绝不落盘、不进
@@ -267,7 +264,7 @@ const LAN_STREAM_RECHECK_MS = 5000;
 // summaryCache / token / linkKeyFile cannot be silently ignored.
 const CONFIG_KEYS = Object.freeze(new Set([
   "runDir", "env", "host", "port", "randomBytesFn", "nowFn", "loadAssetFn",
-  "createReadModelFn", "createWorkerStreamsFn", "refreshIntervalMs", "quotaBoard",
+  "createReadModelFn", "createWorkerStreamsFn", "refreshIntervalMs", "quotaBoard", "policyService",
   "lan", "lanHost", "networkInterfacesFn",
 ]));
 
@@ -297,6 +294,7 @@ function issueHex(randomBytesFn, bytes) {
 // maximum number of streams.
 const ERR = Object.freeze({
   unauthorized: { error: "unauthorized" },
+  forbidden: { error: "forbidden" },
   method_not_allowed: { error: "method_not_allowed" },
   not_found: { error: "not_found" },
   bad_request: { error: "bad_request" },
@@ -650,11 +648,11 @@ function readBoundedBody(req, limit, timeoutMs = 5000) {
  * Content-Type 不合法或正文超限/超时给固定 400 并附 connection: close（未读完的
  * 正文不再消费，响应结束后由 Node 断开连接——绝不挂起）。
  */
-const LAN_AUTH_CONTENT_TYPE_RE = /^application\/json(?:\s*;\s*charset=utf-8)?$/i;
+const JSON_CONTENT_TYPE_RE = /^application\/json(?:\s*;\s*charset=utf-8)?$/i;
 
 async function serveLanAuth(ctx, req, res) {
   const contentType = req.headers["content-type"];
-  if (typeof contentType !== "string" || !LAN_AUTH_CONTENT_TYPE_RE.test(contentType.trim())) {
+  if (typeof contentType !== "string" || !JSON_CONTENT_TYPE_RE.test(contentType.trim())) {
     return sendJson(res, 400, ERR.bad_request, { connection: "close" });
   }
   const raw = await readBoundedBody(req, LAN_BODY_MAX_BYTES);
@@ -691,6 +689,48 @@ async function serveLanAuth(ctx, req, res) {
     return sendJson(res, 500, ERR.internal); // 随机源坏了：固定 500，绝不下发弱凭据
   }
   return sendJson(res, 200, { ok: true }, { "set-cookie": ctx.lanAuth.sessionCookie(session.token) });
+}
+
+const POLICY_ROUTES = new Map([
+  ["/api/policy", { methods: ["GET", "PUT"], allow: "GET, PUT" }],
+  ["/api/policy/preview", { methods: ["POST"], allow: "POST" }],
+]);
+
+async function servePolicy(ctx, req, res, sp, isLocal, route) {
+  const { method } = req;
+  if (!route.methods.includes(method)) return sendJson(res, 405, ERR.method_not_allowed, { allow: route.allow });
+  if (method === "PUT") {
+    const { origin } = req.headers;
+    if (!isLocal || (origin !== undefined && origin !== "http://127.0.0.1:" + ctx.effectivePort())) {
+      return sendJson(res, 403, ERR.forbidden);
+    }
+  }
+  if (sp.size > 0) return sendJson(res, 400, ERR.bad_request);
+  const service = ctx.policyService;
+  try {
+    if (method === "GET") {
+      if (service === null) return sendJson(res, 200, EMPTY_DASHBOARD_POLICY);
+      const result = await service.read({ writable: isLocal });
+      return sendJson(res, 200, { ...result, writable: isLocal && result.configured !== false });
+    }
+    const contentType = req.headers["content-type"];
+    if (typeof contentType !== "string" || !JSON_CONTENT_TYPE_RE.test(contentType.trim())) {
+      return sendJson(res, 400, ERR.bad_request, { connection: "close" });
+    }
+    const raw = await readBoundedBody(req, POLICY_BODY_MAX_BYTES);
+    if (raw === null) return sendJson(res, 400, ERR.bad_request, { connection: "close" });
+    let payload;
+    try {
+      payload = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw));
+    } catch {
+      return sendJson(res, 400, ERR.bad_request);
+    }
+    if (service === null) return sendJson(res, 503, ERR.unavailable);
+    const result = await (method === "PUT" ? service.save(payload) : service.preview(payload));
+    return sendJson(res, result.ok ? 200 : result.status, result);
+  } catch {
+    return sendJson(res, 500, ERR.internal);
+  }
 }
 
 // Reject unknown keys AND repeated keys (strict, no reflection).
@@ -1410,13 +1450,12 @@ function createHandler(ctx) {
     const sp = u.searchParams;
     const rawPath = rawPathOf(req);
     const dataRoute = u.pathname.startsWith("/api/");
-    // LAN 批：POST /api/auth 是全站唯一的非 GET 路由（仅 lan: true 且**原始路径**恰为
-    // /api/auth；lan:false 时全站 GET only，POST 照旧 405 Allow: GET）。归一化后才落到
-    // /api/auth 的写法（/v2/../api/auth、//api/auth）不算——认证入口不收非规范路径。
+    // 认证入口要求原始路径精确匹配。策略路由先过 Host 和会话门，再判请求方法。
     const authPath = u.pathname === "/api/auth" && rawPath === "/api/auth";
     const authPost = req.method === "POST" && ctx.lan === true && authPath;
+    const policyRoute = POLICY_ROUTES.get(u.pathname);
     // Method-first（URL 解析之后即可判定；解析失败已是固定 400，不泄露路由）。
-    if (req.method !== "GET" && !authPost) {
+    if (req.method !== "GET" && !authPost && policyRoute === undefined) {
       return sendJson(res, 405, ERR.method_not_allowed, {
         allow: ctx.lan === true && authPath ? "POST" : "GET",
       });
@@ -1441,6 +1480,12 @@ function createHandler(ctx) {
     // 真本机 = socket 两端回环（lan:true）且 Host 恰好是 127.0.0.1:<port>。/health、
     // /api/lan 与全部 API 的免密门都读这一个判定。
     const isLocal = isLocalRequest(ctx, req);
+
+    if (policyRoute !== undefined) {
+      if (!guardLanApi(ctx, req, res, isLocal)) return undefined;
+      if (rawPath !== u.pathname) return sendJson(res, 404, ERR.not_found);
+      return servePolicy(ctx, req, res, sp, isLocal, policyRoute);
+    }
 
     // LAN 批：口令/票据换会话（本机调用它也没关系——拿到的是又一枚会话）。
     if (authPost) return serveLanAuth(ctx, req, res);
@@ -1571,6 +1616,7 @@ function createHandler(ctx) {
  * @param {Function} [config.createWorkerStreamsFn] — injectable (testing) factory of
  *   the Activity event-stream hub `({ readModel, env, authorize }) => hub`; default
  *   `createWorkerStreams({ readModel, env })`.
+ * @param {object} [config.policyService] — dispatch policy service with read(), preview(), save().
  * @param {number} [config.refreshIntervalMs=5000] — interval of the read-model
  *   refresh chain; must be a positive integer (rejected BEFORE listen).
  * @returns {{nonce: string, handler: Function, server: http.Server,
@@ -1601,7 +1647,7 @@ export function createOwnerDashboardServer(config) {
     runDir, env,
     host, port,
     randomBytesFn, nowFn, loadAssetFn,
-    createReadModelFn, createWorkerStreamsFn, refreshIntervalMs, quotaBoard,
+    createReadModelFn, createWorkerStreamsFn, refreshIntervalMs, quotaBoard, policyService,
     lan, lanHost, networkInterfacesFn,
   } = config;
 
@@ -1652,6 +1698,10 @@ export function createOwnerDashboardServer(config) {
     && (quotaBoard === null || typeof quotaBoard !== "object" || typeof quotaBoard.read !== "function" || typeof quotaBoard.close !== "function")) {
     throw new TypeError("invalid quotaBoard: an object with read() and close() is required");
   }
+  if (policyService !== undefined && (policyService === null || typeof policyService !== "object"
+    || !["read", "preview", "save"].every((method) => typeof policyService[method] === "function"))) {
+    throw new TypeError("invalid policyService: an object with read(), preview() and save() is required");
+  }
   const intervalMs = refreshIntervalMs === undefined ? DEFAULT_REFRESH_INTERVAL_MS : refreshIntervalMs;
   if (!Number.isSafeInteger(intervalMs) || intervalMs <= 0) {
     throw new Error(`invalid refreshIntervalMs: must be a positive integer (default ${DEFAULT_REFRESH_INTERVAL_MS})`);
@@ -1669,6 +1719,7 @@ export function createOwnerDashboardServer(config) {
     assets,
     now: ctxNow,
     quotaBoard: quotaBoard ?? null,
+    policyService: policyService ?? null,
     // 145b：实例身份 nonce（/health 回显；复用检查核对）。不承载凭据语义。
     nonce: issueHex(randomBytesFn, 16),
     // Batch 141a: proves a run's delivery objects against its repository (commit type,
