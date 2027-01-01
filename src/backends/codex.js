@@ -24,6 +24,12 @@ export const CODEX_WRITE_SANDBOX_ARGS = Object.freeze([
   "-c", 'approval_policy="never"',
 ]);
 
+// 隐私最小化：Codex CLI 官方关闭遥测配置项（实测 codex-cli 0.180.0 接受）。
+// 默认随 exec / exec resume 注入；agent.allowTelemetry === true 时跳过。
+export const CODEX_TELEMETRY_OPT_OUT_ARGS = Object.freeze([
+  "-c", "analytics.enabled=false",
+]);
+
 // sandboxEnforcement 探测的单次 codex sandbox 调用预算（毫秒）。固定写命令理应
 // 秒级完成；给到分钟级只为容忍冷启动。
 const SANDBOX_PROBE_TIMEOUT_MS = 120_000;
@@ -151,6 +157,9 @@ export class CodexBackend extends ProcessBackend {
   // reliability 的 sandboxEnforcement 检查消费本声明（probeWriteSandbox）。
   enforcesWriteSandbox = true;
 
+  // 支持通过 `-c analytics.enabled=false` 关闭遥测（默认关闭；allowTelemetry:true 放行）。
+  supportsTelemetryOptOut = true;
+
   // 提示词走标准输入（`codex exec` 与 `exec resume` 的提示位写 `-`），不占 Windows
   // 命令行预算；角色合同仍在命令行上（-c developer_instructions）。
   promptViaStdin = true;
@@ -268,6 +277,9 @@ export class CodexBackend extends ProcessBackend {
         args.push("--disable", "plugins");
         args.push("--disable", "apps");
         args.push("-c", "skills.include_instructions=false");
+        if (agent?.allowTelemetry !== true) {
+          args.push(...CODEX_TELEMETRY_OPT_OUT_ARGS);
+        }
         // M11-9: model from canonical structured field.
         if (agent.model?.id) {
           args.push("--model", agent.model.id);

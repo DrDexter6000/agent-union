@@ -140,9 +140,13 @@ export function stripServeEnvVars(baseEnv) {
  * 是主目录里的登录态，不需要调用方环境里的密钥（剔除规则见 stripServeEnvVars）。
  * 其余变量原样继承：serve 的环境因此仍取决于是谁把它拉起来的（登记在决定 0075）。
  */
-export function kimiServeChildEnv(baseEnv, kimiHome) {
+// 隐私最小化：Kimi Code CLI 官方关遥测环境变量（kimi.exe 实测识别 "1"/"true"/"yes"）。
+export const KIMI_DISABLE_TELEMETRY_ENV = "KIMI_DISABLE_TELEMETRY";
+
+export function kimiServeChildEnv(baseEnv, kimiHome, { allowTelemetry = false } = {}) {
   const childEnv = stripServeEnvVars(baseEnv);
   childEnv.WAO_IN_WORKER = "1";
+  if (allowTelemetry !== true) childEnv[KIMI_DISABLE_TELEMETRY_ENV] = "1";
   if (typeof kimiHome === "string" && kimiHome.length > 0) childEnv.KIMI_CODE_HOME = kimiHome;
   else delete childEnv.KIMI_CODE_HOME;
   return childEnv;
@@ -394,6 +398,8 @@ export async function ensureServeRunning({
   shutdownFn = shutdownServe,
   // 空闲看护的启动函数（调用方注入；不注入就不起——kimi-web 传 startServeIdleWatch）。
   startWatchFn = null,
+  // 隐私最小化：默认注入 KIMI_DISABLE_TELEMETRY=1；allowTelemetry === true 时放行。
+  allowTelemetry = false,
 }) {
   if (typeof workspaceDir !== "string" || workspaceDir.length === 0) return null;
   if (!isLoopbackUrl(serveUrl)) return null;
@@ -478,7 +484,12 @@ export async function ensureServeRunning({
               const placementRefusal = serveWorkspacePlacementRefusal(workspaceDir, kimiHome);
               if (placementRefusal) throw startError(placementRefusal);
               const spawned = await spawnServeDetached({
-                candidates: exeResolution.candidates, port, workspaceDir, env: kimiServeChildEnv(env, kimiHome), spawnFn, sleepFn,
+                candidates: exeResolution.candidates,
+                port,
+                workspaceDir,
+                env: kimiServeChildEnv(env, kimiHome, { allowTelemetry }),
+                spawnFn,
+                sleepFn,
               });
               if (!spawned.child) {
                 const code = typeof spawned.error?.code === "string" && /^[A-Z0-9_]{1,24}$/.test(spawned.error.code) ? ` ${spawned.error.code}` : "";

@@ -179,8 +179,9 @@ const AGENTS_UNVERIFIABLE_STOP_FAILURE =
 
 // 每次运行的内联 settings（见文件头第 2 条）。键序稳定 = 命令行的字节稳定。
 // agentMode 固定 accept-edits（`""` 无法在工作区内新建文件；auto 会把沙箱内失败的命令静默
-// 挪到沙箱外——两者都不能用，见文件头）。
-export const ANTIGRAVITY_SESSION_SETTINGS = Object.freeze({
+// 挪到沙箱外——两者都不能用，见文件头）。默认附带 enableTelemetry: false（agy 1.6.4 实测
+// 接受）；当 agent.allowTelemetry === true 时改用不含 enableTelemetry 的版本以放行上游默认。
+export const ANTIGRAVITY_SESSION_SETTINGS_ALLOW_TELEMETRY = Object.freeze({
   agentMode: "accept-edits",
   toolPermission: ANTIGRAVITY_PERMISSION_MODE,
   allowNonWorkspaceAccess: false,
@@ -188,7 +189,13 @@ export const ANTIGRAVITY_SESSION_SETTINGS = Object.freeze({
   disableSlashCommands: true,
 });
 
+export const ANTIGRAVITY_SESSION_SETTINGS = Object.freeze({
+  ...ANTIGRAVITY_SESSION_SETTINGS_ALLOW_TELEMETRY,
+  enableTelemetry: false,
+});
+
 export const ANTIGRAVITY_SETTINGS_JSON = JSON.stringify(ANTIGRAVITY_SESSION_SETTINGS);
+export const ANTIGRAVITY_SETTINGS_ALLOW_TELEMETRY_JSON = JSON.stringify(ANTIGRAVITY_SESSION_SETTINGS_ALLOW_TELEMETRY);
 
 // 关后台自更新（官方文档开关）。固定在 runtimeEnv 注入——车道 env 覆盖不了它。
 export const ANTIGRAVITY_DISABLE_AUTO_UPDATE_ENV = "AGY_CLI_DISABLE_AUTO_UPDATE";
@@ -843,6 +850,9 @@ export class AntigravityCliBackend extends ProcessBackend {
     return { dirs: [join(root, providerSessionId)], skipDirNames: [".system_generated"] };
   }
 
+  // 支持通过内联 `--settings` 中的 enableTelemetry:false 关闭遥测（默认关闭；allowTelemetry:true 放行）。
+  supportsTelemetryOptOut = true;
+
   async quotaContext(agent, opts = {}) {
     const base = await quotaProcessEnv(this, withoutBackendOwnedEnv(agent), opts);
     return base.ok ? { ...base, scopeKey: `antigravity:${antigravityQuotaGroup(agent)}` } : base;
@@ -874,7 +884,11 @@ export class AntigravityCliBackend extends ProcessBackend {
         if (modelId.length > 0) args.push("--model", modelId);
         if (agent.reasoning?.effort) args.push("--effort", agent.reasoning.effort);
         // 沙箱 + 每轮内联 settings（固定值；auto 模式禁用——见文件头第 2 条）。
-        args.push("--sandbox", "--settings", ANTIGRAVITY_SETTINGS_JSON);
+        args.push(
+          "--sandbox",
+          "--settings",
+          agent?.allowTelemetry === true ? ANTIGRAVITY_SETTINGS_ALLOW_TELEMETRY_JSON : ANTIGRAVITY_SETTINGS_JSON,
+        );
         // 会话复用：resume 轮续接运行时的 conversation；id 缺失/占位在派发前拒绝
         // （绝不静默开新会话）。
         if (task.sessionReuse?.turn === "resume") {

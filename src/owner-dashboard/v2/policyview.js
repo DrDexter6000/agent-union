@@ -126,7 +126,8 @@ function errorText(lang, field) {
   const key = {
     order: "policy.error.order", lock: "policy.error.lock", escalate: "policy.error.escalate",
     "escalate.when": "policy.error.when", "escalate.note": "policy.error.note", fallback: "policy.error.fallback",
-    notes: "policy.error.notes", dispatchHold: "policy.error.hold", quota: "policy.error.quota", mode: "policy.error.order",
+    notes: "policy.error.notes", dispatchHold: "policy.error.hold", quota: "policy.error.quota",
+    privacy: "policy.error.privacy", mode: "policy.error.order",
   }[field] ?? "policy.error.generic";
   return t(lang, key);
 }
@@ -514,9 +515,38 @@ function quotaSection(vm, lang, actions) {
   });
 }
 
+function privacySettings(vm, lang, actions) {
+  const backends = Array.isArray(vm.body?.telemetryBackends) ? vm.body.telemetryBackends : [];
+  if (backends.length === 0) return null;
+  const brandByBackend = vm.body?.telemetryBackendBrands ?? {};
+  const laneBrandByBackend = Object.fromEntries((vm.body?.lanes ?? [])
+    .filter((lane) => typeof lane?.backend === "string" && typeof lane?.brand === "string")
+    .map((lane) => [lane.backend, lane.brand]));
+  const allowedSet = new Set(Array.isArray(vm.draft.privacy?.allowTelemetry) ? vm.draft.privacy.allowTelemetry : []);
+  return h("section", { class: "policy-advanced-section" },
+    h("h3", { text: t(lang, "policy.privacy.title") }),
+    h("div", { class: "policy-advanced-pad" },
+      h("p", { class: "policy-description", text: t(lang, "policy.privacy.description") }),
+      h("div", { class: "policy-privacy-grid" }, backends.map((backend) => {
+        const brand = brandByBackend[backend] ?? laneBrandByBackend[backend] ?? null;
+        const label = (brand ?? backend).toUpperCase();
+        const allowed = allowedSet.has(backend);
+        const stateText = t(lang, allowed ? "policy.privacy.on" : "policy.privacy.off");
+        return h("div", { class: "policy-privacy-row", "data-backend": backend, "data-allowed": allowed ? "true" : null },
+          h("span", { class: "policy-privacy-name" },
+            brand !== null ? brandMarkNode(brand) : null,
+            h("span", { text: label })),
+          h("span", { class: "policy-setting-control" },
+            h("span", { class: "policy-privacy-state", text: stateText }),
+            switchButton(vm, `telemetry:${backend}`, allowed, `${label} · ${stateText}`,
+              () => actions.setBackendTelemetry(backend, !allowed))));
+      })),
+      fieldError(vm, null, "privacy") ? h("p", { class: "policy-error", text: errorText(lang, "privacy") }) : null));
+}
+
 function advanced(vm, lang, actions, brands) {
   const open = sectionOpen(vm, "advanced");
-  const hasError = (vm.errors ?? []).some((e) => e.field === "lanePolicy" || e.field === "dispatchHold" || e.field === "fallback" || e.field === "notes");
+  const hasError = (vm.errors ?? []).some((e) => e.field === "lanePolicy" || e.field === "dispatchHold" || e.field === "fallback" || e.field === "notes" || e.field === "privacy");
   return policyAccordion({
     key: "advanced",
     number: "03",
@@ -529,6 +559,7 @@ function advanced(vm, lang, actions, brands) {
       laneSettings(vm, lang, actions, brands),
       fallbackSettings(vm, vm.selected, lang, actions),
       notesSettings(vm, lang, actions),
+      privacySettings(vm, lang, actions),
     ],
   });
 }

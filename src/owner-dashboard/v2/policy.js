@@ -110,6 +110,12 @@ export function createPolicyDraft(body) {
   const lanePolicySource = hasLanePolicy ? policyObj.lanePolicy : {};
   const laneById = Object.fromEntries(lanes.map((lane) => [lane.id, lane]));
   const policyLaneIds = hasLanePolicy ? Object.keys(lanePolicySource) : laneIds;
+  const telemetryBackends = Array.isArray(source.telemetryBackends)
+    ? source.telemetryBackends.filter((backend) => typeof backend === "string")
+    : [];
+  const rawAllowTelemetry = Array.isArray(policyObj.privacy?.allowTelemetry)
+    ? policyObj.privacy.allowTelemetry.filter((backend) => typeof backend === "string")
+    : [];
   return {
     routes: {
       purposes: Object.fromEntries(POLICY_PURPOSES.map((purpose) => [purpose, routeOf(purposes[purpose], Object.hasOwn(purposes, purpose))])),
@@ -125,6 +131,11 @@ export function createPolicyDraft(body) {
         hideOnDashboard: prior.hideOnDashboard === true || lane.hideOnDashboard === true,
       }];
     })),
+    privacy: {
+      allowTelemetry: telemetryBackends.length > 0
+        ? telemetryBackends.filter((backend) => rawAllowTelemetry.includes(backend))
+        : [...new Set(rawAllowTelemetry)],
+    },
   };
 }
 
@@ -232,6 +243,19 @@ export function setLaneGroupHeld(draft, lanes, held) {
 
 export function setLaneHidden(draft, lane, hidden) {
   return editLane(draft, lane, (entry) => { entry.hideOnDashboard = hidden === true; });
+}
+
+export function setBackendTelemetry(draft, backend, allowed, supportedBackends = null) {
+  if (typeof backend !== "string" || backend === "") return draft;
+  const next = clonePolicyDraft(draft);
+  const current = new Set(Array.isArray(next.privacy?.allowTelemetry) ? next.privacy.allowTelemetry : []);
+  if (allowed === true) current.add(backend);
+  else current.delete(backend);
+  const ordered = Array.isArray(supportedBackends) && supportedBackends.length > 0
+    ? supportedBackends.filter((item) => current.has(item))
+    : [...current];
+  next.privacy = { allowTelemetry: ordered };
+  return next;
 }
 
 export function setFallback(draft, purpose, fallback) {
@@ -409,6 +433,9 @@ export function summarizePolicyDiff(baseline, draft) {
   }
   if (JSON.stringify(baseline.routes.notes) !== JSON.stringify(draft.routes.notes)) changes.push("notes");
   if (JSON.stringify(quotaPayload(baseline.routes.quota)) !== JSON.stringify(quotaPayload(draft.routes.quota))) changes.push("quota");
+  const beforeTelemetry = Array.isArray(baseline.privacy?.allowTelemetry) ? baseline.privacy.allowTelemetry : [];
+  const afterTelemetry = Array.isArray(draft.privacy?.allowTelemetry) ? draft.privacy.allowTelemetry : [];
+  if (JSON.stringify(beforeTelemetry) !== JSON.stringify(afterTelemetry)) changes.push("privacy");
   if (changes.length > 0) out.push({ purpose: null, changes });
   return out;
 }
@@ -447,6 +474,9 @@ export function buildPreviewPayload(draft) {
   return {
     routes,
     lanePolicy: Object.fromEntries(Object.entries(draft.lanePolicy).map(([lane, entry]) => [lane, lanePolicyPayload(entry)])),
+    privacy: {
+      allowTelemetry: Array.isArray(draft.privacy?.allowTelemetry) ? [...draft.privacy.allowTelemetry] : [],
+    },
   };
 }
 
@@ -489,6 +519,11 @@ export function buildSavePayload(draft, expectedVersion, baseline = null) {
     if (Object.keys(patch).length > 0) changedLanes[lane] = patch;
   }
   if (Object.keys(changedLanes).length > 0) payload.lanePolicy = changedLanes;
+  const beforeTelemetry = Array.isArray(baseline.privacy?.allowTelemetry) ? baseline.privacy.allowTelemetry : [];
+  const afterTelemetry = Array.isArray(draft.privacy?.allowTelemetry) ? draft.privacy.allowTelemetry : [];
+  if (JSON.stringify(beforeTelemetry) !== JSON.stringify(afterTelemetry)) {
+    payload.privacy = { allowTelemetry: [...afterTelemetry] };
+  }
   return payload;
 }
 

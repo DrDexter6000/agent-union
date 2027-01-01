@@ -455,13 +455,18 @@ export function registryFromDoc(doc, lanesDoc, options = {}) {
     );
   }
 
+  const privacy = privacyFromDoc(root);
+  const withPrivacy = (entry) => {
+    if (!isPlainObjectValue(entry) || Object.prototype.hasOwnProperty.call(entry, "allowTelemetry")) return entry;
+    return privacy.allowTelemetry.includes(entry.backend) ? { ...entry, allowTelemetry: true } : entry;
+  };
   const entries = [];
   for (const lane of lanes.lanes) {
     if (!lane || typeof lane.id !== "string") continue;
     if (!Object.prototype.hasOwnProperty.call(overrides, lane.id)) continue;
-    entries.push([lane.id, composeLaneEntry(lane, overrides[lane.id])]);
+    entries.push([lane.id, withPrivacy(composeLaneEntry(lane, overrides[lane.id]))]);
   }
-  for (const [id, agent] of Object.entries(selfContained)) entries.push([id, agent]);
+  for (const [id, agent] of Object.entries(selfContained)) entries.push([id, withPrivacy(agent)]);
 
   // 生效认证矩阵：启用的每条车道一个 case（drills 由档位推出，不存），加自包含
   // 条目的矩阵行（显式 drills/断言原样生效）。指向不存在条目的悬空行今天不生效
@@ -548,6 +553,10 @@ export function registryFromDoc(doc, lanesDoc, options = {}) {
     // 原始矩阵里的非法行（认证入口先拒绝；文案与 registry validate 同源）。
     certificationMatrixIssues() {
       return [...matrixIssues];
+    },
+    // 隐私最小化配置（默认空数组 = 全部支持遥测控制的后端默认关闭遥测）。
+    privacy() {
+      return { allowTelemetry: [...privacy.allowTelemetry] };
     },
   }, lanes, overrides, options, personal);
 }
@@ -703,6 +712,9 @@ export function normalizeAgent(id, agent) {
     if (!isValidSessionReuseMode(agent.sessionReuse)) {
       throw new Error(`Agent ${id}: sessionReuse must be one of the supported modes (got an unsupported value)`);
     }
+  }
+  if (Object.prototype.hasOwnProperty.call(agent, "allowTelemetry") && typeof agent.allowTelemetry !== "boolean") {
+    throw new Error(`Agent ${id}: allowTelemetry must be a boolean when present`);
   }
   // 0065（0045 §1.2 终局）：seatRole 校验删除——字段废弃，归一化结果 strip
   // （不原地删输入对象——raw 供 validate 层出弃用 advisory；sol 条款）。
@@ -900,8 +912,46 @@ function laneOverrideKeyHomeText(key) {
  *   issues+infos：读取面合并当观察；`registry validate` 分别进 issues 与 infos。
  *   retiredInfos：已退役旧键的 validate 提示（每类一行；读取面不显示、不报错）。
  */
-function personalFromDoc(doc, laneIds = null, routeLaneIds = laneIds) {
+const PRIVACY_KEYS = Object.freeze(["allowTelemetry"]);
+
+/**
+ * 从私有注册表顶层提取隐私设定（纯函数，坏值降级为全关遥测 + 一条 issue，不抛错）。
+ * 缺省 allowTelemetry 为空数组：所有支持遥测控制的后端默认关闭遥测；
+ * 列在 allowTelemetry 里的 backend 允许按上游默认上报遥测（单车道 allowTelemetry 可再覆写）。
+ * @param {object} doc
+ * @returns {{allowTelemetry: string[], issues: string[]}}
+ */
+export function privacyFromDoc(doc) {
   const issues = [];
+  if (!isPlainObjectValue(doc) || doc.privacy === undefined) return { allowTelemetry: [], issues };
+  if (!isPlainObjectValue(doc.privacy)) {
+    issues.push("privacy（私有注册表顶层）必须是对象（{allowTelemetry: [...]}），按默认全关遥测处理");
+    return { allowTelemetry: [], issues };
+  }
+  for (const key of Object.keys(doc.privacy)) {
+    if (!PRIVACY_KEYS.includes(key)) {
+      issues.push(`privacy.${escapeControlChars(key)} 不是已知隐私字段（仅支持 ${PRIVACY_KEYS.join(", ")}）`);
+    }
+  }
+  const raw = doc.privacy.allowTelemetry;
+  if (raw === undefined) return { allowTelemetry: [], issues };
+  if (!Array.isArray(raw)) {
+    issues.push("privacy.allowTelemetry 必须是后端名数组，按默认全关遥测处理");
+    return { allowTelemetry: [], issues };
+  }
+  const allowed = new Set();
+  for (const item of raw) {
+    if (typeof item !== "string" || !KNOWN_BACKENDS.includes(item)) {
+      issues.push(`privacy.allowTelemetry 含未知后端 "${escapeControlChars(String(item))}"（已忽略）`);
+      continue;
+    }
+    allowed.add(item);
+  }
+  return { allowTelemetry: KNOWN_BACKENDS.filter((backend) => allowed.has(backend)), issues };
+}
+
+function personalFromDoc(doc, laneIds = null, routeLaneIds = laneIds) {
+  const issues = [...privacyFromDoc(doc).issues];
   const infos = [];
   const retiredInfos = [];
   if (doc.ownerRules !== undefined) retiredInfos.push(OWNER_RULES_RETIRED_HINT);

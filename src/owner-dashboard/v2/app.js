@@ -57,7 +57,7 @@ import { followZone, keepTabBarPlace, renderSidebar } from "./sidebarview.js";
 import {
   addEscalateLane, addRegularLane, addRouteNote, buildPreviewPayload, buildSavePayload, clonePolicyDraft,
   createPolicyDraft, cycleRegularLock, emptyPolicySections, moveRegularCell, policyDraftsEqual, removeEscalateLane,
-  removeRegularCell, removeRouteNote, resetQuotaDefaults, setEscalateNote, setFallback, setLaneGroupHeld,
+  removeRegularCell, removeRouteNote, resetQuotaDefaults, setBackendTelemetry, setEscalateNote, setFallback, setLaneGroupHeld,
   setLaneHeld, setLaneHidden, setLaneReason, setQuotaBalanceCny, setQuotaRegen, setQuotaSubscription,
   setQuotaUsdToCny, setRouteNote, toggleEscalateWhen, togglePolicySectionState, validatePolicyDraft,
 } from "./policy.js";
@@ -798,7 +798,7 @@ async function boot() {
     for (const err of errors ?? []) {
       if (err.field === "order" || err.field === "lock" || err.field === "mode") return { ...next, regular: true };
       if (err.field === "escalate" || err.field === "escalate.when" || err.field === "escalate.note") return { ...next, escalate: true };
-      if (err.field === "lanePolicy" || err.field === "dispatchHold" || err.field === "fallback" || err.field === "notes") return { ...next, advanced: true };
+      if (err.field === "lanePolicy" || err.field === "dispatchHold" || err.field === "fallback" || err.field === "notes" || err.field === "privacy") return { ...next, advanced: true };
       if (err.field === "quota") return { ...next, quota: true };
     }
     return next;
@@ -1016,6 +1016,9 @@ async function boot() {
     },
     removeRouteNote(index) {
       updatePolicyDraft(removeRouteNote(state.policy.draft, index));
+    },
+    setBackendTelemetry(backend, allowed) {
+      updatePolicyDraft(setBackendTelemetry(state.policy.draft, backend, allowed, state.policy.body?.telemetryBackends));
     },
     setQuotaSubscription(field, value) {
       updatePolicyDraft(setQuotaSubscription(state.policy.draft, field, value));

@@ -327,6 +327,9 @@ export class KimiWebBackend {
   }
 
   // 构造零副作用（registry validate 会静态构造——backendCapabilitySnapshot 同款要求）。
+  // 支持通过 KIMI_DISABLE_TELEMETRY=1 在拉起 worker serve 时关闭遥测（默认关闭；allowTelemetry:true 放行）。
+  supportsTelemetryOptOut = true;
+
   constructor({
     fetchImpl = globalThis.fetch, timeout = 30_000, retries = 2, ensureServeFn = ensureServeRunning, abortSettleMs = 500,
     homeDirFn = homedir,
@@ -585,6 +588,7 @@ export class KimiWebBackend {
       kimiHome: agent.kimiHome ?? null,
       fetchImpl: this.fetch,
       startWatchFn: startServeIdleWatch,
+      allowTelemetry: agent.allowTelemetry === true,
     });
     if (!result) return null;
     const seconds = Math.round((Number(result.waitedMs) || 0) / 1000);

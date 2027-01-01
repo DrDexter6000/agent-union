@@ -81,7 +81,9 @@ best.
 Every vendor tunes its harness for its own models — prompts, tools, caching, sandboxes, permissions.
 Agent Union drives those official harnesses directly instead of imitating them: Claude Code, Codex
 CLI, ZCode for GLM, the Kimi desktop web channel, DeepSeek over ACP, MiniMax Code, and the Google
-Antigravity CLI. 7 backend adapters are supported.
+Antigravity CLI. 7 backend adapters are supported. By default, Agent Union suppresses upstream CLI
+telemetry wherever a verified opt-out exists, with per-runtime opt-in toggles in the dashboard
+([docs/usage/lanes.md](docs/usage/lanes.md)).
 
 <!-- lanes:start -->
 <details>

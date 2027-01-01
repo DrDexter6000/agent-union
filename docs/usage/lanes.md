@@ -270,6 +270,26 @@ serve 为每个会话在创建时拉起 6-8 个助手进程（datasource/analyze
 
 私有主目录要先单独登录一次（带 `KIMI_CODE_HOME=<主目录>` 跑 `kimi login`，勿复制 credentials），并用上面的脚本拉起一次（生成 `server.token`）；Linux 上改跑 `KIMI_CODE_HOME=<主目录> kimi web --no-open --port 58628`，起来后按 Ctrl+C 关掉。此后按上文「拉起 worker serve」的条件由派发自动拉起，或手动拉起。
 
+## 隐私最小化与 CLI 遥测开关
+
+Agent Union 派发 worker 时采用环境变量白名单与独立配置目录隔离（例如 `claude-code` 每次使用隔离 `CLAUDE_CONFIG_DIR`），使用者在本机客户端里配的关遥测设置不会自动传递进 worker。因此，控制面**默认对所有具备已核实上游开关的后端关闭 CLI 遥测**（零配置生效）；使用者可按运行时手动放行。
+
+| Backend | 默认关闭方式（开箱生效） | 手动放行 |
+|---|---|---|
+| `claude-code` | 派工与额度读取子进程注入 `DISABLE_TELEMETRY=1`、`DISABLE_ERROR_REPORTING=1`、`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` | 看板勾选放行，或在配置写入 `privacy.allowTelemetry` |
+| `codex` | 命令行附加 `-c analytics.enabled=false` | 同上 |
+| `kimi-web` | 拉起或重启 `kimi serve` 时注入 `KIMI_DISABLE_TELEMETRY=1` | 同上 |
+| `antigravity-cli` | 内联 `--settings` 附加 `"enableTelemetry": false` | 同上 |
+| `zcode` / `deepseek-acp` / `minimax-code` | 上游暂无公开遥测开关，控制面不做改写 | — |
+
+### 怎么调整
+
+- **看板可视化切换**：打开看板右上角菜单 → **派工设定** → 展开 **03 高级与全局设定** → **运行时遥测控制**，按运行时单独切换（默认全关；保存后自动写回本机 `config/agents.json`）。
+- **手动配置 `config/agents.json`**：
+  - 按运行时放行：在顶层写 `"privacy": { "allowTelemetry": ["codex"] }`（留空或删去 `privacy` 即恢复全关）。
+  - 单车道覆写：在 `laneOverrides.<车道>` 或 `agents.<条目>` 写 `"allowTelemetry": true` 或 `false`，优先于顶层 `privacy`。
+- **边界提醒**：上述开关只控制本地 CLI 的运行遥测、错误上报与非必要后台外联，**不替代各家账号网页端的模型训练数据授权设置**（后者仍须到各厂商账号隐私页单独关闭）。
+
 ## 认证清单门禁（MCP 边界，默认关）
 
 见 `docs/certification-runbook.md` §认证清单门禁（MCP 边界，默认关）（怎么开、怎么回退、成员资格与门禁只在 MCP 边界的理由）。

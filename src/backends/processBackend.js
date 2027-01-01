@@ -260,6 +260,11 @@ export class ProcessBackend {
   // sandboxEnforcement 检查按本声明选检查，共享代码不按运行时分支。
   enforcesWriteSandbox = false;
 
+  // 隐私最小化（遥测控制）的可选能力声明：true = 该后端支持经已核实的上游开关关闭遥测
+  // （默认关闭；agent.allowTelemetry === true 时放行上游默认）。共享层按本声明发现可控制
+  // 的后端，不硬编码运行时名。不是认证能力轴（不进 BACKEND_CAPABILITY_AXES）。
+  supportsTelemetryOptOut = false;
+
   /**
    * M11-9: provider-neutral backend policy validation. Called by RunManager
    * BEFORE any transcript append, runDir creation, worktree, or spawn.

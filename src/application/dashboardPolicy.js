@@ -3,8 +3,8 @@ import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
 
 import {
-  ESCALATE_NOTE_MAX_CHARS, ESCALATE_WHEN_VALUES, ROUTE_LOCK_LEVELS, ROUTE_NOTE_MAX_CHARS,
-  ROUTE_NOTES_MAX, ROUTE_PURPOSES, normalizeAgent, readRegistryAttempt, registryFromDoc,
+  ESCALATE_NOTE_MAX_CHARS, ESCALATE_WHEN_VALUES, KNOWN_BACKENDS, ROUTE_LOCK_LEVELS, ROUTE_NOTE_MAX_CHARS,
+  ROUTE_NOTES_MAX, ROUTE_PURPOSES, normalizeAgent, privacyFromDoc, readRegistryAttempt, registryFromDoc,
   routesFromDoc, validUse,
 } from "../registry.js";
 import { DISPATCH_HOLD_MAX_CHARS, validDispatchHold } from "../dispatchResolution.js";
@@ -12,7 +12,7 @@ import {
   acquireRegistryWriteLock, atomicReplaceRegistryFileSync, releaseRegistryWriteLock,
   rewritesLosslessly, sha256OfRaw, sidecarIgnoreVerdicts, writeBackupExclusive,
 } from "../registryFileWrite.js";
-import { quotaBrandFor } from "../backends/factory.js";
+import { quotaBrandFor, telemetryOptOutBackends } from "../backends/factory.js";
 import { isValidCanonicalAgentId } from "../canonicalAgentId.js";
 import { createSecretRedactor, redactSecretShapes } from "../secretRedaction.js";
 import { safeJsonParse } from "../safeText.js";
@@ -47,15 +47,25 @@ const DEFAULT_QUOTA_TEMPLATE = Object.freeze({
 });
 const NO_ITEMS = Object.freeze([]);
 const EMPTY_PURPOSES = Object.freeze({});
+const TELEMETRY_BACKENDS = Object.freeze(telemetryOptOutBackends(KNOWN_BACKENDS));
+const TELEMETRY_BACKEND_BRANDS = Object.freeze(Object.fromEntries(
+  TELEMETRY_BACKENDS.map((backend) => {
+    const brand = quotaBrandFor({ backend });
+    return [backend, QUOTA_BRANDS.includes(brand) ? brand : null];
+  }),
+));
 export const EMPTY_DASHBOARD_POLICY = Object.freeze({
   configured: false, writable: false, version: null, lanes: NO_ITEMS,
   policy: Object.freeze({
     routes: Object.freeze({ purposes: EMPTY_PURPOSES, notes: NO_ITEMS, hasQuota: false, quota: DEFAULT_QUOTA_TEMPLATE }),
     lanePolicy: Object.freeze({}),
+    privacy: Object.freeze({ allowTelemetry: NO_ITEMS }),
   }),
   preview: null,
   complexCriteria: COMPLEX_ESCALATE_CRITERIA,
   quotaDefaults: DEFAULT_QUOTA_TEMPLATE,
+  telemetryBackends: TELEMETRY_BACKENDS,
+  telemetryBackendBrands: TELEMETRY_BACKEND_BRANDS,
   purposesOrder: ROUTE_PURPOSES,
   lockLevels: ROUTE_LOCK_LEVELS,
   escalateWhenValues: ESCALATE_WHEN_VALUES,
@@ -267,10 +277,25 @@ function normalizeQuota(entry) {
   return normalized;
 }
 
+function normalizePrivacy(entry) {
+  if (!allows(entry, ["allowTelemetry"]) || !Array.isArray(entry.allowTelemetry)) {
+    throw new PolicyValidation("privacy", "隐私设置须提供 allowTelemetry 后端数组");
+  }
+  const seen = new Set();
+  for (const backend of entry.allowTelemetry) {
+    if (typeof backend !== "string" || !TELEMETRY_BACKENDS.includes(backend)) {
+      throw new PolicyValidation("privacy", "allowTelemetry 仅接受支持遥测控制的运行时后端");
+    }
+    seen.add(backend);
+  }
+  return { allowTelemetry: TELEMETRY_BACKENDS.filter((backend) => seen.has(backend)) };
+}
+
 function normalizePayload(payload, saving) {
-  const keys = saving ? ["expectedVersion", "routes", "lanePolicy"] : ["routes", "lanePolicy"];
-  if (!allows(payload, keys) || (!Object.hasOwn(payload, "routes") && !Object.hasOwn(payload, "lanePolicy"))) {
-    throw new PolicyValidation("payload", "须提供 routes 或 lanePolicy，且只允许声明式字段");
+  const keys = saving ? ["expectedVersion", "routes", "lanePolicy", "privacy"] : ["routes", "lanePolicy", "privacy"];
+  if (!allows(payload, keys)
+    || (!Object.hasOwn(payload, "routes") && !Object.hasOwn(payload, "lanePolicy") && !Object.hasOwn(payload, "privacy"))) {
+    throw new PolicyValidation("payload", "须提供 routes、lanePolicy 或 privacy，且只允许声明式字段");
   }
   if (saving && (typeof payload.expectedVersion !== "string" || payload.expectedVersion.length !== 64
     || !/^[0-9a-f]+$/.test(payload.expectedVersion))) {
@@ -304,6 +329,9 @@ function normalizePayload(payload, saving) {
     if (!object(payload.lanePolicy)) throw new PolicyValidation("lanePolicy", "车道设置须为对象");
     result.lanePolicy = Object.fromEntries(Object.entries(payload.lanePolicy).map(([id, entry]) =>
       [id, normalizeLanePolicy(id, entry)]));
+  }
+  if (Object.hasOwn(payload, "privacy")) {
+    result.privacy = normalizePrivacy(payload.privacy);
   }
   return result;
 }
@@ -424,6 +452,16 @@ function mergePolicyIntoDoc(rawDoc, draft, declaredIds, redactText = null) {
     }
     if (Object.keys(next).length === 0) delete doc.lanePolicy[id];
     else Object.defineProperty(doc.lanePolicy, id, { value: next, enumerable: true, writable: true, configurable: true });
+  }
+  if (draft.privacy !== undefined) {
+    if (doc.privacy !== undefined && !object(doc.privacy)) {
+      throw new PolicyValidation("privacy", "原隐私设置须为对象");
+    }
+    const nextPrivacy = { ...(object(doc.privacy) ? doc.privacy : {}) };
+    if (draft.privacy.allowTelemetry.length === 0) delete nextPrivacy.allowTelemetry;
+    else nextPrivacy.allowTelemetry = [...draft.privacy.allowTelemetry];
+    if (Object.keys(nextPrivacy).length === 0) delete doc.privacy;
+    else doc.privacy = nextPrivacy;
   }
   return doc;
 }
@@ -554,6 +592,7 @@ export function createDashboardPolicy({
       ([purpose, { order, mode, lock, escalateRules, fallback }]) =>
         [purpose, { order, mode, lock, escalateRules: projectRules(escalateRules, text), fallback }],
     ));
+    const privacy = privacyFromDoc(rawDoc);
     return {
       ...EMPTY_DASHBOARD_POLICY, configured: true, writable, version: sha256OfRaw(raw), lanes, preview,
       policy: {
@@ -565,6 +604,9 @@ export function createDashboardPolicy({
         },
         lanePolicy: Object.fromEntries(lanes.filter(({ id }) => declaredIds.has(id))
           .map(({ id, held, dispatchHold, hideOnDashboard }) => [id, { held, dispatchHold, hideOnDashboard }])),
+        privacy: {
+          allowTelemetry: TELEMETRY_BACKENDS.filter((backend) => privacy.allowTelemetry.includes(backend)),
+        },
       },
       issues: [...view.issues, ...routesResult.issues].map(text),
     };

@@ -298,6 +298,25 @@ export const BACKEND_CAPABILITY_AXES = Object.freeze([
   "enforcesWriteSandbox",
 ]);
 
+const FACTORY_KNOWN_BACKENDS = Object.freeze([
+  "claude-code", "codex", "deepseek-acp", "kimi-web", "zcode", "minimax-code", "antigravity-cli",
+]);
+
+/**
+ * 声明了 supportsTelemetryOptOut === true 的后端清单（纯能力发现，共享层不硬编码运行时名）。
+ * @param {readonly string[]} [backends]
+ * @returns {string[]}
+ */
+export function telemetryOptOutBackends(backends = FACTORY_KNOWN_BACKENDS) {
+  const out = [];
+  for (const backend of backends) {
+    try {
+      if (backendFor({ backend })?.supportsTelemetryOptOut === true) out.push(backend);
+    } catch { /* ignore */ }
+  }
+  return out;
+}
+
 /**
  * 每 backend 的条件与限制说明——单一出处（TD-162 生成层批次，2026-09-22 从
  * docs/usage.md 手写能力对照表各格条件文字迁移并压缩：保留可判定语义，删叙述）。

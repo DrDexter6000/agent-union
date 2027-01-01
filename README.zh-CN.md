@@ -70,7 +70,7 @@ flowchart LR
 
 ### 2. 原汤化原食：各带各的家伙
 
-每家厂商都为自家模型调过自家的 harness：提示词、工具、缓存、权限。Agent Union 直接驱动这些原厂 harness，不去模仿：Claude Code、Codex CLI、ZCode 跑 GLM、Kimi 桌面 web 通道、DeepSeek 走 ACP、MiniMax Code、Google Antigravity CLI。共支持 7 个 backend 适配器。
+每家厂商都为自家模型调过自家的 harness：提示词、工具、缓存、权限。Agent Union 直接驱动这些原厂 harness，不去模仿：Claude Code、Codex CLI、ZCode 跑 GLM、Kimi 桌面 web 通道、DeepSeek 走 ACP、MiniMax Code、Google Antigravity CLI。共支持 7 个 backend 适配器。对于具备官方关遥测开关的 CLI，Agent Union 默认开启隐私最小化（自动关闭遥测），并可在看板按运行时手动放行（见 [docs/usage/lanes.md](docs/usage/lanes.md)）。
 
 <!-- lanes:start -->
 <details>

@@ -23,6 +23,19 @@ import { inheritedEnvNames, CLAUDE_OAUTH_TOKEN_ENV } from "../envPolicy.js";
 // 或 runtime-name 分支；buildChildEnv 合并序保证它压过同名 agent.env。
 const DISABLE_AUTO_MEMORY_ENV = "CLAUDE_CODE_DISABLE_AUTO_MEMORY";
 
+// 隐私最小化：Claude Code CLI 官方关遥测/报错上报/非必要外联环境变量。默认全部注入
+// （派工与额度读取两处共用）；当 agent.allowTelemetry === true 时不注入。
+export const CLAUDE_TELEMETRY_OPT_OUT_ENV = Object.freeze({
+  DISABLE_TELEMETRY: "1",
+  DISABLE_ERROR_REPORTING: "1",
+  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+});
+const CLAUDE_TELEMETRY_OPT_OUT_KEYS = new Set(Object.keys(CLAUDE_TELEMETRY_OPT_OUT_ENV));
+
+function claudeTelemetryEnv(agent) {
+  return agent?.allowTelemetry === true ? {} : CLAUDE_TELEMETRY_OPT_OUT_ENV;
+}
+
 // worker 唯一可用的子代理：工具只给读和搜，由 CLI 强制（实测 2.1.337 写文件、再派一层都做不到）。
 // 内置类型（含带命令行的 Explore）与 fork 由 runtimeEnv 关掉。何时用写在 description，角色合同不提。
 const SUBAGENTS_JSON = JSON.stringify({
@@ -281,6 +294,9 @@ export class ClaudeCodeBackend extends ProcessBackend {
   // 证据"——含该可靠推断通道，非仅 wire 原生数值。
   reportsCommandExitCode = true;
 
+  // 支持通过官方环境变量关闭遥测/报错上报/非必要后台外联（默认关闭；allowTelemetry:true 放行）。
+  supportsTelemetryOptOut = true;
+
   /**
    * M11-9 capability: declare exactly what this backend can express.
    *
@@ -378,11 +394,12 @@ export class ClaudeCodeBackend extends ProcessBackend {
       // algorithm). inheritedEnvNames returns the declared credential/env
       // names for claude-code (the native-OAuth long-term token name).
       credentialEnvNames: (agent) => inheritedEnvNames(agent),
-      runtimeEnv: (_agent, task) => ({
+      runtimeEnv: (agent, task) => ({
         CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS: "1",
         CLAUDE_CODE_FORK_SUBAGENT: "0",
         // M12-14: auto-memory 必须对每个 supervised claude 子进程关闭（见顶部常量注释）。
         [DISABLE_AUTO_MEMORY_ENV]: "1",
+        ...claudeTelemetryEnv(agent),
         ...(task.deliveryMode ? { CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1" } : {}),
         // 2026-10-05：native OAuth 通道的隔离配置目录（spawn 覆写预备在 task 上；
         // 只带目录路径，凭据值永不进 env 展示面之外的任何位置）。
@@ -417,10 +434,13 @@ export class ClaudeCodeBackend extends ProcessBackend {
     const agentEnv = agent?.env ?? {};
     const stripped = {};
     let removed = false;
+    const stripTelemetry = agent?.allowTelemetry !== true;
     for (const [name, value] of Object.entries(agentEnv)) {
       // CLAUDE_CONFIG_DIR 与 auto-memory 同款权威化：runtimeEnv 是唯一来源
       //（2026-10-05 native OAuth 通道由 backend 预备隔离目录，agent.env 反设剥离）。
-      if (name.toUpperCase() === DISABLE_AUTO_MEMORY_ENV || name.toUpperCase() === CLAUDE_CONFIG_DIR_ENV) {
+      const upper = name.toUpperCase();
+      if (upper === DISABLE_AUTO_MEMORY_ENV || upper === CLAUDE_CONFIG_DIR_ENV
+        || (stripTelemetry && CLAUDE_TELEMETRY_OPT_OUT_KEYS.has(upper))) {
         removed = true;
         continue;
       }
@@ -522,7 +542,7 @@ export class ClaudeCodeBackend extends ProcessBackend {
     try {
       return await readCliQuota(this, agent, opts, {
         source: this.quotaSource, args: QUOTA_ARGS, input: "ok",
-        env: { [CLAUDE_CONFIG_DIR_ENV]: configDir }, project: projectClaudeRateLimit,
+        env: { ...claudeTelemetryEnv(agent), [CLAUDE_CONFIG_DIR_ENV]: configDir }, project: projectClaudeRateLimit,
       });
     } finally {
       try { rmSync(configDir, { recursive: true, force: true }); } catch { /* 读完即删，尽力而为 */ }

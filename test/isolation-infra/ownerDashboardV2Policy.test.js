@@ -115,7 +115,7 @@ function actionRecorder() {
     "togglePolicySection", "moveRegularCell", "removeRegularCell", "addRegularLane", "cycleRegularLock", "addEscalateLane",
     "removeEscalateLane", "toggleEscalateWhen", "setEscalateNote", "openCriteria", "toggleAdvanced",
     "setLaneHeld", "setLaneReason", "setLaneGroupHeld", "setLaneHidden", "setFallback", "addRouteNote",
-    "setRouteNote", "removeRouteNote", "setQuotaSubscription", "setQuotaRegen", "setQuotaBalanceCny",
+    "setRouteNote", "removeRouteNote", "setBackendTelemetry", "setQuotaSubscription", "setQuotaRegen", "setQuotaBalanceCny",
     "setQuotaUsdToCny", "resetQuotaDefaults", "continueEditing", "discardPolicy", "saveAndClose", "closeCriteria",
     "reloadPolicy",
   ];
@@ -269,7 +269,7 @@ test("preview and save payloads are whitelist-only, preserve groups and map empt
   draft = policy.setLaneHeld(draft, "sol", true);
   draft.extra = { agents: { secret: true } };
   const preview = policy.buildPreviewPayload(draft);
-  assert.deepEqual(Object.keys(preview), ["routes", "lanePolicy"]);
+  assert.deepEqual(Object.keys(preview), ["routes", "lanePolicy", "privacy"]);
   assert.deepEqual(preview.routes.purposes.worker.order, [["sol", "astra"], "extra"]);
   assert.deepEqual(preview.lanePolicy.sol, { held: true, dispatchHold: null, hideOnDashboard: false });
   assert.deepEqual(preview.routes.purposes.worker.escalate, [{ lane: "image", when: ["surplus"] }]);
@@ -618,4 +618,45 @@ test("quota rules draft editing, subscription coefficients, validation, diff-onl
   assert.equal(resetCustom.hasAttribute("disabled"), false, "reset enabled when non-default");
   assert.ok(resetCustom.className.includes("policy-quota-reset-active"), "reset highlights when non-default");
   assert.match(byFk(rootCustom, "section:quota").textContent, /已自定义/);
+});
+
+test("runtime telemetry opt-in draft, diff payload, and section 03 rendering", () => {
+  const body = {
+    ...bodyFixture(),
+    telemetryBackends: ["claude-code", "codex", "kimi-web", "antigravity-cli"],
+    policy: {
+      ...bodyFixture().policy,
+      privacy: { allowTelemetry: [] },
+    },
+  };
+  const baseline = policy.createPolicyDraft(body);
+  assert.deepEqual(baseline.privacy, { allowTelemetry: [] });
+
+  const optedIn = policy.setBackendTelemetry(baseline, "codex", true, body.telemetryBackends);
+  assert.deepEqual(optedIn.privacy, { allowTelemetry: ["codex"] });
+  assert.deepEqual(policy.summarizePolicyDiff(baseline, optedIn), [{ purpose: null, changes: ["privacy"] }]);
+  assert.deepEqual(policy.buildSavePayload(optedIn, "e".repeat(64), baseline), {
+    expectedVersion: "e".repeat(64),
+    privacy: { allowTelemetry: ["codex"] },
+  });
+
+  const actions = actionRecorder();
+  const root = region();
+  renderPolicyView(root, viewFixture({ body, draft: optedIn, baseline, advancedOpen: true }), "zh", actions);
+  const switches = find(root, (node) => (node.getAttribute("data-fk") ?? "").startsWith("telemetry:"));
+  assert.deepEqual(
+    switches.map((node) => [node.getAttribute("data-fk"), node.getAttribute("aria-pressed")]),
+    [
+      ["telemetry:claude-code", "false"],
+      ["telemetry:codex", "true"],
+      ["telemetry:kimi-web", "false"],
+      ["telemetry:antigravity-cli", "false"],
+    ],
+  );
+  switches[0].click();
+  switches[1].click();
+  assert.deepEqual(actions.calls, [
+    ["setBackendTelemetry", "claude-code", true],
+    ["setBackendTelemetry", "codex", false],
+  ]);
 });
