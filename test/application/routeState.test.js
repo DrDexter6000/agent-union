@@ -7,9 +7,10 @@
 //
 // 钉住的声称：
 //   - 读：缺失/不可读/坏 JSON/顶层不是对象 → 当空；rotation 条目要带 lane/runId/at
-//     才收，regenTight 只收 true（坏条目不繁殖）；
-//   - updateRegenTight：true 记紧张、false 解除（删键）；只在标记真的要变时写
-//     （已是目标状态=不进锁不写盘）；返回 {changed, wrote}；
+//     才收，regenState 只收 "tight"|"surplus"（坏条目不繁殖；旧键 regenTight: true
+//     自动迁移为 "tight"）；
+//   - updateRegenState："tight"/"surplus" 写入对应状态、null 解除（删键）；只在标记
+//     真的要变时写（已是目标状态=不进锁不写盘）；返回 {changed, wrote}；
 //   - recordRotation：记 用途 → {lane, runId, at}；毫秒转 ISO；同值重复记不写；
 //     非法参数（空用途/空 lane/runId/缺 at）不写；
 //   - 写盘原子：成功与失败都不留 *.new-* 残余与锁文件；
@@ -27,7 +28,7 @@ import {
   readRouteState,
   recordRotation,
   ROUTE_STATE_VERSION,
-  updateRegenTight,
+  updateRegenState,
 } from "../../src/application/routeState.js";
 import { defaultPackageRoot, defaultSnapshotPath } from "../../src/application/quotaSnapshot.js";
 
@@ -56,15 +57,15 @@ test("缺省路径 = 模块检出根/.wao/runs/quota/route-state.json（与快�
   assert.ok(isAbsolute(defaultRouteStatePath()));
 });
 
-test("读：缺失/坏 JSON/顶层不是对象 → 当空（真文件夹具）", (t) => {
+test("读：缺失/坏 JSON/顶层不是对象 → 当空；旧 regenTight 自动迁移为 regenState", (t) => {
   const dir = scratch(t, "read");
   const path = join(dir, "route-state.json");
-  assert.deepEqual(readRouteState(path), { version: ROUTE_STATE_VERSION, rotation: {}, regenTight: {} }, "缺失当空");
+  assert.deepEqual(readRouteState(path), { version: ROUTE_STATE_VERSION, rotation: {}, regenState: {} }, "缺失当空");
   writeFile(path, "不是 JSON{{{");
-  assert.deepEqual(readRouteState(path), { version: ROUTE_STATE_VERSION, rotation: {}, regenTight: {} }, "坏 JSON 当空");
+  assert.deepEqual(readRouteState(path), { version: ROUTE_STATE_VERSION, rotation: {}, regenState: {} }, "坏 JSON 当空");
   writeFile(path, JSON.stringify([1, 2]));
-  assert.deepEqual(readRouteState(path), { version: ROUTE_STATE_VERSION, rotation: {}, regenTight: {} }, "数组顶层当空");
-  // 坏条目丢弃，好条目保留。
+  assert.deepEqual(readRouteState(path), { version: ROUTE_STATE_VERSION, rotation: {}, regenState: {} }, "数组顶层当空");
+  // 坏条目丢弃，好条目保留；旧键 regenTight: true 迁移为 "tight"，新键 regenState 优先覆盖。
   writeFile(path, JSON.stringify({
     version: 99,
     rotation: {
@@ -72,40 +73,49 @@ test("读：缺失/坏 JSON/顶层不是对象 → 当空（真文件夹具）",
       "bogus": { lane: "" },
       "bad2": { lane: "a", runId: "r2" }, // 缺 at
     },
-    regenTight: { '"k1"': true, '"k2"': "yes", '"k3"': false },
+    regenTight: { '"k1"': true, '"k2"': "yes", '"k3"': false, '"k4"': true },
+    regenState: { '"k4"': "surplus", '"k5"': "surplus", '"k6"': "bogus" },
   }));
   assert.deepEqual(readRouteState(path), {
     version: ROUTE_STATE_VERSION,
     rotation: { worker: { lane: "a", runId: "r1", at: iso(T0) } },
-    regenTight: { '"k1"': true },
+    regenState: { '"k1"': "tight", '"k4"': "surplus", '"k5"': "surplus" },
   });
 });
 
-test("updateRegenTight：只在标记变化时写；true 记紧张、false 解除（删键）", async (t) => {
+test("updateRegenState：只在标记变化时写；tight/surplus 互斥切换、null 解除（删键），写回清掉旧 regenTight", async (t) => {
   const dir = scratch(t, "tight");
   const path = join(dir, "route-state.json");
-  // 空文件：记 true → 写。
-  let result = await updateRegenTight(path, { '"k1"': true }, { now: () => T0 });
+  // 空文件：记 "tight" → 写。
+  let result = await updateRegenState(path, { '"k1"': "tight" }, { now: () => T0 });
   assert.deepEqual(result, { changed: true, wrote: true });
-  assert.deepEqual(readRaw(path), { version: ROUTE_STATE_VERSION, rotation: {}, regenTight: { '"k1"': true } });
+  assert.deepEqual(readRaw(path), { version: ROUTE_STATE_VERSION, rotation: {}, regenState: { '"k1"': "tight" } });
   // 同值再记：不写（changed=false）。
-  result = await updateRegenTight(path, { '"k1"': true }, { now: () => T0 });
+  result = await updateRegenState(path, { '"k1"': "tight" }, { now: () => T0 });
   assert.deepEqual(result, { changed: false, wrote: false });
-  // 解除：删键并写。
-  result = await updateRegenTight(path, { '"k1"': false }, { now: () => T0 });
+  // 切换为 "surplus"：单值覆盖，绝不同时存两态。
+  result = await updateRegenState(path, { '"k1"': "surplus" }, { now: () => T0 });
   assert.deepEqual(result, { changed: true, wrote: true });
-  assert.deepEqual(readRaw(path), { version: ROUTE_STATE_VERSION, rotation: {}, regenTight: {} });
-  // 已是 false 再解除：不写。
-  result = await updateRegenTight(path, { '"k1"': false }, { now: () => T0 });
+  assert.deepEqual(readRaw(path), { version: ROUTE_STATE_VERSION, rotation: {}, regenState: { '"k1"': "surplus" } });
+  // 解除：删键并写。
+  result = await updateRegenState(path, { '"k1"': null }, { now: () => T0 });
+  assert.deepEqual(result, { changed: true, wrote: true });
+  assert.deepEqual(readRaw(path), { version: ROUTE_STATE_VERSION, rotation: {}, regenState: {} });
+  // 已是 null 再解除：不写。
+  result = await updateRegenState(path, { '"k1"': null }, { now: () => T0 });
   assert.deepEqual(result, { changed: false, wrote: false });
-  // rotation 不被紧张标记的写回抹掉。
+  // rotation 不被状态标记的写回抹掉。
   await recordRotation(path, "worker", { lane: "a", runId: "r1", at: T0 }, { now: () => T0 });
-  await updateRegenTight(path, { '"k2"': true }, { now: () => T0 });
+  await updateRegenState(path, { '"k2"': "surplus" }, { now: () => T0 });
   assert.deepEqual(readRaw(path).rotation.worker, { lane: "a", runId: "r1", at: iso(T0) });
-  assert.deepEqual(readRaw(path).regenTight, { '"k2"': true });
-  // 空清单/非法键：不写。
-  assert.deepEqual(await updateRegenTight(path, {}, { now: () => T0 }), { changed: false, wrote: false });
-  assert.deepEqual(await updateRegenTight(path, { '"k9"': "yes" }, { now: () => T0 }), { changed: false, wrote: false });
+  assert.deepEqual(readRaw(path).regenState, { '"k2"': "surplus" });
+  // 空清单/非法值：不写。
+  assert.deepEqual(await updateRegenState(path, {}, { now: () => T0 }), { changed: false, wrote: false });
+  assert.deepEqual(await updateRegenState(path, { '"k9"': "yes" }, { now: () => T0 }), { changed: false, wrote: false });
+  // 旧文件 regenTight 触发迁移写回后，旧键不再残留。
+  writeFile(path, JSON.stringify({ version: 1, rotation: {}, regenTight: { '"legacy"': true } }));
+  await updateRegenState(path, { '"legacy"': "surplus" }, { now: () => T0 });
+  assert.deepEqual(readRaw(path), { version: ROUTE_STATE_VERSION, rotation: {}, regenState: { '"legacy"': "surplus" } });
 });
 
 test("recordRotation：用途 → {lane, runId, at}；毫秒转 ISO；同值不重写；非法参数不写", async (t) => {
@@ -116,7 +126,7 @@ test("recordRotation：用途 → {lane, runId, at}；毫秒转 ISO；同值不�
   assert.deepEqual(readRaw(path), {
     version: ROUTE_STATE_VERSION,
     rotation: { "plan-review": { lane: "a", runId: "run_1", at: iso(T0) } },
-    regenTight: {},
+    regenState: {},
   });
   // 同值重复记：不写。
   assert.deepEqual(await recordRotation(path, "plan-review", { lane: "a", runId: "run_1", at: T0 }, { now: () => T0 }), { wrote: false, entry: { lane: "a", runId: "run_1", at: iso(T0) } });
@@ -133,17 +143,17 @@ test("recordRotation：用途 → {lane, runId, at}；毫秒转 ISO；同值不�
 test("被占的锁（未过期）在预算内拿不到：不改文件，wrote:false；过期锁可接管；写盘不留残余", async (t) => {
   const dir = scratch(t, "lock");
   const path = join(dir, "route-state.json");
-  writeFile(path, JSON.stringify({ version: 1, rotation: {}, regenTight: {} }));
+  writeFile(path, JSON.stringify({ version: 1, rotation: {}, regenState: {} }));
   // 一把活着的外来锁（持有者"别人"、时刻刚盖戳）：预算 0 → 不等不写。
   const lockPath = join(dir, "route-state.lock");
   writeFile(lockPath, JSON.stringify({ holder: "someone-else", at: T0 }));
-  let result = await updateRegenTight(path, { '"k"': true }, { now: () => T0, lockWaitMs: 0 });
+  let result = await updateRegenState(path, { '"k"': "tight" }, { now: () => T0, lockWaitMs: 0 });
   assert.deepEqual(result, { changed: false, wrote: false });
-  assert.deepEqual(readRaw(path).regenTight, {}, "文件没被动过");
+  assert.deepEqual(readRaw(path).regenState, {}, "文件没被动过");
   // 锁过期（时刻早于 stale 上限）：接管并写成功。
-  result = await updateRegenTight(path, { '"k"': true }, { now: () => T0 + 60_000, lockWaitMs: 0 });
+  result = await updateRegenState(path, { '"k"': "tight" }, { now: () => T0 + 60_000, lockWaitMs: 0 });
   assert.deepEqual(result, { changed: true, wrote: true });
-  assert.deepEqual(readRaw(path).regenTight, { '"k"': true });
+  assert.deepEqual(readRaw(path).regenState, { '"k"': "tight" });
   // 写盘后无残余（锁与临时文件都不留）。
   assert.deepEqual(readdirSync(dir).filter((name) => name.includes(".new-")), []);
   assert.equal(existsSync(lockPath), false, "解锁后锁文件不在");
@@ -163,12 +173,12 @@ const epermReadFn = (badPath) => (file) => {
 test("瞬时读错（EPERM）：公开 readRouteState 当空；写入侧放弃、绝不拿空底稿覆盖原文件", async (t) => {
   const dir = scratch(t, "eperm");
   const path = join(dir, "route-state.json");
-  writeFile(path, JSON.stringify({ version: 1, rotation: { worker: { lane: "a", runId: "r1", at: iso(T0) } }, regenTight: { '"k"': true } }));
+  writeFile(path, JSON.stringify({ version: 1, rotation: { worker: { lane: "a", runId: "r1", at: iso(T0) } }, regenState: { '"k"': "tight" } }));
   const before = readFileSync(path, "utf8");
   // 公开读：unreadable 当空（只读面语义）。
-  assert.deepEqual(readRouteState(path, { readFileFn: epermReadFn(path) }), { version: ROUTE_STATE_VERSION, rotation: {}, regenTight: {} });
+  assert.deepEqual(readRouteState(path, { readFileFn: epermReadFn(path) }), { version: ROUTE_STATE_VERSION, rotation: {}, regenState: {} });
   // 写入侧：锁外快查遇到 unreadable 放弃，不写。
-  const result = await updateRegenTight(path, { '"k2"': true }, { readFileFn: epermReadFn(path), now: () => T0 });
+  const result = await updateRegenState(path, { '"k2"': "tight" }, { readFileFn: epermReadFn(path), now: () => T0 });
   assert.deepEqual(result, { changed: false, wrote: false }, "unreadable 不当'没变化'，也不写");
   assert.equal(readFileSync(path, "utf8"), before, "原文件一字不动（别的用途的轮换记录与别的缓存键的标记都在）");
 });
@@ -176,32 +186,32 @@ test("瞬时读错（EPERM）：公开 readRouteState 当空；写入侧放弃�
 test("锁等待有界：活锁（未过期）在场、lockWaitMs > 0 → 在等待上限内返回、不写盘（真实时钟）", async (t) => {
   const dir = scratch(t, "lock-wait");
   const path = join(dir, "route-state.json");
-  writeFile(path, JSON.stringify({ version: 1, rotation: {}, regenTight: {} }));
+  writeFile(path, JSON.stringify({ version: 1, rotation: {}, regenState: {} }));
   const lockPath = join(dir, "route-state.lock");
   writeFile(lockPath, JSON.stringify({ holder: "someone-else", at: Date.now() })); // 刚盖戳的活锁
   const started = Date.now();
-  const result = await updateRegenTight(path, { '"k"': true }, { lockWaitMs: 80 });
+  const result = await updateRegenState(path, { '"k"': "tight" }, { lockWaitMs: 80 });
   const elapsed = Date.now() - started;
   assert.deepEqual(result, { changed: false, wrote: false }, "拿不到锁：不写");
   assert.ok(elapsed < 1500, `在等待上限内返回（实际 ${elapsed}ms，冻住的时钟会在这里挂死）`);
-  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), { version: 1, rotation: {}, regenTight: {} }, "文件没被动过");
+  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), { version: 1, rotation: {}, regenState: {} }, "文件没被动过");
   // 清掉活锁再验证等待过后能接管。
   rmSync(lockPath, { force: true });
-  assert.deepEqual((await updateRegenTight(path, { '"k"': true }, { now: () => Date.now() })), { changed: true, wrote: true });
+  assert.deepEqual((await updateRegenState(path, { '"k"': "tight" }, { now: () => Date.now() })), { changed: true, wrote: true });
 });
 
-test("写回保留文件里认不得的顶层键；recordRotation 保留已有 regenTight", async (t) => {
+test("写回保留文件里认不得的顶层键；recordRotation 保留已有 regenState", async (t) => {
   const dir = scratch(t, "unknown-keys");
   const path = join(dir, "route-state.json");
-  writeFile(path, JSON.stringify({ version: 1, rotation: {}, regenTight: { '"k1"': true }, futureField: { x: 1 } }));
-  await updateRegenTight(path, { '"k2"': true }, { now: () => T0 });
-  const afterTight = JSON.parse(readFileSync(path, "utf8"));
-  assert.deepEqual(afterTight.futureField, { x: 1 }, "认不得的顶层键原样保留");
-  assert.deepEqual(afterTight.regenTight, { '"k1"': true, '"k2"': true });
-  // recordRotation 写 rotation 时已有的 regenTight 不被抹掉。
+  writeFile(path, JSON.stringify({ version: 1, rotation: {}, regenState: { '"k1"': "tight" }, futureField: { x: 1 } }));
+  await updateRegenState(path, { '"k2"': "surplus" }, { now: () => T0 });
+  const afterState = JSON.parse(readFileSync(path, "utf8"));
+  assert.deepEqual(afterState.futureField, { x: 1 }, "认不得的顶层键原样保留");
+  assert.deepEqual(afterState.regenState, { '"k1"': "tight", '"k2"': "surplus" });
+  // recordRotation 写 rotation 时已有的 regenState 不被抹掉。
   await recordRotation(path, "worker", { lane: "a", runId: "r1", at: T0 }, { now: () => T0 });
   const afterRotation = JSON.parse(readFileSync(path, "utf8"));
-  assert.deepEqual(afterRotation.regenTight, { '"k1"': true, '"k2"': true }, "记轮换保留紧张标记");
+  assert.deepEqual(afterRotation.regenState, { '"k1"': "tight", '"k2"': "surplus" }, "记轮换保留状态标记");
   assert.deepEqual(afterRotation.rotation.worker, { lane: "a", runId: "r1", at: iso(T0) });
   assert.deepEqual(afterRotation.futureField, { x: 1 });
 });
@@ -209,12 +219,12 @@ test("写回保留文件里认不得的顶层键；recordRotation 保留已有 r
 test("锁文件的持有者核对不用状态文件的 readFileFn 测试缝：缝对锁路径抛错也照常接管过期锁", async (t) => {
   const dir = scratch(t, "lock-seam");
   const path = join(dir, "route-state.json");
-  writeFile(path, JSON.stringify({ version: 1, rotation: {}, regenTight: {} }));
+  writeFile(path, JSON.stringify({ version: 1, rotation: {}, regenState: {} }));
   const lockPath = join(dir, "route-state.lock");
   writeFile(lockPath, JSON.stringify({ holder: "stale-holder", at: Date.now() - 60_000 })); // 过期锁
   // 缝只对锁文件路径抛错（状态文件照常可读）——若实现把这条缝传给锁核对，接管会失败。
   const seam = (file) => { if (file === lockPath) { const e = new Error("EPERM（测试注入）"); e.code = "EPERM"; throw e; } return readFileSync(file, "utf8"); };
-  const result = await updateRegenTight(path, { '"k"': true }, { readFileFn: seam, now: () => Date.now() });
+  const result = await updateRegenState(path, { '"k"': "tight" }, { readFileFn: seam, now: () => Date.now() });
   assert.deepEqual(result, { changed: true, wrote: true }, "锁核对按真实读取：过期锁照常接管");
-  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).regenTight, { '"k"': true });
+  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).regenState, { '"k"': "tight" });
 });

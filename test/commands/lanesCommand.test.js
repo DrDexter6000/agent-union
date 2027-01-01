@@ -1897,7 +1897,7 @@ test("本批 wao lanes 缺省 + routes：滚动恢复读数的紧张标记写进
     });
     const saved = JSON.parse(readFileSync(env.routeStatePath, "utf8"));
     const cacheKey = JSON.stringify(["codex-app-server", "home-a"]);
-    assert.deepEqual(saved, { version: 1, rotation: {}, regenTight: { [cacheKey]: true } }, "紧张标记按缓存键落盘");
+    assert.deepEqual(saved, { version: 1, rotation: {}, regenState: { [cacheKey]: "tight" } }, "紧张标记按缓存键落盘");
   } finally { cleanupDir(env.dir); }
 });
 
@@ -2278,37 +2278,47 @@ test("本批 wao lanes 缺省 + routes：块尾列准则（notes）与路线表�
   } finally { cleanupDir(env.dir); }
 });
 
-test("本批 wao lanes 缺省 + routes：沿用路线状态文件里的紧张标记（true + 剩 35% → tight 且不写盘；剩 50% → 解除删键）", async (t) => {
+test("本批 wao lanes 缺省 + routes：沿用路线状态文件里的双区标记（旧 regenTight=true + 剩 50% → tight 且不写盘；剩 60% → 解除删键；高位富余 70% 沿用）", async (t) => {
   const env = makeRoutesEnv({ worker: { order: ["sol"], mode: "first" } });
   const cacheKey = JSON.stringify(["codex-app-server", "home-a"]);
   try {
-    // 文件里已有 true；读数剩 35%（介于 20–40）→ 沿用紧张（没沿用会是 normal 的
-    // 轮换理由），标记没变不写盘。
-    const rolling = () => qOkReading({
-      limits: [{ limitId: "codex", limitName: "Codex", windows: [{ windowMins: 10080, usedPercent: 65, resetsAt: null, nextRegen: { percent: 2, at: 1_800_000_600 } }] }],
+    // 兼容旧文件 regenTight: true；读数剩 50%（介于 40–60）→ 沿用紧张，标记没变不写盘。
+    const rolling50 = () => qOkReading({
+      limits: [{ limitId: "codex", limitName: "Codex", windows: [{ windowMins: 10080, usedPercent: 50, resetsAt: null, nextRegen: { percent: 2, at: 1_800_000_600 } }] }],
     });
     writeFileSync(env.routeStatePath, JSON.stringify({ version: 1, rotation: {}, regenTight: { [cacheKey]: true } }));
-    const readers30 = fakeQuotaReaders(() => rolling());
-    const run30 = await runLanes(env.dir, env.traitsResult, [], {
-      laneQuota: readers30.laneQuota,
+    const readers50 = fakeQuotaReaders(() => rolling50());
+    const run50 = await runLanes(env.dir, env.traitsResult, [], {
+      laneQuota: readers50.laneQuota,
       routeStatePath: env.routeStatePath,
     });
-    assert.match(run30.text, /候选都紧张，取剩得最多的：sol 剩 35%/, "沿用落盘的紧张标记（否则理由会是 normal 的轮换句）");
+    assert.match(run50.text, /候选都紧张，取剩得最多的：sol 剩 50%/, "沿用落盘的紧张标记（否则理由会是 normal 的轮换句）");
     assert.deepEqual(
       JSON.parse(readFileSync(env.routeStatePath, "utf8")),
       { version: 1, rotation: {}, regenTight: { [cacheKey]: true } },
       "标记没变，不写盘",
     );
-    // 恢复到剩 50%（≥40）→ 解除并删键。
-    const readers50 = fakeQuotaReaders(() => qOkReading({
-      limits: [{ limitId: "codex", limitName: "Codex", windows: [{ windowMins: 10080, usedPercent: 50, resetsAt: null, nextRegen: { percent: 2, at: 1_800_000_600 } }] }],
+    // 恢复到剩 60%（≥60）→ 解除并删键，同时落盘成新键 regenState。
+    const readers60 = fakeQuotaReaders(() => qOkReading({
+      limits: [{ limitId: "codex", limitName: "Codex", windows: [{ windowMins: 10080, usedPercent: 40, resetsAt: null, nextRegen: { percent: 2, at: 1_800_000_600 } }] }],
     }));
-    const run50 = await runLanes(env.dir, env.traitsResult, [], {
-      laneQuota: readers50.laneQuota,
+    const run60 = await runLanes(env.dir, env.traitsResult, [], {
+      laneQuota: readers60.laneQuota,
       routeStatePath: env.routeStatePath,
     });
-    assert.match(run50.text, /sol 剩 50%，按首选/, "解除后 sol 恢复成可用非紧张的首选");
-    assert.deepEqual(JSON.parse(readFileSync(env.routeStatePath, "utf8")), { version: 1, rotation: {}, regenTight: {} }, "解除即删键");
+    assert.match(run60.text, /sol 剩 60%，按首选/, "解除后 sol 恢复成可用非紧张的首选");
+    assert.deepEqual(JSON.parse(readFileSync(env.routeStatePath, "utf8")), { version: 1, rotation: {}, regenState: {} }, "解除即删键");
+    // 高位富余沿用：剩 85% 落盘 surplus → 降到剩 70% 仍沿用富余 → 降到 60% 取消。
+    const readers85 = fakeQuotaReaders(() => qOkReading({
+      limits: [{ limitId: "codex", limitName: "Codex", windows: [{ windowMins: 10080, usedPercent: 15, resetsAt: null, nextRegen: { percent: 2, at: 1_800_000_600 } }] }],
+    }));
+    await runLanes(env.dir, env.traitsResult, [], { laneQuota: readers85.laneQuota, routeStatePath: env.routeStatePath });
+    assert.deepEqual(JSON.parse(readFileSync(env.routeStatePath, "utf8")).regenState, { [cacheKey]: "surplus" });
+    const readers70 = fakeQuotaReaders(() => qOkReading({
+      limits: [{ limitId: "codex", limitName: "Codex", windows: [{ windowMins: 10080, usedPercent: 30, resetsAt: null, nextRegen: { percent: 2, at: 1_800_000_600 } }] }],
+    }));
+    const run70 = await runLanes(env.dir, env.traitsResult, [], { laneQuota: readers70.laneQuota, routeStatePath: env.routeStatePath });
+    assert.match(run70.text, /sol 剩 70%，富余优先/, "高位缓冲带 60–80% 沿用富余");
   } finally { cleanupDir(env.dir); }
 });
 

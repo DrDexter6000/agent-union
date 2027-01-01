@@ -1133,6 +1133,19 @@ test("P19b the served quotaState word rides parseQuota → the cell (tight/exhau
   assert.deepEqual(vm.cells.map((cell) => [cell.title, cell.quotaState]), [
     ["Claude", "tight"], ["Codex", "exhausted"], ["GLM", "surplus"], ["Kimi", null], ["DeepSeek", null],
   ], "closed-set words pass through; unknown words and missing fields normalize to null");
+  const floored = workers.parseQuota({
+    refreshing: false, readAt: ago(HOUR), laneBrands: {},
+    subscriptions: [{
+      brand: "synthetic", lanes: ["deepseek-flash-syn"], status: "ok", quotaState: "normal",
+      windows: [
+        { windowMins: 10080, leftPercent: 79.9, resetsAt: null, regen: true },
+        { windowMins: 10080, leftPercent: 80.1, resetsAt: null, regen: true },
+        { windowMins: 10080, leftPercent: 80, resetsAt: null, regen: true },
+      ],
+      balances: [],
+    }],
+  });
+  assert.deepEqual(floored.subscriptions[0].windows.map((w) => w.left), [79, 80, 80], "parseQuota floors fractional leftPercent so 79.9% displays as 79%, not 80%");
   // 沿用 V12 的视图规则在这里只钉数据面：wantsLook 的渲染断言在 V12。
 });
 

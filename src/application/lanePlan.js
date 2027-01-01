@@ -17,7 +17,7 @@
 import { computeRoutePlan } from "./routePlan.js";
 import { routeLaneRows, buildLanesView } from "./lanesView.js";
 import { computeQuotaState } from "./quotaState.js";
-import { readRouteState, updateRegenTight } from "./routeState.js";
+import { readRouteState, updateRegenState } from "./routeState.js";
 import { peekLaneQuotaFromSnapshot } from "./laneQuota.js";
 import { createEnvResolver } from "./credentialReadiness.js";
 import { noQuotaSource } from "../backends/quotaRead.js";
@@ -74,24 +74,24 @@ export async function computeLanePlan({
   }
   const stateDoc = readRouteState(routeStatePath);
   // 每条车道的额度状态：同缓存键的车道共用一次计算（同一份额度）；滚动恢复类
-  // 的紧张标记按缓存键从路线状态文件取，标记变了写回（persist=false 的只读面不写）。
+  // 的状态标记按缓存键从路线状态文件取，标记变了写回（persist=false 的只读面不写）。
   const quotaStates = {};
-  const tightChanges = {};
+  const regenChanges = {};
   const byGroup = new Map();
   for (const row of [...view.lanes, ...view.registryLanes]) {
     const reading = quotaReadingFor(quotaById, row.id, quotaObservedAt);
     const cacheKey = quotaCacheKeys?.get(row.id) ?? null;
     const groupKey = cacheKey ?? `lane:${row.id}`;
     if (!byGroup.has(groupKey)) {
-      const prior = cacheKey !== null && stateDoc.regenTight[cacheKey] === true;
-      const computed = computeQuotaState(reading, routesResult.routes?.quota ?? null, nowMs, prior ? true : null);
+      const prior = cacheKey !== null ? (stateDoc.regenState[cacheKey] ?? null) : null;
+      const computed = computeQuotaState(reading, routesResult.routes?.quota ?? null, nowMs, prior);
       byGroup.set(groupKey, computed);
-      if (computed.rolling && cacheKey !== null && computed.tight !== prior) tightChanges[cacheKey] = computed.tight;
+      if (computed.rolling && cacheKey !== null && computed.regenState !== prior) regenChanges[cacheKey] = computed.regenState;
     }
     quotaStates[row.id] = byGroup.get(groupKey);
   }
-  if (persist && Object.keys(tightChanges).length > 0) {
-    try { await updateRegenTight(routeStatePath, tightChanges, { now: lockClock }); } catch { /* 写不了不连累显示 */ }
+  if (persist && Object.keys(regenChanges).length > 0) {
+    try { await updateRegenState(routeStatePath, regenChanges, { now: lockClock }); } catch { /* 写不了不连累显示 */ }
   }
   const plan = computeRoutePlan({
     routes: routesResult.routes,

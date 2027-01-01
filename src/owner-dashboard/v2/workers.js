@@ -1538,8 +1538,8 @@ const knownBrand = (brand) => typeof brand === "string" && Object.hasOwn(BRANDS,
 const QUOTA_STATES = new Set(["surplus", "normal", "tight", "exhausted", "unknown", "untracked"]);
 const quotaStateOf = (value) => (typeof value === "string" && QUOTA_STATES.has(value) ? value : null);
 
-/** A window's left percent, clamped into 0..100; null when the answer carries no usable number. */
-const leftPercentOf = (value) => (Number.isFinite(value) ? Math.min(100, Math.max(0, Math.round(value))) : null);
+/** A window's left percent, floored and clamped into 0..100; null when the answer carries no usable number. */
+const leftPercentOf = (value) => (Number.isFinite(value) ? Math.min(100, Math.max(0, Math.floor(value + 1e-9))) : null);
 
 /**
  * The /api/quota answer, normalized. A malformed entry is dropped, never repaired: a subscription

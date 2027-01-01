@@ -164,10 +164,10 @@ test("computeLanePlan：写了路线表 → 完整计算；persist=true 落盘�
     });
     assert.equal(tight.plan.purposes.worker.pick, "sol", "都紧张且剩得一样多 → 原顺序");
     assert.equal(tight.plan.purposes.worker.firm, true, "读数已知 → firm");
-    assert.equal(tight.quotaStates.sol.state, "tight", "剩 19% ≤ 20 → 紧张");
+    assert.equal(tight.quotaStates.sol.state, "tight", "剩 19% < 40 → 紧张");
     assert.deepEqual(
       JSON.parse(readFileSync(routeStatePath, "utf8")),
-      { version: 1, rotation: {}, regenTight: { "k-sol": true } },
+      { version: 1, rotation: {}, regenState: { "k-sol": "tight" } },
       "persist=true：紧张标记按缓存键落盘",
     );
 

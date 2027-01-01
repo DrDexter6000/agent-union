@@ -850,35 +850,63 @@ test("quotaState：routes.quota 的规则从注册表句柄进来（没写/route
   assert.equal(defensive.answer.subscriptions[0].quotaState, "tight", "routes() 抛错=缺省规则");
 });
 
-test("滚动恢复的紧张标记读写路线状态文件：变了才写、下一轮沿用、解除删键", async (t) => {
+test("滚动恢复的双区滞回标记读写路线状态文件：变了才写、下一轮沿用、解除删键", async (t) => {
   // 路线状态路径注入仓库 scratch 槽下的独占目录（gitignore），用例结束即删；绝不碰真实文件。
   const base = join(ROOT, ".wao", "runs");
   mkdirSync(base, { recursive: true });
   const dir = mkdtempSync(join(base, "quota-board-route-state-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const routeStatePath = join(dir, "route-state.json");
-  let used = 85; // 剩 15 ≤ 20 → 紧张
+  let used = 65; // 剩 35 < 40 → 紧张
   const first = makeBoard({ byLane: { sonnet: [() => regenReading(used), "K-regen"] }, routeStatePath });
   first.board.read();
   await first.board.idle();
   assert.equal(first.board.read().subscriptions[0].quotaState, "tight");
   const saved = JSON.parse(readFileSync(routeStatePath, "utf8"));
-  assert.deepEqual(saved, { version: 1, rotation: {}, regenTight: { "K-regen": true } }, "标记随缓存键落盘");
+  assert.deepEqual(saved, { version: 1, rotation: {}, regenState: { "K-regen": "tight" } }, "紧张标记随缓存键落盘");
   const fileBefore = readFileSync(routeStatePath, "utf8");
-  // 恢复到中间段（剩 30，介于 20–40）：沿用落盘的紧张标记 → 还是 tight；标记没变不写盘。
-  used = 70;
+  // 恢复到低位缓冲带（剩 50，介于 40–60）：沿用落盘的紧张标记 → 还是 tight；标记没变不写盘。
+  used = 50;
   const second = makeBoard({ byLane: { sonnet: [() => regenReading(used), "K-regen"] }, routeStatePath });
   second.board.read();
   await second.board.idle();
-  assert.equal(second.board.read().subscriptions[0].quotaState, "tight", "中间段沿用落盘的紧张标记");
+  assert.equal(second.board.read().subscriptions[0].quotaState, "tight", "低位缓冲带沿用落盘的紧张标记");
   assert.equal(readFileSync(routeStatePath, "utf8"), fileBefore, "沿用不写盘");
-  // 恢复到 ≥40：解除并删键。
-  used = 50;
+  // 恢复到 ≥60：解除并删键。
+  used = 40;
   const third = makeBoard({ byLane: { sonnet: [() => regenReading(used), "K-regen"] }, routeStatePath });
   third.board.read();
   await third.board.idle();
   assert.equal(third.board.read().subscriptions[0].quotaState, "normal");
-  assert.deepEqual(JSON.parse(readFileSync(routeStatePath, "utf8")).regenTight, {}, "解除即删键");
+  assert.deepEqual(JSON.parse(readFileSync(routeStatePath, "utf8")).regenState, {}, "解除即删键");
+  // 涨到 >80：进富余并落盘；降到高位缓冲带（剩 70，介于 60–80）：沿用富余且不写盘；降到 ≤60：取消并删键。
+  used = 15; // 剩 85
+  const fourth = makeBoard({ byLane: { sonnet: [() => regenReading(used), "K-regen"] }, routeStatePath });
+  fourth.board.read();
+  await fourth.board.idle();
+  assert.equal(fourth.board.read().subscriptions[0].quotaState, "surplus");
+  assert.deepEqual(JSON.parse(readFileSync(routeStatePath, "utf8")).regenState, { "K-regen": "surplus" }, "富余标记落盘");
+  const surplusFile = readFileSync(routeStatePath, "utf8");
+  used = 30; // 剩 70
+  const fifth = makeBoard({ byLane: { sonnet: [() => regenReading(used), "K-regen"] }, routeStatePath });
+  fifth.board.read();
+  await fifth.board.idle();
+  assert.equal(fifth.board.read().subscriptions[0].quotaState, "surplus", "高位缓冲带沿用富余");
+  assert.equal(fifth.board.read().subscriptions[0].windows[0].surplus, true, "高位缓冲带窗口仍带 surplus 标记");
+  assert.equal(readFileSync(routeStatePath, "utf8"), surplusFile, "沿用富余不写盘");
+  used = 40; // 剩 60
+  const sixth = makeBoard({ byLane: { sonnet: [() => regenReading(used), "K-regen"] }, routeStatePath });
+  sixth.board.read();
+  await sixth.board.idle();
+  assert.equal(sixth.board.read().subscriptions[0].quotaState, "normal");
+  assert.deepEqual(JSON.parse(readFileSync(routeStatePath, "utf8")).regenState, {}, "降到 60% 取消富余并删键");
+  // 剩余百分比向下取整：原始已用 20.04 → 剩 79.96 → 79.9（不四舍五入成 80）。
+  const rawFraction = okReading({ windows: [{ windowMins: 10080, usedPercent: 20.04, resetsAt: null, nextRegen: { percent: 5, at: REGEN_SEC } }] });
+  const floored = makeBoard({ byLane: { sonnet: [() => rawFraction, "K-regen"] }, routeStatePath });
+  floored.board.read();
+  await floored.board.idle();
+  assert.equal(floored.board.read().subscriptions[0].windows[0].leftPercent, 79.9, "leftPercent 向下取整到 0.1");
+  assert.equal(floored.board.read().subscriptions[0].quotaState, "normal", "79.96% 不进富余");
 });
 
 test("没有滚动恢复类订阅时不碰路线状态文件（路径上文件始终不存在）", async (t) => {

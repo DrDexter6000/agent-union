@@ -72,7 +72,7 @@ function lockButton(vm, purpose, lane, lang, actions) {
 function laneQuota(lane, lang) {
   if (lane === undefined) return null;
   const pieces = [];
-  if (typeof lane.quota?.leftPct === "number") pieces.push(`${Math.round(lane.quota.leftPct)}%`);
+  if (typeof lane.quota?.leftPct === "number") pieces.push(`${Math.floor(lane.quota.leftPct + 1e-9)}%`);
   else if (typeof lane.quota?.brief === "string") pieces.push(lane.quota.brief);
   if (lane.held === true) pieces.push(t(lang, "policy.held"));
   if (lane.peak?.state === "peak") pieces.push(t(lang, "policy.peak"));

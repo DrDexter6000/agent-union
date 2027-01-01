@@ -31,7 +31,7 @@ import { quotaReadingFailed } from "../backends/quotaRead.js";
 import { collectLaneQuota } from "./laneQuota.js";
 import { computeQuotaState } from "./quotaState.js";
 import { createQuotaSnapshotStore, QUOTA_SNAPSHOT_TTL_MS } from "./quotaSnapshot.js";
-import { defaultRouteStatePath, readRouteState, updateRegenTight } from "./routeState.js";
+import { defaultRouteStatePath, readRouteState, updateRegenState } from "./routeState.js";
 
 /** 品牌闭集，也是订阅的排列顺序；页面 v2/brands.js 按这些键取 logo。 */
 export const QUOTA_BRANDS = Object.freeze([
@@ -93,7 +93,7 @@ function windowsOf({ limits }, stateWindowIndex = null, quotaState = null, state
       }
       return {
         windowMins: w.windowMins,
-        leftPercent: Math.min(100, Math.max(0, Math.round((100 - w.usedPercent) * 10) / 10)),
+        leftPercent: Math.min(100, Math.max(0, Math.floor((100 - w.usedPercent) * 10 + 1e-9) / 10)),
         resetsAt: w.resetsAt === null ? null : new Date(w.resetsAt * 1000).toJSON(), // 表示不了的时刻给 null
         regen: w.nextRegen !== null, // 逐步回补：没有整份重置的时刻
         ...mark,
@@ -185,14 +185,14 @@ async function statesFor({ lanes, readings, cacheKeys, rules, routeStatePath, no
   const file = readRouteState(routeStatePath);
   const changes = {};
   for (const group of rolling) {
-    const prior = file.regenTight[group.cacheKey] === true;
-    const recomputed = computeQuotaState(group.reading, rules, nowMs, prior ? true : null);
+    const prior = file.regenState[group.cacheKey] ?? null;
+    const recomputed = computeQuotaState(group.reading, rules, nowMs, prior);
     group.result = recomputed;
     for (const id of group.members) laneStates[id] = group.result;
-    if (recomputed.tight !== prior) changes[group.cacheKey] = recomputed.tight;
+    if (recomputed.regenState !== prior) changes[group.cacheKey] = recomputed.regenState;
   }
   if (Object.keys(changes).length > 0) {
-    try { await updateRegenTight(routeStatePath, changes, { now: clock }); } catch { /* 写不了下次再试 */ }
+    try { await updateRegenState(routeStatePath, changes, { now: clock }); } catch { /* 写不了下次再试 */ }
   }
   return laneStates;
 }

@@ -1,8 +1,8 @@
 // src/application/quotaState.js
 //
 // 额度状态：一份额度读数（quotaRead.js 闭集形状）+ quota 规则 + 此刻 + 这份额度
-// 上一次的紧张标记 → 一个闭集状态、一行中文依据、给 Lead 看的短语、底线紧张标记
-// `low` 与新的紧张标记（只对滚动恢复类有意义）。
+// 上一次的滚动状态标记 → 一个闭集状态、一行中文依据、给 Lead 看的短语、底线紧张
+// 标记 `low` 与新的滚动状态标记（只对滚动恢复类有意义）。
 //
 // 纯函数：不读文件、不读时钟（此刻由参数给）、不出现任何后端身份。调用方
 // （wao lanes 的派工路线、看板的订阅面）各自传入读数与规则——规则的缺省值
@@ -24,9 +24,12 @@
 //     不算比值也不让订阅变富余（只有短档时只有紧张和正常）。最长的长档已到或已过
 //     重置时刻时不判富余；没有别的档紧张时给"已过重置时刻，等重读"。
 //   - 滚动恢复类（窗口没有重置时刻、带 nextRegen）：不需要窗口长度（windowMins
-//     为 null 照样按剩余百分比判）；剩余 ≤ tightAtPct 紧张、≥ clearAtPct 解除、
-//     介于两者沿用上一次的紧张标记（没有上一次算正常）；剩余 > surplusAbovePct
-//     富余。
+//     为 null 照样按剩余百分比判）；双区滞回：
+//       * 剩余 > surplusAbovePct（默认 80）→ 富余；之后维持富余，直到 ≤ surplusClearAtPct
+//         （默认 60）取消；
+//       * 剩余 < tightAtPct（默认 40）→ 紧张；之后维持紧张，直到 ≥ clearAtPct（默认 60）
+//         解除；
+//       * 其余落入正常。跨轮只存单值互斥标记 `regenState`（"tight" | "surplus" | null）。
 //   - 其余（窗口既没有重置时刻也没有恢复信息）：剩余 < 一天的量（100 ÷ 窗口天数）
 //     算紧张，不判富余；只有余额的读数没用尽就算正常。
 //   - usedPercent 不是有限数的窗口不参与判定；没有可判的窗口就按 unknown；理由
@@ -44,8 +47,9 @@ export const QUOTA_STATE_VALUES = Object.freeze([
 
 /** 通用公式的缺省值（Owner 定；注册表 routes.quota 的合法字段逐个覆盖它们）。 */
 export const DEFAULT_QUOTA_RULES = Object.freeze({
-  tightAtPct: 20,
-  clearAtPct: 40,
+  tightAtPct: 40,
+  clearAtPct: 60,
+  surplusClearAtPct: 60,
   surplusAbovePct: 80,
   balanceStopBelow: Object.freeze({ CNY: 10 }),
   usdToCny: 6.8,
@@ -64,6 +68,7 @@ function rulesOf(config) {
   return {
     tightAtPct: finiteOf(regen.tightAtPct) ?? DEFAULT_QUOTA_RULES.tightAtPct,
     clearAtPct: finiteOf(regen.clearAtPct) ?? DEFAULT_QUOTA_RULES.clearAtPct,
+    surplusClearAtPct: finiteOf(regen.surplusClearAtPct) ?? DEFAULT_QUOTA_RULES.surplusClearAtPct,
     surplusAbovePct: finiteOf(regen.surplusAbovePct) ?? DEFAULT_QUOTA_RULES.surplusAbovePct,
     // 按币种并进缺省：只写了美元那条，人民币仍按缺省判（整块覆盖会把人民币放掉）。
     balanceStopBelow: { ...DEFAULT_QUOTA_RULES.balanceStopBelow, ...stopBelow },
@@ -217,30 +222,52 @@ function subscriptionState(windows, nowMs) {
   return { state: "normal", tight: null, low: false, reason: `${shortQuotaWord(shortWin.w.windowMins)}剩 ${trimNum(clampLeft(shortWin.w.usedPercent))}%，正常`, winIndex: shortWin.i };
 }
 
-/** 滚动恢复类（窗口没有重置时刻、带 nextRegen）：20/40/80 三线 + 沿用上次标记。
+/** 上一次滚动状态归一：支持 "tight" | "surplus" | null，同时兼容旧布尔 priorTight=true。 */
+function normalizePriorRegen(prior) {
+  if (prior === "surplus" || prior === "tight") return prior;
+  if (prior === true) return "tight";
+  return null;
+}
+
+/** 滚动恢复类（窗口没有重置时刻、带 nextRegen）：40/60/80 双区滞回 + 沿用上次标记。
+ *  - > surplusAbovePct（默认 80）→ 富余；持富余标记时 > surplusClearAtPct（默认 60）沿用，≤ 60 取消；
+ *  - < tightAtPct（默认 40）→ 紧张；持紧张标记时 < clearAtPct（默认 60）沿用，≥ 60 解除；
  *  不需要窗口长度——windowMins 为 null 的恢复窗口照样按剩余百分比判。 */
-function rollingState(windows, rules, priorTight) {
+function rollingState(windows, rules, priorRegen) {
+  const prior = normalizePriorRegen(priorRegen);
   const regenEntries = windows.filter((entry) => entry.w?.nextRegen != null);
   const win = regenEntries.filter((entry) => entry.w.windowMins != null)
     .reduce((best, entry) => (best === null || entry.w.windowMins > best.w.windowMins ? entry : best), null)
     ?? regenEntries[0] ?? null;
   if (win === null) {
-    return { state: "normal", tight: priorTight === true, reason: "没有可判的恢复窗口，沿用", winIndex: null };
+    return {
+      state: prior ?? "normal",
+      tight: prior === "tight",
+      regenState: prior,
+      reason: "没有可判的恢复窗口，沿用",
+      winIndex: null,
+    };
   }
   const left = clampLeft(win.w.usedPercent);
-  if (left > rules.surplusAbovePct) {
-    return { state: "surplus", tight: false, reason: `剩余 ${trimNum(left)}% > ${trimNum(rules.surplusAbovePct)}%，富余`, winIndex: win.i };
+  if (left > rules.surplusAbovePct + BOUNDARY_EPS) {
+    return { state: "surplus", tight: false, regenState: "surplus", reason: `剩余 ${trimNum(left)}% > ${trimNum(rules.surplusAbovePct)}%，富余`, winIndex: win.i };
   }
-  if (left >= rules.clearAtPct) {
-    return { state: "normal", tight: false, reason: `剩余 ${trimNum(left)}% ≥ ${trimNum(rules.clearAtPct)}%，解除紧张`, winIndex: win.i };
+  if (left < rules.tightAtPct - BOUNDARY_EPS) {
+    return { state: "tight", tight: true, regenState: "tight", reason: `剩余 ${trimNum(left)}% < ${trimNum(rules.tightAtPct)}%，紧张`, winIndex: win.i };
   }
-  if (left <= rules.tightAtPct) {
-    return { state: "tight", tight: true, reason: `剩余 ${trimNum(left)}% ≤ ${trimNum(rules.tightAtPct)}%，紧张`, winIndex: win.i };
+  if (prior === "surplus" && left > rules.surplusClearAtPct + BOUNDARY_EPS) {
+    return { state: "surplus", tight: false, regenState: "surplus", reason: `剩余 ${trimNum(left)}%，介于 ${trimNum(rules.surplusClearAtPct)}–${trimNum(rules.surplusAbovePct)}%，沿用上次富余标记`, winIndex: win.i };
   }
-  if (priorTight === true) {
-    return { state: "tight", tight: true, reason: `剩余 ${trimNum(left)}%，介于 ${trimNum(rules.tightAtPct)}–${trimNum(rules.clearAtPct)}%，沿用上次紧张标记`, winIndex: win.i };
+  if (prior === "tight" && left < rules.clearAtPct - BOUNDARY_EPS) {
+    return { state: "tight", tight: true, regenState: "tight", reason: `剩余 ${trimNum(left)}%，介于 ${trimNum(rules.tightAtPct)}–${trimNum(rules.clearAtPct)}%，沿用上次紧张标记`, winIndex: win.i };
   }
-  return { state: "normal", tight: false, reason: `剩余 ${trimNum(left)}%，介于 ${trimNum(rules.tightAtPct)}–${trimNum(rules.clearAtPct)}%，正常`, winIndex: win.i };
+  if (prior === "surplus") {
+    return { state: "normal", tight: false, regenState: null, reason: `剩余 ${trimNum(left)}% ≤ ${trimNum(rules.surplusClearAtPct)}%，取消富余`, winIndex: win.i };
+  }
+  if (prior === "tight") {
+    return { state: "normal", tight: false, regenState: null, reason: `剩余 ${trimNum(left)}% ≥ ${trimNum(rules.clearAtPct)}%，解除紧张`, winIndex: win.i };
+  }
+  return { state: "normal", tight: false, regenState: null, reason: `剩余 ${trimNum(left)}%，正常`, winIndex: win.i };
 }
 
 /** 其余（窗口既没有重置时刻也没有恢复信息）：剩余 < 一天的量算紧张，不判富余。 */
@@ -276,29 +303,31 @@ function briefOf(state, win, reading) {
 
 /**
  * 一份读数的额度状态。读数是 quotaRead.js 闭集形状；config 是注册表 routes.quota
- * 的解析结果（可空=全按缺省）；priorTight 是这份额度上一次的紧张标记（只有滚动
- * 恢复类消费它；没有传 null）。
- * @returns {{state: string, reason: string, brief: string, tight: boolean|null, low: boolean,
- *   rolling: boolean, windowIndex: number|null, leftPct: number|null}}
- *   tight=新的紧张标记（只对滚动恢复类有意义，其余类恒 null）；low=紧张是否由
- *   5%/20% 底线判出（看板标 low 而非 behind）；rolling=是否按滚动恢复类判定
- *   （调用方只对这类读写紧张标记）；windowIndex=判定时用的窗口在主额度项窗口
+ * 的解析结果（可空=全按缺省）；priorRegen 是这份额度上一次的滚动状态标记
+ * （"tight" | "surplus" | null，兼容旧布尔 true；只有滚动恢复类消费它；没有传 null）。
+ * @returns {{state: string, reason: string, brief: string, tight: boolean|null,
+ *   regenState: "tight"|"surplus"|null, low: boolean, rolling: boolean,
+ *   windowIndex: number|null, leftPct: number|null}}
+ *   tight=是否处于滚动紧张（兼容旧读法；只对滚动恢复类有意义，其余类恒 null）；
+ *   regenState=新的滚动状态标记（"tight"|"surplus"|null，只对滚动恢复类有意义）；
+ *   low=紧张是否由 5%/20% 底线判出（看板标 low 而非 behind）；rolling=是否按滚动恢复类
+ *   判定（调用方只对这类读写状态标记）；windowIndex=判定时用的窗口在主额度项窗口
  *   列表里的下标（没有判定窗口时为 null）；leftPct=主额度可判窗口里剩得最少的
  *   百分比（没有可判窗口为 null）。
  */
-export function computeQuotaState(reading, config = null, nowMs = Date.now(), priorTight = null) {
+export function computeQuotaState(reading, config = null, nowMs = Date.now(), priorRegen = null) {
   if (!reading || typeof reading !== "object") {
-    return { state: "unknown", reason: "没有读数，状态未知", brief: "无法判定", tight: null, low: false, rolling: false, windowIndex: null, leftPct: null };
+    return { state: "unknown", reason: "没有读数，状态未知", brief: "无法判定", tight: null, regenState: null, low: false, rolling: false, windowIndex: null, leftPct: null };
   }
   if (reading.status === "no_source") {
-    return { state: "untracked", reason: "没有额度来源，当正常用", brief: "无数据源", tight: null, low: false, rolling: false, windowIndex: null, leftPct: null };
+    return { state: "untracked", reason: "没有额度来源，当正常用", brief: "无数据源", tight: null, regenState: null, low: false, rolling: false, windowIndex: null, leftPct: null };
   }
   if (reading.status !== "ok") {
     // snapshot_miss（借读路径）：快照里没有新鲜读数——没发生过真读，不写成"读取失败"。
     if (reading.reasonCode === "snapshot_miss") {
-      return { state: "unknown", reason: "快照里没有新鲜读数（未真读），状态未知", brief: "无法判定", tight: null, low: false, rolling: false, windowIndex: null, leftPct: null };
+      return { state: "unknown", reason: "快照里没有新鲜读数（未真读），状态未知", brief: "无法判定", tight: null, regenState: null, low: false, rolling: false, windowIndex: null, leftPct: null };
     }
-    return { state: "unknown", reason: `额度读取失败（${reading.reasonCode ?? "unknown"}），状态未知`, brief: "无法判定", tight: null, low: false, rolling: false, windowIndex: null, leftPct: null };
+    return { state: "unknown", reason: `额度读取失败（${reading.reasonCode ?? "unknown"}），状态未知`, brief: "无法判定", tight: null, regenState: null, low: false, rolling: false, windowIndex: null, leftPct: null };
   }
   const rules = rulesOf(config);
   const exhausted = exhaustedReasonOf(reading, rules);
@@ -311,22 +340,23 @@ export function computeQuotaState(reading, config = null, nowMs = Date.now(), pr
   // 用尽最先判；窗口全在场但剩余都不是数（数据坏）→ unknown；没有窗口（余额类）
   // 没用尽算正常；其余按窗口形状分三类。
   const result = exhausted !== null
-    ? { state: "exhausted", reason: exhausted, tight: null, rolling: false, win: null }
+    ? { state: "exhausted", reason: exhausted, tight: null, regenState: null, rolling: false, win: null }
     : windows.length === 0
       ? allWindows.length > 0
-        ? { state: "unknown", reason: "窗口剩余数据不是数，无法判定", tight: null, rolling: false, win: null }
-        : { state: "normal", reason: "余额未到停用线，正常", tight: null, rolling: false, win: null }
+        ? { state: "unknown", reason: "窗口剩余数据不是数，无法判定", tight: null, regenState: null, rolling: false, win: null }
+        : { state: "normal", reason: "余额未到停用线，正常", tight: null, regenState: null, rolling: false, win: null }
       : windows.some((entry) => entry.w?.resetsAt != null)
-        ? { ...subscriptionState(windows, nowMs), rolling: false }
+        ? { ...subscriptionState(windows, nowMs), regenState: null, rolling: false }
         : rolling
-          ? { ...rollingState(windows, rules, priorTight), rolling: true }
-          : { ...otherState(windows), rolling: false };
+          ? { ...rollingState(windows, rules, priorRegen), rolling: true }
+          : { ...otherState(windows), regenState: null, rolling: false };
   const win = result.winIndex == null ? null : windows.find((entry) => entry.i === result.winIndex)?.w ?? null;
   return {
     state: result.state,
     reason: result.reason,
     brief: briefOf(result.state, win, reading),
     tight: result.tight,
+    regenState: result.regenState ?? null,
     low: result.low === true,
     rolling: result.rolling,
     windowIndex: result.winIndex ?? null,

@@ -215,19 +215,32 @@ test("Kimi 的月额度读数（5 小时 0%、月 16.7%、剩约 20 天）：月
   assert.equal(result.brief, "剩 83.3%");
 });
 
-test("滚动恢复类：20/40/80 三线进出；介于 20–40 沿用上一次标记；tight 只对这类有值", () => {
-  const rolling = (used, priorTight = null) => stateOf(
-    okReading({ windows: [w(10080, used, null, { percent: 5, at: sec(T0 + 3600_000) })] }), null, priorTight,
+test("滚动恢复类：40/60/60/80 双区滞回；高位 60–80 沿用富余、低位 40–60 沿用紧张；regenState/tight 只对这类有值", () => {
+  const rolling = (used, priorRegen = null) => stateOf(
+    okReading({ windows: [w(10080, used, null, { percent: 5, at: sec(T0 + 3600_000) })] }), null, priorRegen,
   );
-  assert.deepEqual([rolling(85).state, rolling(85).tight], ["tight", true], "剩余 15 ≤ 20 紧张");
-  assert.deepEqual([rolling(80).state, rolling(80).tight], ["tight", true], "恰在 20 线上算紧张");
-  assert.deepEqual([rolling(70).state, rolling(70).tight], ["normal", false], "剩余 30 介于 20–40，没有上次标记算正常");
-  assert.deepEqual([rolling(70, true).state, rolling(70, true).tight], ["tight", true], "介于 20–40 沿用紧张");
-  assert.deepEqual([rolling(70, false).state, rolling(70, false).tight], ["normal", false], "介于 20–40 沿用不紧张");
-  assert.deepEqual([rolling(60).state, rolling(60).tight], ["normal", false], "剩余恰 40：解除紧张");
-  assert.deepEqual([rolling(15).state, rolling(15).tight], ["surplus", false], "> 80 富余");
-  assert.equal(rolling(85).brief, "剩 15%");
-  assert.ok([85, 80, 70, 60, 15].every((used) => rolling(used).low === false), "滚动恢复类 low 恒 false");
+  // 低位紧张区：< 40 进紧张，40–60 沿用，≥ 60 解除。
+  assert.deepEqual([rolling(65).state, rolling(65).tight, rolling(65).regenState], ["tight", true, "tight"], "剩余 35 < 40 紧张");
+  assert.deepEqual([rolling(60.1).state, rolling(60.1).tight, rolling(60.1).regenState], ["tight", true, "tight"], "剩余 39.9 < 40 紧张");
+  assert.deepEqual([rolling(60).state, rolling(60).tight, rolling(60).regenState], ["normal", false, null], "剩余恰 40、无上次标记：正常");
+  assert.deepEqual([rolling(60, "tight").state, rolling(60, "tight").tight, rolling(60, "tight").regenState], ["tight", true, "tight"], "剩余恰 40、上次紧张：沿用紧张");
+  assert.deepEqual([rolling(50).state, rolling(50).tight, rolling(50).regenState], ["normal", false, null], "剩余 50 介于 40–60，无上次标记算正常");
+  assert.deepEqual([rolling(50, "tight").state, rolling(50, "tight").tight, rolling(50, "tight").regenState], ["tight", true, "tight"], "介于 40–60 沿用紧张");
+  assert.deepEqual([rolling(50, true).state, rolling(50, true).tight, rolling(50, true).regenState], ["tight", true, "tight"], "兼容旧布尔 priorTight=true");
+  assert.deepEqual([rolling(50, false).state, rolling(50, false).tight, rolling(50, false).regenState], ["normal", false, null], "介于 40–60 沿用不紧张");
+  assert.deepEqual([rolling(40, "tight").state, rolling(40, "tight").tight, rolling(40, "tight").regenState], ["normal", false, null], "剩余恰 60：解除紧张");
+  // 高位富余区：> 80 进富余，60–80 沿用，≤ 60 取消。
+  assert.deepEqual([rolling(19.9).state, rolling(19.9).tight, rolling(19.9).regenState], ["surplus", false, "surplus"], "剩余 80.1 > 80 富余");
+  assert.deepEqual([rolling(20).state, rolling(20).tight, rolling(20).regenState], ["normal", false, null], "剩余恰 80、无上次标记：不富余");
+  assert.deepEqual([rolling(20.1).state, rolling(20.1).tight, rolling(20.1).regenState], ["normal", false, null], "剩余 79.9、无上次标记：不富余");
+  assert.deepEqual([rolling(20, "surplus").state, rolling(20, "surplus").tight, rolling(20, "surplus").regenState], ["surplus", false, "surplus"], "剩余 80、上次富余：沿用富余");
+  assert.deepEqual([rolling(39.9, "surplus").state, rolling(39.9, "surplus").tight, rolling(39.9, "surplus").regenState], ["surplus", false, "surplus"], "剩余 60.1、上次富余：沿用富余");
+  assert.deepEqual([rolling(40, "surplus").state, rolling(40, "surplus").tight, rolling(40, "surplus").regenState], ["normal", false, null], "剩余恰 60、上次富余：取消富余");
+  // 跨区直跳：强制落新状态。
+  assert.deepEqual([rolling(65, "surplus").state, rolling(65, "surplus").regenState], ["tight", "tight"], "富余直掉 < 40 立即紧张");
+  assert.deepEqual([rolling(15, "tight").state, rolling(15, "tight").regenState], ["surplus", "surplus"], "紧张直跳 > 80 立即富余");
+  assert.equal(rolling(65).brief, "剩 35%");
+  assert.ok([65, 60, 50, 40, 20, 15].every((used) => rolling(used).low === false), "滚动恢复类 low 恒 false");
   assert.equal(rolling(100).state, "exhausted");
 });
 
@@ -244,10 +257,12 @@ test("routes.quota 只覆盖 regen/balanceStopBelow/usdToCny；watchBelowPct 已
   assert.equal(stateOf(subscription).state, "tight");
   assert.equal(stateOf(subscription, { watchBelowPct: 1 }).state, "tight", "watchBelowPct 不再参与规则合并");
   const synthetic = okReading({ windows: [w(10080, 85, null, { percent: 5, at: sec(T0 + 3600_000) })] });
-  assert.equal(stateOf(synthetic, { regen: { tightAtPct: 10, clearAtPct: 40, surplusAbovePct: 80 } }).state, "normal");
+  assert.equal(stateOf(synthetic, { regen: { tightAtPct: 10, clearAtPct: 40, surplusClearAtPct: 60, surplusAbovePct: 80 } }).state, "normal");
   assert.equal(stateOf(synthetic, { regen: { tightAtPct: "x" } }).state, "tight", "坏 regen 字段落回缺省");
+  const syntheticMid = okReading({ windows: [w(10080, 30, null, { percent: 5, at: sec(T0 + 3600_000) })] }); // 剩 70%
+  assert.equal(stateOf(syntheticMid, { regen: { surplusClearAtPct: 75 } }, "surplus").state, "normal", "自定义 surplusClearAtPct=75 时 70% 取消富余");
   assert.deepEqual(DEFAULT_QUOTA_RULES, {
-    tightAtPct: 20, clearAtPct: 40, surplusAbovePct: 80,
+    tightAtPct: 40, clearAtPct: 60, surplusClearAtPct: 60, surplusAbovePct: 80,
     balanceStopBelow: { CNY: 10 }, usdToCny: 6.8,
   });
 });

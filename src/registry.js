@@ -1001,7 +1001,7 @@ function readPersonalLanePolicy(filePath) {
 //     "plan-review":     { "order": ["lane-a", "lane-b"], "mode": "rotate", "escalate": ["lane-x"] },
 //     "worker":          { "order": ["lane-d", ["lane-e", "lane-f"]], "mode": "first", "escalate": ["lane-y"],
 //                          "fallback": "plan-review" },
-//     "quota": { "regen": { "tightAtPct": 20, "clearAtPct": 40, "surplusAbovePct": 80 },
+//     "quota": { "regen": { "tightAtPct": 40, "clearAtPct": 60, "surplusClearAtPct": 60, "surplusAbovePct": 80 },
 //                "balanceStopBelow": { "CNY": 10 }, "usdToCny": 6.8 },
 //     "notes": ["至多 5 句个人准则，每句不超过 200 字"]
 //   }
@@ -1043,7 +1043,7 @@ const quotaPctOf = (value) => (Number.isFinite(value) && value >= 0 && value <= 
 const quotaPosOf = (value) => (Number.isFinite(value) && value > 0 ? value : null);
 
 const ROUTE_QUOTA_KEYS = Object.freeze(["regen", "balanceStopBelow", "usdToCny"]);
-const ROUTE_REGEN_KEYS = Object.freeze(["tightAtPct", "clearAtPct", "surplusAbovePct"]);
+const ROUTE_REGEN_KEYS = Object.freeze(["tightAtPct", "clearAtPct", "surplusClearAtPct", "surplusAbovePct"]);
 
 /** routes.quota 的解析：坏字段逐个降级落回缺省（缺省在 application/quotaState.js），不参与结构判定；
  *  认不得的子键进 infos（不生效，口径同 lanePolicy）。顶层 issue 的 purpose=null、field="quota"。 */
