@@ -1792,29 +1792,41 @@ test("V1 the thin top bar: Agent Union + the small word, the freshness words, an
   assert.equal(byClass(root, "badge").length, 0, "no counts on the bar");
   menuBtn.click();
   assert.deepEqual(actions.calls.pop(), ["toggleMenu", true]);
-  // Open: language EN | 中 and the theme switch, in the menu.
+  // Open: policy navigation row + two symmetric segmented toggles (language EN | 中, theme Dark | Light); zero text headers.
   const open = region();
   renderTopbar(open, topbarOf(net, "now"), "en", actions, "dark", true);
   const menu = byClass(open, "menu")[0];
+  assert.equal(byClass(menu, "menu-lab").length, 0, "zero static heading lines inside the overflow menu");
+  assert.equal(byTag(menu, "hr").length, 1, "one hairline separator between navigation and preferences");
+  assert.equal(byClass(menu, "menu-seg").length, 2, "two symmetric segmented controls");
   const buttons = byTag(menu, "button");
-  assert.deepEqual(buttons.map((b) => [b.textContent, b.getAttribute("aria-pressed")]), [["Dispatch policy", null], ["EN", "true"], ["中", "false"], ["Switch to light", null]]);
+  assert.deepEqual(
+    buttons.map((b) => [b.textContent, b.getAttribute("aria-pressed")]),
+    [["Dispatch policy", null], ["EN", "true"], ["中", "false"], ["Dark", "true"], ["Light", "false"]],
+  );
   for (const b of buttons) assert.equal(b.getAttribute("type"), "button");
   buttons[0].click();
   assert.deepEqual(actions.calls.pop(), ["openPolicy"]);
   buttons[2].click();
   assert.deepEqual(actions.calls.pop(), ["setLang", "zh"]);
-  buttons[3].click();
+  buttons[4].click();
   assert.deepEqual(actions.calls.pop(), ["setTheme", "light"]);
 });
 
-test("V1b the theme switch says what the click does, in both languages and from both states (in the menu)", () => {
-  for (const [lang, dark, light] of [["en", "Switch to light", "Switch to dark"], ["zh", "切换到浅色", "切换到深色"]]) {
+test("V1b the theme segmented toggle shows both modes with aria-pressed in both languages and from both states (in the menu)", () => {
+  for (const [lang, darkLabel, lightLabel] of [["en", "Dark", "Light"], ["zh", "深色", "浅色"]]) {
     const rootDark = region();
     renderTopbar(rootDark, { page: "now", freshness: { kind: "loading", sinceMs: null } }, lang, noopActions(), "dark", true);
-    assert.equal(byClass(rootDark, "theme-btn")[0].textContent, dark);
+    assert.deepEqual(
+      byClass(rootDark, "theme-btn").map((b) => [b.textContent, b.getAttribute("aria-pressed")]),
+      [[darkLabel, "true"], [lightLabel, "false"]],
+    );
     const rootLight = region();
     renderTopbar(rootLight, { page: "now", freshness: { kind: "loading", sinceMs: null } }, lang, noopActions(), "light", true);
-    assert.equal(byClass(rootLight, "theme-btn")[0].textContent, light);
+    assert.deepEqual(
+      byClass(rootLight, "theme-btn").map((b) => [b.textContent, b.getAttribute("aria-pressed")]),
+      [[darkLabel, "false"], [lightLabel, "true"]],
+    );
   }
 });
 
@@ -2764,13 +2776,14 @@ test("G10 geometry: radius 0 everywhere, 1.5px component borders, 1px separators
   for (const selector of [".card", ".rows", ".panel", ".q", ".pz-proj", ".pz-day", ".ref", ".seg", ".icon-btn"]) {
     assert.match(cssRule(selector), /background:\s*var\(--surf\)|background-color:\s*var\(--surf\)/, `${selector} is a solid face`);
   }
-  // The exceptions: the floating filter menu (236c), the floating "N new events" button (237) and the copy tooltip (313) —
+  // The exceptions: the top-bar overflow menu (.menu), the floating filter menu (236c), the floating "N new events" button (237) and the copy tooltip (313) —
   // one shadow tier, the same token, drawn with --pop-shadow.
-  assert.doesNotMatch(css.replace(/\.wk-ddm \{[^}]*\}/, "").replace(/\.act-new-btn \{[^}]*\}/, "").replace(/\.copy-tip \{[^}]*\}/, ""), /box-shadow|text-shadow|drop-shadow/);
+  assert.doesNotMatch(css.replace(/\.menu \{[^}]*\}/, "").replace(/\.wk-ddm \{[^}]*\}/, "").replace(/\.act-new-btn \{[^}]*\}/, "").replace(/\.copy-tip \{[^}]*\}/, ""), /box-shadow|text-shadow|drop-shadow/);
+  assert.match(cssRule(".menu"), /box-shadow:\s*0 8px 24px var\(--pop-shadow\)/);
   assert.match(cssRule(".wk-ddm"), /box-shadow:\s*0 8px 24px var\(--pop-shadow\)/);
   assert.match(cssRule(".act-new-btn"), /box-shadow:\s*0 8px 24px var\(--pop-shadow\)/);
   assert.match(cssRule(".copy-tip"), /box-shadow:\s*0 8px 24px var\(--pop-shadow\)/);
-  assert.equal(css.match(/box-shadow/g).length, 3, "and those three are the only box-shadows in the sheet");
+  assert.equal(css.match(/box-shadow/g).length, 4, "and those four are the only box-shadows in the sheet");
   // The only gradients are the grid lines and the skeleton's sweep band (both drawn with variables).
   const gradients = [...css.matchAll(/linear-gradient\(([^;)]*)/g)].map((m) => m[1]);
   assert.ok(gradients.every((g) => g.includes("var(--")), `every gradient draws with variables (${gradients.length})`);
@@ -2803,13 +2816,15 @@ test("G13 the shell's own geometry: the rail is 88px wide, the bottom bar 52px t
   assert.match(css, /--tabbar-h:\s*52px/);
   assert.match(css, /\@media \(min-width:\s*900px\)[\s\S]*#app\s*\{[^}]*grid-template-columns:\s*var\(--rail-w\)\s+minmax\(400px,\s*min\(52%,\s*760px\)\)\s+minmax\(360px,\s*1fr\)/s);
   assert.match(css, /@media \(min-width:\s*900px\)/);
-  // The selected tab is the one solid accent block, always; no bar competes with it.
-  assert.match(cssRule(".tab[aria-current=\"page\"]"), /background:\s*var\(--accent\)/);
+  // The selected tab is the one solid accent block (#060 sliding .tab-hl positioned by [data-page]); no bar competes with it.
+  assert.match(cssRule(".tab-hl"), /background:\s*var\(--accent\)/);
   assert.match(cssRule(".tab[aria-current=\"page\"]"), /color:\s*var\(--on-accent\)/);
   assert.doesNotMatch(css, /\.alert\b|data-quiet/);
   // The sliding selections are positioned by attribute selectors, never by a measured style.
-  // The rail's selection is the cell itself (aria-current); no measured sliding block exists.
   assert.doesNotMatch(css, /\.tabbar \.hl/);
+  for (const page of ["now", "map", "hist"]) {
+    assert.match(css, new RegExp(`\\.tabbar\\[data-page="${page}"\\] \\.tab-hl`));
+  }
   assert.match(css, /\.tab\[aria-current="page"\]\s*\{/);
   for (const tab of ["activity", "deliverable", "brief"]) {
     assert.match(css, new RegExp(`\\.seg\\[data-tab="${tab}"\\] \\.hl`));

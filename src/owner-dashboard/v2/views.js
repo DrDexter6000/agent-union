@@ -20,6 +20,18 @@ import { formatAgo, formatClock, formatDuration, formatDurationClock, formatMont
 
 // ===== DOM helpers =====
 
+/** 事件代理壳：节点复用时只需替换 _on 映射，既不产生旧闭包残留，也不重复绑定监听器。 */
+function bindEvents(node, events) {
+  node._on = events ?? null;
+  if (events === null || events === undefined) return;
+  if (node._bound === undefined) node._bound = new Set();
+  for (const event of Object.keys(events)) {
+    if (node._bound.has(event)) continue;
+    node._bound.add(event);
+    node.addEventListener(event, (e) => node._on?.[event]?.(e));
+  }
+}
+
 /**
  * Build one element. props: class, text, on ({event: handler}); null / undefined /
  * false props are skipped; everything else is set as an attribute.
@@ -30,9 +42,8 @@ export function h(tag, props, ...children) {
     if (value === undefined || value === null || value === false) continue;
     if (name === "class") node.className = value;
     else if (name === "text") node.textContent = value;
-    else if (name === "on") {
-      for (const [event, handler] of Object.entries(value)) node.addEventListener(event, handler);
-    } else node.setAttribute(name, value === true ? "" : String(value));
+    else if (name === "on") bindEvents(node, value);
+    else node.setAttribute(name, value === true ? "" : String(value));
   }
   for (const child of children.flat(Infinity)) {
     if (child === null || child === undefined || child === false) continue;
@@ -181,19 +192,120 @@ function selectedRefId(root) {
   return null;
 }
 
+// ===== 轻量原生 Keyed DOM 原地对账器（零三方依赖，全站所有 mount() 自动共享） =====
+
+const RUNTIME_ATTRS = new Set(["data-mq", "data-ready"]);
+const hasRuntimeStyle = (el) => typeof el.style?.cssText === "string" && (el.style.cssText.includes("--mq-") || el.style.cssText.includes("--tk-"));
+
+function nodeKey(node) {
+  if (node?.nodeType !== 1 || typeof node.getAttribute !== "function") return null;
+  const k = node.getAttribute("data-k") ?? node.getAttribute("data-fk") ?? node.getAttribute("data-tab")
+    ?? node.getAttribute("data-purpose") ?? node.getAttribute("data-seg") ?? node.getAttribute("id");
+  return k !== null && k !== "" ? `${node.tagName}:${k}` : null;
+}
+
+function nodeBucket(node) {
+  if (node?.nodeType === 3) return "#text";
+  if (node?.nodeType !== 1) return null;
+  const firstClass = String(node.className ?? "").split(" ")[0] ?? "";
+  return `${node.namespaceURI ?? ""}|${node.tagName}|${firstClass}`;
+}
+
+function patchNode(oldNode, newNode) {
+  if (oldNode.nodeType === 3 && newNode.nodeType === 3) {
+    if (oldNode.nodeValue !== newNode.nodeValue) oldNode.nodeValue = newNode.nodeValue;
+    return oldNode;
+  }
+  if (oldNode.nodeType !== 1 || newNode.nodeType !== 1 || oldNode.tagName !== newNode.tagName || oldNode.namespaceURI !== newNode.namespaceURI) {
+    return newNode;
+  }
+  if (oldNode.namespaceURI === SVG_NS) {
+    return typeof oldNode.isEqualNode === "function" && oldNode.isEqualNode(newNode) ? oldNode : newNode;
+  }
+  // 同步属性：保留运行时动效标记（data-mq / data-ready 及 --mq- / --tk- 自定义变量）。
+  const keepStyle = !newNode.hasAttribute("style") && hasRuntimeStyle(oldNode);
+  for (const attr of [...oldNode.attributes]) {
+    if (RUNTIME_ATTRS.has(attr.name)) continue;
+    if (attr.name === "style" && keepStyle) continue;
+    if (!newNode.hasAttribute(attr.name)) oldNode.removeAttribute(attr.name);
+  }
+  for (const attr of [...newNode.attributes]) {
+    if (oldNode.getAttribute(attr.name) !== attr.value) oldNode.setAttribute(attr.name, attr.value);
+  }
+  // 同步表单控件 DOM 属性（聚焦输入期间不覆盖 .value，防打字/输入法跳光标）。
+  const tag = oldNode.tagName;
+  if (tag === "BUTTON" || tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
+    if (oldNode.disabled !== newNode.disabled) oldNode.disabled = newNode.disabled;
+  }
+  if (tag === "INPUT" && (oldNode.type === "checkbox" || oldNode.type === "radio")) {
+    if (oldNode.checked !== newNode.checked) oldNode.checked = newNode.checked;
+  } else if (tag === "INPUT" || tag === "TEXTAREA") {
+    if (document.activeElement !== oldNode && oldNode.value !== newNode.value) oldNode.value = newNode.value;
+  }
+  bindEvents(oldNode, newNode._on);
+  patchChildren(oldNode, [...newNode.childNodes]);
+  return oldNode;
+}
+
+function patchChildren(parent, nextNodes) {
+  const oldChildren = [...parent.childNodes];
+  const byKey = new Map();
+  const byBucket = new Map();
+  for (const child of oldChildren) {
+    const key = nodeKey(child);
+    if (key !== null && !byKey.has(key)) {
+      byKey.set(key, child);
+      continue;
+    }
+    const bucket = nodeBucket(child);
+    if (bucket === null) continue;
+    const list = byBucket.get(bucket);
+    if (list === undefined) byBucket.set(bucket, [child]);
+    else list.push(child);
+  }
+  const resolved = nextNodes.map((next) => {
+    const key = nodeKey(next);
+    if (key !== null) {
+      const hit = byKey.get(key);
+      if (hit !== undefined) {
+        byKey.delete(key);
+        return patchNode(hit, next);
+      }
+      return next;
+    }
+    const bucket = nodeBucket(next);
+    const list = bucket === null ? undefined : byBucket.get(bucket);
+    if (list !== undefined && list.length > 0) return patchNode(list.shift(), next);
+    return next;
+  });
+  const keep = new Set(resolved);
+  for (const child of oldChildren) {
+    if (!keep.has(child)) parent.removeChild(child);
+  }
+  for (let i = 0; i < resolved.length; i++) {
+    const want = resolved[i];
+    const cur = parent.childNodes[i] ?? null;
+    if (cur !== want) parent.insertBefore(want, cur);
+  }
+}
+
 /**
- * Replace the region's content unless it already shows exactly this. Returns true
- * when it redrew. `build` may return nested arrays and empty slots (null / false):
- * they are flattened away here, so the DOM only ever receives real nodes. A redraw keeps
- * the focused button (by its data-fk key) and a selected reference text (by its data-ref id).
+ * Reconcile the region's content unless it already shows exactly this. Returns true
+ * when it redrew. In real browsers, existing matched nodes are patched in place so CSS
+ * animations, transitions, scroll positions and focus survive background polls seamlessly;
+ * in lightweight Node test DOMs without insertBefore/childNodes, falls back to replaceChildren.
  */
 export function mount(root, signature, build) {
   if (signatures.get(root) === signature) return false;
   const key = focusedKey(root);
   const selectedRef = selectedRefId(root);
-  root.replaceChildren(...build().flat(Infinity).filter((node) => node !== null && node !== undefined && node !== false));
+  const nodes = build().flat(Infinity).filter((node) => node !== null && node !== undefined && node !== false);
+  const canPatch = typeof root.insertBefore === "function" && typeof root.removeChild === "function"
+    && root.childNodes !== undefined && root.childNodes !== null;
+  if (canPatch) patchChildren(root, nodes);
+  else root.replaceChildren(...nodes);
   signatures.set(root, signature);
-  restoreFocus(root, key);
+  if (key !== null && focusedKey(root) !== key) restoreFocus(root, key);
   if (selectedRef !== null) selectRefText(root, selectedRef);
   return true;
 }
@@ -218,10 +330,24 @@ function freshnessLabel(freshness, lang) {
   return "";
 }
 
+/** 14×14 几何图标工厂（currentColor、静默），菜单项复用，与顶栏 QR 图标同风格。 */
+const MENU_SLIDERS_PATH = "M1 2.5h2v1H1z M4 1.5h2v3H4z M7 2.5h6v1H7z M1 6.5h6v1H1z M8 5.5h2v3H8z M11 6.5h2v1H11z M1 10.5h3v1H1z M5 9.5h2v3H5z M8 10.5h5v1H8z";
+const MENU_MOON_PATH = "M8.42 1.69A5.5 5.5 0 1 0 11.76 9.75A4.6 4.6 0 0 1 8.42 1.69Z";
+const MENU_SUN_PATH = "M7 4.4A2.6 2.6 0 1 0 7 9.6A2.6 2.6 0 1 0 7 4.4Z M6.5 1h1v2h-1z M6.5 11h1v2h-1z M1 6.5h2v1H1z M11 6.5h2v1h-2z M2.7 2.7h1.4v1.4H2.7z M9.9 2.7h1.4v1.4H9.9z M2.7 9.9h1.4v1.4H2.7z M9.9 9.9h1.4v1.4H9.9z";
+
+function menuGlyphNode(d) {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("class", "menu-ico");
+  svg.setAttribute("viewBox", "0 0 14 14");
+  svg.setAttribute("aria-hidden", "true");
+  svg.append(svgPathNode({ d }));
+  return svg;
+}
+
 function langButton(code, label, lang, actions) {
   return h("button", {
     type: "button",
-    class: "menu-item lang-btn",
+    class: "menu-seg-btn lang-btn",
     "aria-pressed": lang === code ? "true" : "false",
     "data-fk": `lang:${code}`,
     on: { click: () => actions.setLang(code) },
@@ -229,15 +355,75 @@ function langButton(code, label, lang, actions) {
   });
 }
 
-/** The theme switch: its words say what the click does (switch to light while dark, and back). */
-function themeButton(theme, lang, actions) {
+function themeChoiceButton(mode, theme, lang, actions) {
   return h("button", {
     type: "button",
-    class: "menu-item theme-btn",
-    "data-fk": "theme",
-    on: { click: () => actions.setTheme(theme === "dark" ? "light" : "dark") },
-    text: t(lang, theme === "dark" ? "theme.toLight" : "theme.toDark"),
-  });
+    class: "menu-seg-btn theme-btn",
+    "aria-pressed": theme === mode ? "true" : "false",
+    "data-fk": `theme:${mode}`,
+    on: { click: () => actions.setTheme(mode) },
+  },
+    menuGlyphNode(mode === "dark" ? MENU_MOON_PATH : MENU_SUN_PATH),
+    h("span", { text: t(lang, mode === "dark" ? "theme.dark" : "theme.light") }),
+  );
+}
+
+function walkOverflowMenu(event) {
+  const key = event.key;
+  if (key !== "ArrowDown" && key !== "ArrowUp" && key !== "ArrowLeft" && key !== "ArrowRight" && key !== "Home" && key !== "End") return;
+  const menu = event.currentTarget;
+  if (typeof menu?.querySelectorAll !== "function") return;
+  const items = [...menu.querySelectorAll("button")].filter((btn) => !btn.disabled);
+  if (items.length === 0) return;
+  const idx = items.indexOf(event.target);
+  const next = key === "Home"
+    ? 0
+    : key === "End"
+      ? items.length - 1
+      : idx < 0
+        ? 0
+        : (idx + (key === "ArrowUp" || key === "ArrowLeft" ? -1 : 1) + items.length) % items.length;
+  event.preventDefault();
+  items[next]?.focus?.();
+}
+
+/**
+ * 顶栏右上角 ⋯ 菜单（主看板与派工设定页共用唯一组件）：
+ * 零文字标题，全部为显性带框可点击控件——导航行（可选，带图标与 ›）+ 分割线 + 两组等宽双态分段框（#060 滑块）。
+ */
+export function overflowMenuNode(lang, actions, theme, { showPolicy = true, extraClass = "" } = {}) {
+  const hasPolicy = showPolicy === true && typeof actions.openPolicy === "function";
+  return h(
+    "div",
+    {
+      class: extraClass ? `menu ${extraClass}` : "menu",
+      "aria-label": t(lang, "top.menu"),
+      on: { keydown: walkOverflowMenu },
+    },
+    hasPolicy
+      ? h("button", {
+        type: "button",
+        class: "menu-item menu-nav policy-menu-item",
+        "data-fk": "policy",
+        on: { click: () => actions.openPolicy() },
+      },
+        menuGlyphNode(MENU_SLIDERS_PATH),
+        h("span", { class: "menu-txt", text: t(lang, "policy.menu") }),
+        h("span", { class: "menu-chev", "aria-hidden": "true" }),
+      )
+      : null,
+    hasPolicy ? h("hr", { class: "menu-sep", "aria-hidden": "true" }) : null,
+    h("div", { class: "menu-seg", role: "group", "data-seg": "lang", "data-active": lang === "zh" ? "1" : "0", "aria-label": t(lang, "lang.label") },
+      h("span", { class: "menu-seg-hl", "aria-hidden": "true" }),
+      langButton("en", "EN", lang, actions),
+      langButton("zh", "中", lang, actions),
+    ),
+    h("div", { class: "menu-seg", role: "group", "data-seg": "theme", "data-active": theme === "light" ? "1" : "0", "aria-label": t(lang, "menu.theme") },
+      h("span", { class: "menu-seg-hl", "aria-hidden": "true" }),
+      themeChoiceButton("dark", theme, lang, actions),
+      themeChoiceButton("light", theme, lang, actions),
+    ),
+  );
 }
 
 /** 访问与扫码批：顶栏一键入口的 14×14 几何码形（currentColor、静默）：三个定位角 + 右下数据点。 */
@@ -269,52 +455,33 @@ function accessButtonNode(lang, actions) {
   );
 }
 
-function topbarNodes(vm, lang, actions, theme, menuOpen, extra) {
-  const menu = menuOpen === true
-    ? h(
-      "div",
-      { class: "menu" },
-      typeof actions.openPolicy === "function" ? h("button", {
-        type: "button", class: "menu-item policy-menu-item", "data-fk": "policy", text: t(lang, "policy.menu"),
-        on: { click: () => actions.openPolicy() },
-      }) : null,
-      h("span", { class: "menu-lab", text: t(lang, "lang.label") }),
-      langButton("en", "EN", lang, actions),
-      langButton("zh", "中", lang, actions),
-      h("span", { class: "menu-lab", text: t(lang, "menu.theme") }),
-      themeButton(theme, lang, actions),
-    )
-    : null;
-  return [
-    h(
-      "div",
-      { class: "top" },
-      h("span", { class: "brand" }, h("span", { text: "Agent Union" }), h("small", { class: "brand-sub", text: t(lang, "top.brandSub") })),
-      h("span", { class: `fresh fresh-${vm.freshness.kind}`, role: "status", text: freshnessLabel(vm.freshness, lang) }),
-      // 一键入口就在 ⋯ 前（局域网事实可用时）；不再在 ⋯ 菜单里重复放一项，入口唯一。
-      extra?.lanAvailable === true ? accessButtonNode(lang, actions) : null,
-      h("button", {
-        type: "button",
-        class: "icon-btn menu-btn",
-        "aria-label": t(lang, "top.menu"),
-        "aria-expanded": menuOpen === true ? "true" : "false",
-        "data-fk": "menu",
-        on: { click: () => actions.toggleMenu(!(menuOpen === true)) },
-        text: "⋯",
-      }),
-    ),
-    menu,
-  ];
+function topRowNode(vm, lang, actions, menuOpen, extra) {
+  return h(
+    "div",
+    { class: "top" },
+    h("span", { class: "brand" }, h("span", { text: "Agent Union" }), h("small", { class: "brand-sub", text: t(lang, "top.brandSub") })),
+    h("span", { class: `fresh fresh-${vm.freshness.kind}`, role: "status", text: freshnessLabel(vm.freshness, lang) }),
+    // 一键入口就在 ⋯ 前（局域网事实可用时）；不再在 ⋯ 菜单里重复放一项，入口唯一。
+    extra?.lanAvailable === true ? accessButtonNode(lang, actions) : null,
+    h("button", {
+      type: "button",
+      class: "icon-btn menu-btn",
+      "aria-label": t(lang, "top.menu"),
+      "aria-expanded": menuOpen === true ? "true" : "false",
+      "data-fk": "menu",
+      on: { click: () => actions.toggleMenu(!(menuOpen === true)) },
+      text: "⋯",
+    }),
+  );
 }
 
-/**
- * Draw the thin top bar. `theme` and `menuOpen` take part in the signature, so a switch or the
- * ⋯ toggling redraws. The language and theme switches live in the menu. `extra` (第 2 批) is
- * optional: { lanAvailable } adds the "手机扫码" menu item — omitting it keeps the exact old
- * behaviour for every existing caller.
- */
+/** Draw the thin top bar; mount() patches the open ⋯ menu in place so #060 sliders glide smoothly. */
 export function renderTopbar(root, vm, lang, actions, theme = "dark", menuOpen = false, extra = null) {
-  return mount(root, JSON.stringify([vm, lang, theme, menuOpen === true, extra?.lanAvailable === true]), () => topbarNodes(vm, lang, actions, theme, menuOpen, extra));
+  const open = menuOpen === true;
+  return mount(root, JSON.stringify(["topbar", vm, lang, open, open ? theme : null, extra?.lanAvailable === true]), () => [
+    topRowNode(vm, lang, actions, open, extra),
+    open ? overflowMenuNode(lang, actions, theme, { showPolicy: true }) : null,
+  ]);
 }
 
 // ===== LAN 批（第 2 批）：口令解锁页与手机扫码弹窗 =====
@@ -381,7 +548,7 @@ function lockScreenNodes(lang, actions) {
   )];
 }
 
-/** 局域网口令锁：锁定时画卡片（输入的口令跨重绘保留），没锁定时清空宿主。 */
+/** 局域网口令锁：锁定时画卡片（输入的口令跨重绘保留），未锁清空宿主。 */
 export function renderLockScreen(root, lang, auth, actions) {
   const locked = auth !== null && typeof auth === "object" && auth.locked === true;
   const signature = JSON.stringify(["lock", lang, locked, locked ? auth.submitting === true : false, locked ? auth.error ?? null : null]);
@@ -662,11 +829,12 @@ export function renderQrModal(root, lang, qr, actions, qrTools = null) {
   });
 }
 
-// ===== the tab bar / rail (batch 235a) =====
+// ===== the tab bar / rail (batch 235a + #060 segmented slide) =====
 
 function tabbarNodes(page, lang, actions) {
   return [
-    PAGES.map((name) => h("button", {
+    h("span", { class: "tab-hl", "aria-hidden": "true" }),
+    ...PAGES.map((name) => h("button", {
       type: "button",
       class: "tab",
       "aria-current": page === name ? "page" : null,
@@ -677,9 +845,17 @@ function tabbarNodes(page, lang, actions) {
   ];
 }
 
-/** Draw the bottom tab bar (narrow) or the left rail (wide); the sliding block is positioned by CSS alone. */
+/** Draw the bottom tab bar (narrow) or the left rail (wide); the #060 sliding block moves by CSS [data-page] alone. */
 export function renderTabbar(root, page, lang, actions) {
-  return mount(root, JSON.stringify([page, lang]), () => tabbarNodes(page, lang, actions));
+  const redrawn = mount(root, JSON.stringify(["tabs", lang]), () => tabbarNodes(page, lang, actions));
+  root.setAttribute("data-page", page);
+  for (const child of root.children ?? []) {
+    const tabName = child.getAttribute?.("data-tab");
+    if (tabName == null) continue;
+    if (tabName === page) child.setAttribute("aria-current", "page");
+    else child.removeAttribute("aria-current");
+  }
+  return redrawn;
 }
 
 // ===== shared pieces =====
@@ -1014,12 +1190,12 @@ function runCardNode(entry, lang, ui, actions) {
       laneCell,
       hat),
     dialNode("run", entry.sinceMs, lang, "tm"));
-  const row = h("div", { class: "r1" }, symbol(face.tone, faceWord(face, lang)), h("span", { class: "card-title", title, text: title }), roundTag(entry.rounds, lang), sttNode(status.word, status.tone));
+  const row = h("div", { class: "r1" }, symbol(face.tone, faceWord(face, lang)), h("span", { class: "card-title", title }, h("span", { class: "mq-txt", text: title })), roundTag(entry.rounds, lang), sttNode(status.word, status.tone));
   const seats = seatCardsOf(entry);
   const speedSource = card !== null && card.outcome === null ? card : facts?.live ?? card ?? entry.cards[0];
   return h(
     "article",
-    { class: `card${entry.runIds?.includes(ui.run) || ui.run === runId ? " card-open" : ""}` },
+    { class: `card${entry.runIds?.includes(ui.run) || ui.run === runId ? " card-open" : ""}`, "data-k": `card:${foldKey}` },
     h("button", {
       type: "button",
       class: "card-fold",
@@ -1103,7 +1279,7 @@ function detailParts(parts) {
  */
 function compactRowNode({ face, title, rounds, label, status, details = [], fk, lang, brands = {}, open = null, onClick }) {
   const line1 = [
-    h("span", { class: "row-title", title, text: title }),
+    h("span", { class: "row-title", title }, h("span", { class: "mq-txt", text: title })),
     roundTag(rounds, lang),
     rlStNode(status.word, status.tone),
   ];
@@ -1297,7 +1473,7 @@ function moreNode(section, hidden, open, lang, actions) {
   return h(
     "button",
     { type: "button", class: "row-more", "aria-expanded": open ? "true" : "false", "data-fk": `more:${section}`, on: { click: () => actions.toggleMore(section) } },
-    h("span", { text: open ? t(lang, "row.less") : tn(lang, "row.more", hidden) }),
+    h("span", { class: "u-link", text: open ? t(lang, "row.less") : tn(lang, "row.more", hidden) }),
     h("span", { class: "row-more-go", "aria-hidden": "true", text: open ? "‹" : "›" }),
   );
 }
@@ -1310,7 +1486,7 @@ function historyMoreNode(hidden, lang, actions) {
   return h(
     "button",
     { type: "button", class: "row-more row-more-hist", "data-fk": "more:hist", on: { click: () => actions.navigate("hist", true) } },
-    h("span", { text: tn(lang, "row.moreHist", hidden) }),
+    h("span", { class: "u-link", text: tn(lang, "row.moreHist", hidden) }),
   );
 }
 
@@ -1460,7 +1636,7 @@ function quotaBodyNode(cell, lang, refMs) {
 /** One subscription cell: a button (aria-pressed) the Owner picks to see only its tasks. The border never
  *  speaks about quota: gold edge means work running, picked is gold edge plus tint — the quota signal lives
  *  on the bars inside (see qWindowNode / the balance stop row). */
-function quotaCellNode(cell, lang, refMs, picked, open, actions) {
+function quotaCellContent(cell, lang, refMs, open) {
   // The lanes line, on every cell alike; running lanes carry the accent.
   const lanesLine = h(
     "div",
@@ -1471,6 +1647,14 @@ function quotaCellNode(cell, lang, refMs, picked, open, actions) {
     ]),
   );
   const runWord = cell.running > 0 ? h("span", { class: "q-run on", text: tn(lang, "q.run", cell.running) }) : h("span", { class: "q-run", text: t(lang, "ov.idle") });
+  return [
+    h("div", { class: "q-h" }, h("b", {}, brandMarkNode(cell.brand), h("span", { text: cell.title })), runWord),
+    lanesLine,
+    open ? quotaBodyNode(cell, lang, refMs) : null,
+  ];
+}
+
+function quotaCellNode(cell, lang, refMs, picked, open, actions) {
   return h(
     "button",
     {
@@ -1480,9 +1664,7 @@ function quotaCellNode(cell, lang, refMs, picked, open, actions) {
       "data-fk": `q:${cell.key}`,
       on: { click: () => actions.toggleQuotaPick(cell.key) },
     },
-    h("div", { class: "q-h" }, h("b", {}, brandMarkNode(cell.brand), h("span", { text: cell.title })), runWord),
-    lanesLine,
-    open ? quotaBodyNode(cell, lang, refMs) : null,
+    ...quotaCellContent(cell, lang, refMs, open),
   );
 }
 
@@ -1527,7 +1709,7 @@ function quotaNodes(quota, lang, ui, open, actions, refMs) {
  *  open, the hint is never drawn and the word is "Show less". The state is the page's own fold record (ui.folds). */
 function secFoldNode(foldKey, open, no, name, count, hint, lang, onToggle) {
   const shownHint = open ? null : hint;
-  return h("h2", { class: "q-fold" }, h(
+  return h("h2", { class: "q-fold", "data-k": `sec:${foldKey}` }, h(
     "button",
     {
       type: "button",
@@ -1535,7 +1717,7 @@ function secFoldNode(foldKey, open, no, name, count, hint, lang, onToggle) {
       "data-fk": `fold:${foldKey}`,
       on: { click: onToggle },
     },
-    h("span", { class: "sec" }, h("em", { text: no }), h("b", { text: name }), count === null ? null : h("span", { class: "sec-n mono", text: String(count) }), shownHint, shownHint ? null : h("span", { class: "sec-x", text: t(lang, open ? "row.less" : "sec.open") }), chevron(open)),
+    h("span", { class: "sec" }, h("em", { text: no }), h("b", { text: name }), count === null ? null : h("span", { class: "sec-n mono", text: String(count) }), shownHint, shownHint ? null : h("span", { class: "sec-x u-link", text: t(lang, open ? "row.less" : "sec.open") }), chevron(open)),
   ));
 }
 
@@ -1595,14 +1777,14 @@ function nowNodes(vm, lang, ui, actions) {
     if (open) {
       const waitOpen = ui.moreOpen?.wait === true;
       const shown = waitOpen ? vm.wait.items : vm.wait.items.slice(0, SECTION_MAX);
-      if (shown.length > 0) parts.push(h("div", { class: "rows" }, shown.map((item) => waitingRowNode(item, lang, actions, brands))));
+      if (shown.length > 0) parts.push(h("div", { class: "rows", "data-k": "rows:wait" }, shown.map((item) => waitingRowNode(item, lang, actions, brands))));
       parts.push(moreNode("wait", vm.wait.items.length - SECTION_MAX, waitOpen, lang, actions));
       parts.push(legacyFold(vm.wait.legacy, lang, ui, actions, brands));
       if (vm.handling.total > 0) {
-        parts.push(h("p", { class: "q-sub", text: `${t(lang, "wk.handling")} ${vm.handling.total}` }));
+        parts.push(h("p", { class: "q-sub", "data-k": "sub:handling", text: `${t(lang, "wk.handling")} ${vm.handling.total}` }));
         const handlingOpen = ui.moreOpen?.handling === true;
         const handlingShown = handlingOpen ? vm.handling.items : vm.handling.items.slice(0, SECTION_MAX);
-        parts.push(h("div", { class: "rows" }, handlingShown.map((item) => handlingRowNode(item, lang, actions, brands))));
+        parts.push(h("div", { class: "rows", "data-k": "rows:handling" }, handlingShown.map((item) => handlingRowNode(item, lang, actions, brands))));
         parts.push(moreNode("handling", vm.handling.items.length - SECTION_MAX, handlingOpen, lang, actions));
       }
     }
@@ -1612,7 +1794,7 @@ function nowNodes(vm, lang, ui, actions) {
     const open = ui.folds?.["sec:done"] === true;
     parts.push(secFoldNode("sec:done", open, "04", t(lang, "wk.finished"), vm.recent.entries.length, null, lang, () => actions.toggleCardFold("sec:done")));
     if (open) {
-      parts.push(h("div", { class: "rows" }, vm.recent.entries.slice(0, SECTION_MAX).map((entry) => taskRowNode(entry, lang, actions, null, brands))));
+      parts.push(h("div", { class: "rows", "data-k": "rows:done" }, vm.recent.entries.slice(0, SECTION_MAX).map((entry) => taskRowNode(entry, lang, actions, null, brands))));
       const hidden = vm.recent.entries.length - SECTION_MAX;
       if (hidden > 0) parts.push(historyMoreNode(hidden, lang, actions));
     }
@@ -1766,12 +1948,12 @@ function panoProjectNode(project, index, lang, ui, actions) {
   ].filter((part) => part !== null).join(" · ");
   return h(
     "section",
-    { class: open ? "pz-proj open" : "pz-proj" },
+    { class: open ? "pz-proj open" : "pz-proj", "data-k": `proj:${project.key}` },
     h(
       "button",
       { type: "button", class: "pz-ph", "aria-expanded": open ? "true" : "false", "data-fk": `pzp:${project.key}`, on: { click: () => actions.togglePano(project.key, open) } },
       h("span", { class: "no", text: String(index + 1).padStart(2, "0") }),
-      h("b", { text: project.name }),
+      h("b", { title: project.name }, h("span", { class: "mq-txt", text: project.name })),
       h("span", { class: "cnt", text: counts }),
       chevron(open),
     ),
@@ -1796,7 +1978,7 @@ function panoRestProjectNode(project, lang, actions, copy) {
         "button",
         { type: "button", class: "pz-rest-open", "data-fk": `pzu:${project.key}`, on: { click: () => actions.openUnresolved(project.key) } },
         h("b", { text: project.name }),
-        h("span", { class: "unres", text: tn(lang, "pz.unresolved", project.unresolved) }),
+        h("span", { class: "unres u-link", text: tn(lang, "pz.unresolved", project.unresolved) }),
       ),
       copyLeadButton(project.key, quote, lang, actions, copy, { tip: true }),
     ),

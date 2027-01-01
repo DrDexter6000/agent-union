@@ -3461,10 +3461,14 @@ const EASE = "cubic-bezier(0.215, 0.61, 0.355, 1)";
 
 test("M1 the motion: the design's durations on ONE ease-out curve, the required attribution, and a reduced-motion rule that turns it all off", () => {
   assert.ok(MOTION_START > 0, "the motion section exists");
+  assert.match(MOTION, /#052/);
   assert.match(MOTION, /#068/);
   assert.match(MOTION, /#060/, "the segmented control's sliding block");
   assert.match(MOTION, /#069/);
   assert.match(MOTION, /#081/);
+  assert.match(MOTION, /#086/);
+  assert.match(MOTION, /#094/);
+  assert.match(MOTION, /#095/);
   assert.match(MOTION, /#163/, "the running square's pulse joined the set");
   assert.match(MOTION, /MIT License, © 2026 Shohei Ohtaki, https:\/\/showheyohtaki\.github\.io\/motion-prompt\//);
   assert.match(CSS, new RegExp(`--ease: ${EASE.replace(/[.()]/g, "\\$&")}`), "one curve, declared once");
@@ -3512,8 +3516,9 @@ test("M2 only properties that do not trigger reflow move: transitions never name
   // 236b: .wcard is the waiting card of the Now page (its stylesheet block sits at the end, after the motion section):
   // the guard is about card MOTION — no rule of any card carries a transition or an animation.
   for (const rule of MOTION.matchAll(/(?:^|\n)([^{}\n]*\.(?:wcard|card)\b[^{}\n]*)\{([^}]*)\}/g)) assert.doesNotMatch(rule[2], /transition|animation/, `${rule[1].trim()}: no card motion`);
-  // The shadow in the sheet is the floating things': the filter menu (236c), the "N new events" button (237) and the copy tooltip (313), all drawn with --pop-shadow.
-  assert.doesNotMatch(CSS.replace(/\.wk-ddm \{[^}]*\}/, "").replace(/\.act-new-btn \{[^}]*\}/, "").replace(/\.copy-tip \{[^}]*\}/, ""), /box-shadow|text-shadow|drop-shadow/, "the lift is an outline; nothing else gets a shadow");
+  // The shadow in the sheet is the floating things': the top-bar menu (.menu), the filter menu (236c), the "N new events" button (237) and the copy tooltip (313), all drawn with --pop-shadow.
+  assert.doesNotMatch(CSS.replace(/\.menu \{[^}]*\}/, "").replace(/\.wk-ddm \{[^}]*\}/, "").replace(/\.act-new-btn \{[^}]*\}/, "").replace(/\.copy-tip \{[^}]*\}/, ""), /box-shadow|text-shadow|drop-shadow/, "the lift is an outline; nothing else gets a shadow");
+  assert.match(cssRule(".menu"), /box-shadow:\s*0 8px 24px var\(--pop-shadow\)/);
   assert.match(cssRule(".wk-ddm"), /box-shadow:\s*0 8px 24px var\(--pop-shadow\)/);
   assert.match(cssRule(".act-new-btn"), /box-shadow:\s*0 8px 24px var\(--pop-shadow\)/);
   assert.match(cssRule(".copy-tip"), /box-shadow:\s*0 8px 24px var\(--pop-shadow\)/);
@@ -3561,7 +3566,7 @@ test("N1 the head line of a row reads time, event number, then the type at the r
   assert.deepEqual(msg.children.map(firstClass), ["act-meta", "act-body"], "the head line, then the body line");
   const head = byClass(msg, "act-meta")[0];
   assert.deepEqual(head.children.map(firstClass), ["act-time", "act-seq", "act-code"], "time, then event number, then type");
-  assert.match(head.children[0].textContent, /^(\d\d-\d\d )?\d\d:\d\d:\d\d$/);
+  assert.match(head.children[0].textContent, /^((?:\d{4}-)?\d\d-\d\d )?\d\d:\d\d:\d\d$/);
   assert.equal(head.children[1].textContent, "#0002");
   assert.equal(head.children[2].textContent, "MSG");
   // The same order on a state row and on a folded run (its time is its first event's).

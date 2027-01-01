@@ -1,7 +1,7 @@
 // src/owner-dashboard/v2/policyview.js
 // DOM views for dispatch policy. Recommendations are server results; policy.js owns drafts.
 
-import { h, mount, laneNameNode } from "./views.js";
+import { h, mount, brandMarkNode, laneNameNode, overflowMenuNode, chevron } from "./views.js";
 import { t } from "./i18n.js";
 import {
   ESCALATE_CONDITIONS, POLICY_PURPOSES, fallbackOptions, summarizePolicyDiff,
@@ -16,40 +16,31 @@ const write = (vm, fk) => ({ "data-write": "true", "data-fk": fk, disabled: !edi
 const purposeName = (lang, purpose, short = false) => t(lang, `policy.purpose.${purpose}${short ? ".short" : ""}`);
 let imeComposing = false;
 
-function menuNodes(vm, lang, actions, theme) {
-  return h("div", { class: "menu policy-menu" },
-    h("span", { class: "menu-lab", text: t(lang, "lang.label") }),
-    ...[["en", "EN"], ["zh", "中"]].map(([code, label]) => h("button", {
-      type: "button", class: "menu-item", "aria-pressed": lang === code ? "true" : "false", "data-fk": `lang:${code}`,
-      on: { click: () => actions.setLang(code) }, text: label,
-    })),
-    h("span", { class: "menu-lab", text: t(lang, "menu.theme") }),
+function policyTopRow(vm, lang, actions, menuOpen, dirty) {
+  return h("div", { class: "top policy-top" },
     h("button", {
-      type: "button", class: "menu-item", "data-fk": "theme", text: t(lang, theme === "dark" ? "theme.toLight" : "theme.toDark"),
-      on: { click: () => actions.setTheme(theme === "dark" ? "light" : "dark") },
+      type: "button", class: "btn policy-back", "data-fk": "policy:back", text: t(lang, "policy.back"),
+      on: { click: () => actions.closePolicy() },
+    }),
+    h("span", { class: "policy-title", text: t(lang, "policy.title") }),
+    h("span", { class: "policy-top-space" }),
+    writableOf(vm) ? h("button", {
+      type: "button", class: dirty ? "btn policy-save policy-save-dirty" : "btn policy-save",
+      ...write(vm, "policy:save"), disabled: !dirty || vm.saving === true,
+      on: { click: () => actions.savePolicy() }, text: t(lang, vm.saving === true ? "policy.saving" : dirty ? "policy.saveDirty" : "policy.save"),
+    }) : null,
+    h("button", {
+      type: "button", class: "icon-btn menu-btn", "aria-label": t(lang, "top.menu"), "aria-expanded": menuOpen ? "true" : "false",
+      "data-fk": "menu", on: { click: () => actions.toggleMenu(!menuOpen) }, text: "⋯",
     }));
 }
 
 export function renderPolicyTopbar(root, vm, lang, actions, theme = "dark", menuOpen = false) {
   const dirty = vm.dirty === true;
-  return mount(root, JSON.stringify([lang, theme, menuOpen, dirty, writableOf(vm), vm.saving === true, vm.status]), () => [
-    h("div", { class: "top policy-top" },
-      h("button", {
-        type: "button", class: "btn policy-back", "data-fk": "policy:back", text: t(lang, "policy.back"),
-        on: { click: () => actions.closePolicy() },
-      }),
-      h("span", { class: "policy-title", text: t(lang, "policy.title") }),
-      h("span", { class: "policy-top-space" }),
-      writableOf(vm) ? h("button", {
-        type: "button", class: dirty ? "btn policy-save policy-save-dirty" : "btn policy-save",
-        ...write(vm, "policy:save"), disabled: !dirty || vm.saving === true,
-        on: { click: () => actions.savePolicy() }, text: t(lang, vm.saving === true ? "policy.saving" : dirty ? "policy.saveDirty" : "policy.save"),
-      }) : null,
-      h("button", {
-        type: "button", class: "icon-btn menu-btn", "aria-label": t(lang, "top.menu"), "aria-expanded": menuOpen ? "true" : "false",
-        "data-fk": "menu", on: { click: () => actions.toggleMenu(!menuOpen) }, text: "⋯",
-      })),
-    menuOpen ? menuNodes(vm, lang, actions, theme) : null,
+  const open = menuOpen === true;
+  return mount(root, JSON.stringify(["policy-top", lang, open, open ? theme : null, dirty, writableOf(vm), vm.saving === true, vm.status]), () => [
+    policyTopRow(vm, lang, actions, open, dirty),
+    open ? overflowMenuNode(lang, actions, theme, { showPolicy: false, extraClass: "policy-menu" }) : null,
   ]);
 }
 
@@ -140,18 +131,77 @@ function errorText(lang, field) {
   return t(lang, key);
 }
 
+/** 自绘按钮下拉框（全看板统一无原生 <select>，彻底规避各端浏览器原生小三角错位）。 */
+function policyDropdown({
+  vm, ddKey, fk, label, disabled, options, selectedValue, renderLabel, onSelect, full = false, actions,
+}) {
+  const open = !disabled && vm.dd === ddKey;
+  const activeOption = options.find((opt) => opt.value === selectedValue) ?? options[0] ?? null;
+  const walk = (event) => {
+    const key = event.key;
+    if (key !== "ArrowDown" && key !== "ArrowUp" && key !== "Home" && key !== "End") return;
+    const menu = event.currentTarget;
+    if (typeof menu?.querySelectorAll !== "function") return;
+    const items = [...menu.querySelectorAll("button")].filter((btn) => !btn.disabled);
+    if (items.length === 0) return;
+    const idx = items.indexOf(event.target);
+    const next = key === "Home"
+      ? 0
+      : key === "End"
+        ? items.length - 1
+        : idx < 0
+          ? 0
+          : (idx + (key === "ArrowUp" ? -1 : 1) + items.length) % items.length;
+    event.preventDefault();
+    items[next]?.focus?.();
+  };
+  return h("div", { class: full ? "policy-dd policy-dd-full" : "policy-dd", "data-open": open ? "true" : null },
+    h("button", {
+      type: "button",
+      class: "policy-dd-trigger",
+      ...write(vm, fk),
+      disabled: disabled === true,
+      "aria-haspopup": "listbox",
+      "aria-expanded": open ? "true" : "false",
+      "aria-label": label,
+      on: { click: () => actions.togglePolicyDd?.(ddKey) },
+    },
+      h("span", { class: "policy-dd-val" }, activeOption === null ? h("span", { class: "policy-dd-empty", text: "—" }) : renderLabel(activeOption)),
+      chevron(open)),
+    open ? h("div", { class: "policy-dd-menu", role: "listbox", "aria-label": label, on: { keydown: walk } },
+      options.map((opt) => h("button", {
+        type: "button",
+        class: "policy-dd-opt",
+        role: "option",
+        "aria-selected": activeOption !== null && opt.value === activeOption.value ? "true" : "false",
+        "data-fk": `${fk}:opt:${opt.value === "" ? "none" : opt.value}`,
+        on: { click: () => onSelect(opt.value) },
+      }, renderLabel(opt)))) : null);
+}
+
 function regularPool(vm, purpose, lang, actions, lanes, brands) {
   const route = vm.draft.routes.purposes[purpose];
   const used = new Set(route.order.flat());
   const available = vm.body.lanes.map((lane) => lane.id).filter((id) => !used.has(id));
-  const picker = h("select", {
-    class: "policy-add-select", ...write(vm, `regular:select:${purpose}`), disabled: !editableOf(vm) || available.length === 0,
-    "aria-label": t(lang, "policy.addRegular"),
-  }, available.map((id) => h("option", { value: id, text: id })));
+  const pickKey = `regular:${purpose}`;
+  const picked = available.includes(vm.picks?.[pickKey]) ? vm.picks[pickKey] : (available[0] ?? null);
+  const picker = policyDropdown({
+    vm,
+    ddKey: pickKey,
+    fk: `regular:select:${purpose}`,
+    label: t(lang, "policy.addRegular"),
+    disabled: !editableOf(vm) || available.length === 0,
+    options: available.map((id) => ({ value: id })),
+    selectedValue: picked,
+    renderLabel: (opt) => laneNameNode(opt.value, brands),
+    onSelect: (value) => actions.pickPolicyOption?.(pickKey, value),
+    actions,
+  });
+  const statusText = regularStatus(vm, purpose, lang);
   return h("section", { class: "policy-pool" },
     h("div", { class: "policy-section-head" },
-      h("h3", { text: t(lang, "policy.regular.title") }),
-      h("span", { class: "policy-section-state", text: regularStatus(vm, purpose, lang) })),
+      h("h3", { class: "policy-sec-title" }, h("em", { class: "policy-sec-no", text: "01" }), h("b", { text: t(lang, "policy.regular.title") })),
+      h("span", { class: "policy-section-state", title: statusText, text: statusText })),
     h("div", { class: "policy-regular-list" }, route.order.map((cell, index) => {
       const lockTarget = index === 0 && route.lock !== null && cell.includes(route.lock.lane) ? route.lock.lane : cell[0];
       return h("div", { class: "policy-regular-row" },
@@ -177,10 +227,12 @@ function regularPool(vm, purpose, lang, actions, lanes, brands) {
     })),
     fieldError(vm, purpose, "order") ? h("p", { class: "policy-error", text: errorText(lang, "order") }) : null,
     fieldError(vm, purpose, "lock") ? h("p", { class: "policy-error", text: errorText(lang, "lock") }) : null,
-    h("div", { class: "policy-add-row" }, picker, h("button", {
-      type: "button", class: "btn", ...write(vm, `add:${purpose}`), disabled: !editableOf(vm) || available.length === 0,
-      text: t(lang, "policy.addRegular"), on: { click: () => actions.addRegularLane(purpose, picker.value || available[0]) },
-    })));
+    h("div", { class: "policy-add-row" },
+      picker,
+      h("button", {
+        type: "button", class: "btn", ...write(vm, `add:${purpose}`), disabled: !editableOf(vm) || picked === null,
+        text: t(lang, "policy.addRegular"), on: { click: () => { if (picked !== null) actions.addRegularLane(purpose, picked); } },
+      })));
 }
 
 function escalateRule(vm, purpose, rule, lang, actions, lanes, brands) {
@@ -189,7 +241,7 @@ function escalateRule(vm, purpose, rule, lang, actions, lanes, brands) {
   const noteError = fieldError(vm, purpose, "escalate.note", rule.lane);
   const cost = lanes[rule.lane]?.cost;
   const badge = costBadge(cost);
-  return h("article", { class: "policy-escalate-card" },
+  return h("article", { class: "policy-escalate-card", "data-k": `esc:${purpose}:${rule.lane}` },
     h("div", { class: "policy-escalate-head" },
       h("span", { class: "policy-lane-meta" },
         laneNameNode(rule.lane, brands),
@@ -212,7 +264,7 @@ function escalateRule(vm, purpose, rule, lang, actions, lanes, brands) {
           }),
           h("label", { for: id, text: t(lang, labels[condition]) })),
         condition === "complex" ? h("button", {
-          type: "button", class: "btn policy-scale", "data-fk": `criteria:${purpose}:${rule.lane}`, text: t(lang, "policy.scale"),
+          type: "button", class: "btn policy-scale u-link", "data-fk": `criteria:${purpose}:${rule.lane}`, text: t(lang, "policy.scale"),
           on: { click: () => actions.openCriteria(purpose, rule.lane) },
         }) : condition === "note" ? h("span", { class: "policy-count", text: `${rule.note.length}/100` }) : h("span", { class: "policy-hint", text: t(lang, "policy.noReason") }));
     })),
@@ -229,20 +281,33 @@ function escalatePool(vm, purpose, lang, actions, lanes, brands) {
   const route = vm.draft.routes.purposes[purpose];
   const used = new Set(route.escalate.map((rule) => rule.lane));
   const available = vm.body.lanes.map((lane) => lane.id).filter((id) => !used.has(id));
-  const picker = h("select", {
-    class: "policy-add-select", ...write(vm, `escalate:select:${purpose}`), disabled: !editableOf(vm) || available.length === 0,
-    "aria-label": t(lang, "policy.addEscalate"),
-  }, available.map((id) => h("option", { value: id, text: id })));
+  const pickKey = `escalate:${purpose}`;
+  const picked = available.includes(vm.picks?.[pickKey]) ? vm.picks[pickKey] : (available[0] ?? null);
+  const picker = policyDropdown({
+    vm,
+    ddKey: pickKey,
+    fk: `escalate:select:${purpose}`,
+    label: t(lang, "policy.addEscalate"),
+    disabled: !editableOf(vm) || available.length === 0,
+    options: available.map((id) => ({ value: id })),
+    selectedValue: picked,
+    renderLabel: (opt) => laneNameNode(opt.value, brands),
+    onSelect: (value) => actions.pickPolicyOption?.(pickKey, value),
+    actions,
+  });
+  const hintText = t(lang, "policy.escalate.hint");
   return h("section", { class: "policy-pool" },
     h("div", { class: "policy-section-head" },
-      h("h3", { text: t(lang, "policy.escalate.title") }),
-      h("span", { class: "policy-section-state", text: t(lang, "policy.escalate.hint") })),
-    route.escalate.map((rule) => escalateRule(vm, purpose, rule, lang, actions, lanes, brands)),
+      h("h3", { class: "policy-sec-title" }, h("em", { class: "policy-sec-no", text: "02" }), h("b", { text: t(lang, "policy.escalate.title") })),
+      h("span", { class: "policy-section-state", title: hintText, text: hintText })),
+    route.escalate.length > 0 ? h("div", { class: "policy-escalate-list" }, route.escalate.map((rule) => escalateRule(vm, purpose, rule, lang, actions, lanes, brands))) : null,
     fieldError(vm, purpose, "escalate") ? h("p", { class: "policy-error", text: errorText(lang, "escalate") }) : null,
-    h("div", { class: "policy-add-row" }, picker, h("button", {
-      type: "button", class: "btn", ...write(vm, `escalate:add:${purpose}`), disabled: !editableOf(vm) || available.length === 0,
-      text: t(lang, "policy.addEscalate"), on: { click: () => actions.addEscalateLane(purpose, picker.value || available[0]) },
-    })));
+    h("div", { class: "policy-add-row" },
+      picker,
+      h("button", {
+        type: "button", class: "btn", ...write(vm, `escalate:add:${purpose}`), disabled: !editableOf(vm) || picked === null,
+        text: t(lang, "policy.addEscalate"), on: { click: () => { if (picked !== null) actions.addEscalateLane(purpose, picked); } },
+      })));
 }
 
 function switchButton(vm, fk, pressed, label, action) {
@@ -262,9 +327,12 @@ function laneSettings(vm, lang, actions, brands) {
   }
   return h("section", { class: "policy-advanced-section" },
     h("h3", { text: t(lang, "policy.lanes.title") }),
-    [...groups.entries()].map(([group, lanes], groupIndex) => h("div", { class: "policy-lane-group" },
+    [...groups.entries()].map(([group, lanes], groupIndex) => h("div", { class: "policy-lane-group", "data-k": `grp:${group}` },
       h("div", { class: "policy-group-head" },
-        h("span", { class: "policy-group-name", text: group === "other" ? t(lang, "policy.group.other") : group }),
+        h("span", { class: "policy-group-name" },
+          group === "other" ? null : brandMarkNode(group),
+          h("span", { text: group === "other" ? t(lang, "policy.group.other") : group }),
+          h("small", { class: "policy-group-count", text: String(lanes.length) })),
         h("button", {
           type: "button", class: "btn", ...write(vm, `group:pause:${groupIndex}`), text: t(lang, "policy.group.pause"),
           on: { click: () => actions.setLaneGroupHeld(lanes.map((lane) => lane.id), true) },
@@ -277,7 +345,7 @@ function laneSettings(vm, lang, actions, brands) {
         const entry = vm.draft.lanePolicy[lane.id];
         return h("div", { class: "policy-lane-setting" },
           h("span", { class: "policy-lane-meta" }, laneNameNode(lane.id, brands), h("span", { class: "policy-model", text: lane.modelId ?? "" })),
-          h("span", { class: "policy-setting-control" },
+          h("span", { class: "policy-setting-control policy-pause-control" },
             h("span", { class: "policy-setting-label", text: t(lang, "policy.pause") }),
             switchButton(vm, `held:${lane.id}`, entry.held, t(lang, "policy.pause"), () => actions.setLaneHeld(lane.id, !entry.held))),
           h("input", {
@@ -286,7 +354,7 @@ function laneSettings(vm, lang, actions, brands) {
             placeholder: t(lang, "policy.holdPlaceholder"), "aria-label": t(lang, "policy.holdPlaceholder"),
             on: textInputHandlers((value) => actions.setLaneReason(lane.id, value)),
           }),
-          h("span", { class: "policy-setting-control" },
+          h("span", { class: "policy-setting-control policy-hide-control" },
             h("span", { class: "policy-setting-label", text: t(lang, "policy.hide") }),
             switchButton(vm, `hidden:${lane.id}`, entry.hideOnDashboard, t(lang, "policy.hide"), () => actions.setLaneHidden(lane.id, !entry.hideOnDashboard))),
           fieldError(vm, null, "dispatchHold", lane.id) ? h("p", { class: "policy-error policy-lane-error", text: errorText(lang, "dispatchHold") }) : null);
@@ -296,18 +364,28 @@ function laneSettings(vm, lang, actions, brands) {
 
 function fallbackSettings(vm, purpose, lang, actions) {
   const route = vm.draft.routes.purposes[purpose];
+  const options = [
+    { value: "", label: t(lang, "policy.fallback.none") },
+    ...fallbackOptions(vm.draft, purpose).map((candidate) => ({ value: candidate, label: purposeName(lang, candidate) })),
+  ];
   return h("section", { class: "policy-advanced-section" },
     h("h3", { text: t(lang, "policy.fallback.title") }),
-    h("p", { class: "policy-description", text: t(lang, "policy.fallback.description") }),
-    h("select", {
-      class: "policy-fallback-select", ...write(vm, `fallback:${purpose}`), "aria-label": t(lang, "policy.fallback.title"),
-      on: { change: (event) => actions.setFallback(purpose, event.target.value || null) },
-    },
-      h("option", { value: "", selected: route.fallback === null, text: t(lang, "policy.fallback.none") }),
-      fallbackOptions(vm.draft, purpose).map((candidate) => h("option", {
-        value: candidate, selected: route.fallback === candidate, text: purposeName(lang, candidate),
-      }))),
-    fieldError(vm, purpose, "fallback") ? h("p", { class: "policy-error", text: errorText(lang, "fallback") }) : null);
+    h("div", { class: "policy-advanced-pad" },
+      h("p", { class: "policy-description", text: t(lang, "policy.fallback.description") }),
+      policyDropdown({
+        vm,
+        ddKey: `fallback:${purpose}`,
+        fk: `fallback:${purpose}`,
+        label: t(lang, "policy.fallback.title"),
+        disabled: !editableOf(vm),
+        options,
+        selectedValue: route.fallback ?? "",
+        renderLabel: (opt) => h("span", { text: opt.label }),
+        onSelect: (value) => actions.setFallback(purpose, value || null),
+        full: true,
+        actions,
+      }),
+      fieldError(vm, purpose, "fallback") ? h("p", { class: "policy-error", text: errorText(lang, "fallback") }) : null));
 }
 
 function notesSettings(vm, lang, actions) {
@@ -325,19 +403,23 @@ function notesSettings(vm, lang, actions) {
         "aria-label": t(lang, "policy.remove"), text: "×", on: { click: () => actions.removeRouteNote(index) },
       }),
       fieldError(vm, null, "notes", null, index) ? h("p", { class: "policy-error", text: errorText(lang, "notes") }) : null)),
-    h("button", {
+    h("div", { class: "policy-add-row" }, h("button", {
       type: "button", class: "btn", ...write(vm, "note:add"), disabled: !editableOf(vm) || vm.draft.routes.notes.length >= 5,
       text: t(lang, "policy.notes.add"), on: { click: () => actions.addRouteNote() },
-    }));
+    })));
 }
 
 function advanced(vm, lang, actions, brands) {
-  return h("section", { class: "policy-advanced" },
+  return h("section", { class: vm.advancedOpen ? "policy-advanced policy-advanced-open" : "policy-advanced" },
     h("button", {
       type: "button", class: "policy-advanced-toggle", "data-fk": "advanced", "aria-expanded": vm.advancedOpen ? "true" : "false",
-      text: t(lang, "policy.advanced"), on: { click: () => actions.toggleAdvanced() },
-    }),
-    vm.advancedOpen ? h("div", { class: "policy-advanced-body" },
+      on: { click: () => actions.toggleAdvanced() },
+    },
+      h("span", { class: "policy-advanced-head" },
+        h("span", { class: "policy-advanced-title", text: t(lang, "policy.advanced") }),
+        h("span", { class: "policy-advanced-sub", text: t(lang, "policy.advanced.sub") })),
+      chevron(vm.advancedOpen === true)),
+    vm.advancedOpen ? h("div", { class: "policy-advanced-body", "data-k": "policy:adv" },
       laneSettings(vm, lang, actions, brands), fallbackSettings(vm, vm.selected, lang, actions), notesSettings(vm, lang, actions)) : null);
 }
 
@@ -369,14 +451,15 @@ export function renderPolicyView(root, vm, lang, actions) {
     && typeof active.selectionStart === "number" && typeof active.selectionEnd === "number"
     ? { fk: active.getAttribute("data-fk"), start: active.selectionStart, end: active.selectionEnd }
     : null;
+  const purpose = POLICY_PURPOSES.includes(vm.selected) ? vm.selected : POLICY_PURPOSES[0];
+  const purposeIdx = POLICY_PURPOSES.indexOf(purpose);
   const signature = JSON.stringify([
-    vm.loading === true, vm.body, vm.draft, vm.selected, vm.preview, vm.errors,
-    vm.dirty === true, vm.advancedOpen === true, vm.saving === true, vm.status, lang,
+    vm.loading === true, vm.body, vm.draft, vm.preview, vm.errors,
+    vm.dirty === true, vm.saving === true, vm.status, lang, purpose, vm.advancedOpen === true, vm.dd ?? null, vm.picks ?? null,
   ]);
   const redrawn = mount(root, signature, () => {
     if (vm.loading === true || vm.body === null) return [h("div", { class: "policy-shell" }, h("p", { class: "policy-loading", text: t(lang, "state.loading") }))];
     if (vm.body.configured !== true) return [h("div", { class: "policy-shell" }, h("p", { class: "policy-loading", text: t(lang, "policy.unavailable") }))];
-    const purpose = POLICY_PURPOSES.includes(vm.selected) ? vm.selected : POLICY_PURPOSES[0];
     const brands = brandsOf(vm.body);
     const lanes = laneMap(vm.body);
     const selectedPreview = vm.preview?.purposes?.[purpose] ?? null;
@@ -389,16 +472,18 @@ export function renderPolicyView(root, vm, lang, actions) {
         type: "button", class: "btn policy-paused-jump", "data-fk": "paused:jump", text: t(lang, "policy.paused", { n: paused }),
         on: { click: () => actions.openAdvanced() },
       }) : null,
-      h("div", { class: "policy-purposes", role: "group", "aria-label": t(lang, "policy.title") }, POLICY_PURPOSES.map((id) => {
-        const hasError = (vm.errors ?? []).some((error) => error.purpose === id);
-        return h("button", {
-          type: "button", class: "policy-purpose", "data-fk": `purpose:${id}`, "data-purpose": id,
-          "aria-pressed": purpose === id ? "true" : "false", on: { click: () => actions.selectPurpose(id) },
-        },
-          h("span", { class: "policy-purpose-short", text: purposeName(lang, id, true) }),
-          h("span", { class: "policy-purpose-pick" }, laneNameNode(vm.preview?.purposes?.[id]?.pick ?? "", brands)),
-          hasError ? h("span", { class: "policy-error-dot", "aria-label": t(lang, "policy.hasError") }) : null);
-      })),
+      h("div", { class: "policy-purposes", role: "group", "data-idx": String(purposeIdx), "aria-label": t(lang, "policy.title") },
+        h("span", { class: "policy-purpose-hl", "aria-hidden": "true" }),
+        ...POLICY_PURPOSES.map((id) => {
+          const hasError = (vm.errors ?? []).some((error) => error.purpose === id);
+          return h("button", {
+            type: "button", class: "policy-purpose", "data-fk": `purpose:${id}`, "data-purpose": id,
+            "aria-pressed": purpose === id ? "true" : "false", on: { click: () => actions.selectPurpose(id) },
+          },
+            h("span", { class: "policy-purpose-short", text: purposeName(lang, id, true) }),
+            h("span", { class: "policy-purpose-pick" }, laneNameNode(vm.preview?.purposes?.[id]?.pick ?? "", brands)),
+            hasError ? h("span", { class: "policy-error-dot", role: "img", "aria-label": t(lang, "policy.hasError") }) : null);
+        })),
       h("section", { class: "policy-purpose-card" },
         h("div", { class: "policy-purpose-head" },
           h("h2", { text: purposeName(lang, purpose) }),

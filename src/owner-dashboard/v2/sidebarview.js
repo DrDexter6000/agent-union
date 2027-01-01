@@ -89,8 +89,17 @@ function panelDial(vm, lang) {
 
 function trackArrived(track, arrived, lang) {
   const node = stageTrack(track, lang, true);
-  for (const cell of node.querySelectorAll?.("[data-st]") ?? []) {
-    if (arrived.has(cell.getAttribute("data-st"))) cell.className = `${cell.className} st-arrive`;
+  const children = [...(node.children ?? [])];
+  for (let i = 0; i < children.length; i += 1) {
+    const cell = children[i];
+    const st = cell.getAttribute?.("data-st");
+    if (st !== null && st !== undefined && arrived.has(st)) {
+      cell.className = `${cell.className} st-arrive`;
+      const prev = i > 0 ? children[i - 1] : null;
+      if (prev !== null && String(prev.className ?? "").includes("link-done")) {
+        prev.className = `${prev.className} link-arrive`;
+      }
+    }
   }
   return node;
 }

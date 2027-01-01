@@ -288,7 +288,7 @@ function speedRowNode(row, max, lang, brands) {
     "div",
     { class: "tk-r" },
     h("span", { class: "n tk-n" }, nameNode),
-    h("strong", {}, h("b", { text: formatTps(row.tokensPerSec) }), h("span", { class: "tk-tps-meta", text: ` · ${meta.join(" · ")}` })),
+    h("strong", {}, h("b", { text: formatTps(row.tokensPerSec) }), h("small", { class: "tk-tps-meta", text: meta.join(" · ") })),
     speedBar(row.tokensPerSec, max),
   );
 }
@@ -298,7 +298,7 @@ function missingSpeedRowNode(lane, lang, brands, split) {
     "div",
     { class: split ? "tk-r tk-r-split" : "tk-r" },
     h("span", { class: "n" }, lane === null ? h("span", { text: t(lang, "tk.unassigned") }) : laneNameNode(lane, brands)),
-    h("strong", {}, h("span", { class: "tk-tps-meta", text: "—" })),
+    h("strong", {}, h("small", { class: "tk-tps-meta", text: "—" })),
   );
 }
 
@@ -309,18 +309,8 @@ function missingSpeedRowNode(lane, lang, brands, split) {
  * can name reads as the unassigned row; a subscription without usage speaks only when something ran
  * unrecorded on it.
  */
-function usageBody(tk, period, lang, actions, brands) {
+function usagePanelNodes(tk, period, lang, brands) {
   const usage = period.usage;
-  const seg = (key, wordKey) => h(
-    "button",
-    {
-      type: "button",
-      "aria-pressed": tk.by === key ? "true" : "false",
-      "data-fk": `tk:${key}`,
-      on: { click: () => actions.toggleTkBy(key) },
-    },
-    h("span", { text: t(lang, wordKey) }),
-  );
   const rows = [];
   let note = null;
   let emptyNote = null;
@@ -362,23 +352,59 @@ function usageBody(tk, period, lang, actions, brands) {
     // The note only says how many runs were left out when some were.
     if (usage.unrecorded > 0) note = t(lang, "tk.note.runs", { runs: groupedNumber(usage.runs), n: groupedNumber(usage.unrecorded) });
   }
+  const nodes = [];
+  if (tk.by === "tps" || rows.length === 0) nodes.push(...rows);
+  else nodes.push(h("div", { class: "tk-rows" }, rows));
+  if (emptyNote !== null) nodes.push(emptyNote);
+  if (tk.by !== "tps") {
+    nodes.push(h(
+      "div",
+      { class: "tk-foot" },
+      // Each bar's two segments are already named by these words.
+      h("span", { class: "a", text: t(lang, "tk.legend.fresh") }),
+      h("span", { class: "b", text: t(lang, "tk.legend.cached") }),
+      note === null ? null : h("p", { text: note }),
+    ));
+  }
+  return nodes;
+}
+
+function usageBody(tk, period, lang, actions, brands) {
+  const seg = (key, wordKey) => h(
+    "button",
+    {
+      type: "button",
+      "aria-pressed": tk.by === key ? "true" : "false",
+      "data-fk": `tk:${key}`,
+      on: { click: () => actions.toggleTkBy(key) },
+    },
+    h("span", { text: t(lang, wordKey) }),
+  );
   return h(
     "div",
-    { class: "tk-body" },
-    h("div", { class: "tk-seg" }, seg("lane", "tk.by.lane"), seg("proj", "tk.by.proj"), seg("sub", "tk.by.sub"), seg("tps", "tk.by.tps")),
-    tk.by === "tps" || rows.length === 0 ? rows : h("div", { class: "tk-rows" }, rows),
-    emptyNote,
-    tk.by === "tps"
-      ? null
-      : h(
-        "div",
-        { class: "tk-foot" },
-        // Each bar's two segments are already named by these words.
-        h("span", { class: "a", text: t(lang, "tk.legend.fresh") }),
-        h("span", { class: "b", text: t(lang, "tk.legend.cached") }),
-        note === null ? null : h("p", { text: note }),
-      ),
+    { class: tk.by === "tps" ? "tk-body tk-body-tps" : "tk-body" },
+    h("div", { class: "tk-seg" }, h("span", { class: "tk-seg-hl", "aria-hidden": "true" }), seg("lane", "tk.by.lane"), seg("proj", "tk.by.proj"), seg("sub", "tk.by.sub"), seg("tps", "tk.by.tps")),
+    ...usagePanelNodes(tk, period, lang, brands),
   );
+}
+
+/** 同步 .tk-seg 的 #060 滑块几何（按激活按钮的 offsetLeft/offsetWidth；首次先落位再开过渡，避免首帧飞入）。 */
+function syncTkSegHl(segEl, animate) {
+  if (segEl === null || segEl === undefined) return;
+  const children = [...(segEl.children ?? [])];
+  const hl = children[0];
+  if (hl === undefined || !String(hl.className ?? "").split(" ").includes("tk-seg-hl")) return;
+  const active = children.find((node) => (node.tagName === "BUTTON" || node.tag === "button") && node.getAttribute?.("aria-pressed") === "true");
+  const w = active?.offsetWidth ?? 0;
+  const x = active?.offsetLeft ?? 0;
+  if (w <= 0) return;
+  if (animate) segEl.setAttribute("data-ready", "1");
+  hl.style?.setProperty("--tk-x", `${x}px`);
+  hl.style?.setProperty("--tk-w", String(w));
+  if (!animate) {
+    void hl.offsetWidth;
+    segEl.setAttribute("data-ready", "1");
+  }
 }
 
 /**
@@ -558,7 +584,12 @@ export function renderWorkersPage(root, vm, lang, actions, openKey = null, copy 
   const [, day, top, list] = frame.children;
   const [search, filters] = top.children;
   filters.setAttribute("aria-label", t(lang, "wk.filters"));
-  mount(day, periodSignature(tkState, vm.period, lang, openKey === "days", brands), () => periodNodes(tkState, vm.period ?? null, lang, actions, openKey === "days", brands));
+  const hadSeg = day.children?.[1]?.children?.[1]?.children?.[0] ?? null;
+  const redrawnDay = mount(day, periodSignature(tkState, vm.period, lang, openKey === "days", brands), () => periodNodes(tkState, vm.period ?? null, lang, actions, openKey === "days", brands));
+  if (redrawnDay) {
+    const segEl = day.children?.[1]?.children?.[1]?.children?.[0] ?? null;
+    if (segEl !== null && String(segEl.className ?? "").split(" ").includes("tk-seg")) syncTkSegHl(segEl, hadSeg === segEl);
+  }
   mount(filters, filterSignature(vm, lang, openKey, brands), () => filterNodes(vm, lang, actions, openKey, brands));
   syncSearch(search, vm.q, lang);
   mount(list, JSON.stringify([vm, lang, copy, brands]), () => listNodes(vm, lang, actions, copy, brands));

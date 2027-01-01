@@ -85,6 +85,7 @@ const freshLan = (localUrl = null) => ({ available: false, open: false, busy: fa
 const freshPolicy = () => ({
   open: false, loading: false, body: null, draft: null, baseline: null, selected: "worker", preview: null,
   errors: [], dirty: false, advancedOpen: false, confirmBack: false, criteria: null, saving: false, previewing: false, status: null,
+  dd: null, picks: {},
 });
 /** /api/lan 的答案 → 弹窗用的连接事实：只收已知字段，缺的落 null/[]（候选带网卡名 iface）。 */
 const lanFactsOf = (body) => ({
@@ -851,14 +852,12 @@ async function boot() {
     setLang(code) {
       if (!isLang(code) || code === state.lang) return;
       state.lang = code;
-      state.menu = false;
       writeStored(local, LANG_STORAGE_KEY, code);
       render();
     },
     setTheme(next) {
       if (!isTheme(next) || next === state.theme) return;
       state.theme = next;
-      state.menu = false;
       writeStored(local, THEME_STORAGE_KEY, next);
       render();
     },
@@ -893,15 +892,24 @@ async function boot() {
     },
     selectPurpose(purpose) {
       if (!Object.hasOwn(state.policy.draft.routes.purposes, purpose)) return;
-      state.policy = { ...state.policy, selected: purpose };
+      state.policy = { ...state.policy, selected: purpose, dd: null };
+      render();
+    },
+    togglePolicyDd(key) {
+      const next = state.policy.dd === key ? null : key;
+      state.policy = { ...state.policy, dd: next };
+      render();
+    },
+    pickPolicyOption(key, value) {
+      state.policy = { ...state.policy, dd: null, picks: { ...(state.policy.picks ?? {}), [key]: value } };
       render();
     },
     openAdvanced() {
-      state.policy = { ...state.policy, advancedOpen: true };
+      state.policy = { ...state.policy, advancedOpen: true, dd: null };
       render();
     },
     toggleAdvanced() {
-      state.policy = { ...state.policy, advancedOpen: !state.policy.advancedOpen };
+      state.policy = { ...state.policy, advancedOpen: !state.policy.advancedOpen, dd: null };
       render();
     },
     moveRegularCell(purpose, index, delta) {
@@ -911,12 +919,14 @@ async function boot() {
       updatePolicyDraft(removeRegularCell(state.policy.draft, purpose, index));
     },
     addRegularLane(purpose, lane) {
+      state.policy = { ...state.policy, dd: null };
       updatePolicyDraft(addRegularLane(state.policy.draft, purpose, lane));
     },
     cycleRegularLock(purpose, lane) {
       updatePolicyDraft(cycleRegularLock(state.policy.draft, purpose, lane));
     },
     addEscalateLane(purpose, lane) {
+      state.policy = { ...state.policy, dd: null };
       updatePolicyDraft(addEscalateLane(state.policy.draft, purpose, lane));
     },
     removeEscalateLane(purpose, lane) {
@@ -949,6 +959,7 @@ async function boot() {
       updatePolicyDraft(setLaneHidden(state.policy.draft, lane, hidden));
     },
     setFallback(purpose, fallback) {
+      state.policy = { ...state.policy, dd: null };
       updatePolicyDraft(setFallback(state.policy.draft, purpose, fallback));
     },
     addRouteNote() {
@@ -1341,10 +1352,17 @@ async function boot() {
       }
       return;
     }
+    if (event.key === "Escape" && state.menu) {
+      event.preventDefault();
+      actions.toggleMenu(false);
+      if (typeof topbarEl?.querySelector === "function") topbarEl.querySelector(".menu-btn")?.focus?.();
+      return;
+    }
     if (state.policy.open) {
-      if (event.key === "Escape" && state.menu) {
+      if (event.key === "Escape" && state.policy.dd !== null) {
         event.preventDefault();
-        actions.toggleMenu(false);
+        state.policy = { ...state.policy, dd: null };
+        render();
       }
       return;
     }
@@ -1382,6 +1400,13 @@ async function boot() {
 
   // The ⋯ menu closes on a click anywhere outside it (every page).
   document.addEventListener("click", (event) => {
+    if (state.policy.open && state.policy.dd !== null) {
+      const hitDd = typeof event.target?.closest === "function" ? event.target.closest(".policy-dd") : null;
+      if (hitDd === null) {
+        state.policy = { ...state.policy, dd: null };
+        render();
+      }
+    }
     if (!state.menu) return;
     const target = event.target;
     const hit = typeof target?.closest === "function" ? target.closest(".menu, .menu-btn") : null;
@@ -1390,6 +1415,30 @@ async function boot() {
       render();
     }
   });
+
+  // #094 Marquee：仅在鼠标悬停超长截断标题（scrollWidth > clientWidth）时以恒定舒适速度缓滚展示全文；零脚本帧动画。
+  if (typeof mainEl?.addEventListener === "function") {
+    const MQ_SEL = ".card-title, .row-title, .pz-ph b";
+    const MQ_PX_PER_SEC = 40;
+    const MQ_MOVE_FRAC = 0.76;
+    mainEl.addEventListener("mouseover", (event) => {
+      const el = typeof event.target?.closest === "function" ? event.target.closest(MQ_SEL) : null;
+      if (el === null || el.getAttribute("data-mq") === "run") return;
+      const overflow = (el.scrollWidth ?? 0) - (el.clientWidth ?? 0);
+      if (overflow > 2) {
+        const durMs = Math.max(1800, Math.round((overflow / MQ_PX_PER_SEC) / MQ_MOVE_FRAC * 1000));
+        el.style?.setProperty("--mq-dx", `${-overflow}px`);
+        el.style?.setProperty("--mq-dur", `${durMs}ms`);
+        el.setAttribute("data-mq", "run");
+      }
+    });
+    mainEl.addEventListener("mouseout", (event) => {
+      const el = typeof event.target?.closest === "function" ? event.target.closest(MQ_SEL) : null;
+      if (el === null || el.getAttribute("data-mq") !== "run") return;
+      if (typeof el.contains === "function" && event.relatedTarget && el.contains(event.relatedTarget)) return;
+      el.removeAttribute("data-mq");
+    });
+  }
 
   // An open filter menu closes on a click anywhere outside it (the click on a trigger is the trigger's own);
   // that click only closes the menu — it does not also close the open run's panel.

@@ -2302,15 +2302,16 @@ test("第 313 批: TPS tab (grouping decode -> step, sort desc, per-group bar sc
   ], "decode desc -> step desc -> missing lanes (including >7th & unassigned last)");
 
   // Per-row details & group descriptions (zh + en): basis tags removed, dividers + descriptions sit before each group
-  const zhRight = (row) => byTag(row, "strong")[0].textContent;
-  assert.equal(zhRight(zhRows[0]), "82 tok/s · 首字 1.4s · n=37");
-  assert.equal(zhRight(zhRows[1]), "41 tok/s · n=12", "omits TTFT segment when absent");
+  // Rates and metadata sit in two subgrid columns (matching By lane / By project / By subscription, no leading dot).
+  const zhPair = (row) => [byTag(row, "b")[0]?.textContent ?? null, byClass(row, "tk-tps-meta")[0]?.textContent ?? null];
+  assert.deepEqual(zhPair(zhRows[0]), ["82 tok/s", "首字 1.4s · n=37"]);
+  assert.deepEqual(zhPair(zhRows[1]), ["41 tok/s", "n=12"], "omits TTFT segment when absent");
   assert.equal(byClass(zh.root, "tk-basis").length, 0, "per-row basis tags removed after group descriptions");
-  assert.equal(byClass(zhRows[4], "tk-tps-meta")[0].textContent, " · n=18");
-  assert.equal(zhRight(zhRows[6]), "—", "missing-speed lane shows —");
+  assert.equal(byClass(zhRows[4], "tk-tps-meta")[0].textContent, "n=18");
+  assert.deepEqual(zhPair(zhRows[6]), [null, "—"], "missing-speed lane shows —");
   assert.equal(byClass(zhRows[6], "tk-bar").length, 0);
-  assert.equal(zhRight(zhRows[7]), "—", "old turn-only lane has no speed row");
-  assert.equal(zhRight(zhRows[9]), "—", "unassigned missing-speed lane at end");
+  assert.deepEqual(zhPair(zhRows[7]), [null, "—"], "old turn-only lane has no speed row");
+  assert.deepEqual(zhPair(zhRows[9]), [null, "—"], "unassigned missing-speed lane at end");
 
   const zhBodyChildren = byClass(zh.root, "tk-body")[0].children;
   const zhDescNodes = byClass(zh.root, "tk-tps-desc");
@@ -2325,7 +2326,7 @@ test("第 313 批: TPS tab (grouping decode -> step, sort desc, per-group bar sc
   assert.equal(zhBodyChildren.indexOf(zhDescNodes[1]) + 1, zhBodyChildren.indexOf(zhRows[4]), "step desc immediately precedes first step row");
 
   const enRows = byClass(en.root, "tk-r");
-  assert.equal(byTag(enRows[0], "strong")[0].textContent, "82 tok/s · TTFT 1.4s · n=37");
+  assert.deepEqual([byTag(enRows[0], "b")[0]?.textContent, byClass(enRows[0], "tk-tps-meta")[0]?.textContent], ["82 tok/s", "TTFT 1.4s · n=37"]);
   assert.equal(byClass(en.root, "tk-basis").length, 0);
   assert.deepEqual(
     byClass(en.root, "tk-tps-desc").map((n) => [n.textContent, n.className]),
@@ -2380,8 +2381,8 @@ test("第 313 批: TPS tab (grouping decode -> step, sort desc, per-group bar sc
     ],
   });
   const badRateHist = await histDayOf("zh", null, badRatePeriod, TK({ open: true, by: "tps" }));
-  const badRight = byClass(badRateHist.root, "tk-r").map((r) => [byClass(r, "lane-name")[0].textContent, byTag(r, "strong")[0].textContent]);
-  assert.deepEqual(badRight, [["lane-ok", "80 tok/s · n=10"], ["lane-huge", "—"], ["lane-low", "—"]], "out-of-range rows dropped from bars & shown as missing");
+  const badRight = byClass(badRateHist.root, "tk-r").map((r) => [byClass(r, "lane-name")[0].textContent, [byTag(r, "b")[0]?.textContent, byClass(r, "tk-tps-meta")[0]?.textContent].filter(Boolean).join(" ")]);
+  assert.deepEqual(badRight, [["lane-ok", "80 tok/s n=10"], ["lane-huge", "—"], ["lane-low", "—"]], "out-of-range rows dropped from bars & shown as missing");
 
   // CSS rules: mobile horizontal scroll on .tk-seg (no wrap, focus-outline headroom, same 12px font size) + TD-472 (.menu anchored inside .topbar)
   const segRule = /\.tk-seg\s*\{([^}]*)\}/.exec(cssSource)?.[1] ?? "";

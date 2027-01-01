@@ -572,22 +572,30 @@ test("V1 the thin top bar: Agent Union + 看板, the freshness words (Live / Pol
   menuBtn.click();
   assert.deepEqual(actions.calls.pop(), ["toggleMenu", true], "the ⋯ opens the menu");
   assert.equal(byClass(root, "menu").length, 0, "closed: no menu is drawn");
-  // Open: the menu carries the language and the theme switches.
+  // Open: the menu carries two symmetric segmented switches (language + theme), zero static headings.
   const open = region();
   renderTopbar(open, topbarOf(), "en", actions, "dark", true);
   const menu = byClass(open, "menu")[0];
   assert.ok(menu, "open: the menu is drawn");
+  assert.equal(byClass(menu, "menu-lab").length, 0, "no text heading lines inside the menu");
   const buttons = byTag(menu, "button");
-  assert.deepEqual(buttons.map((b) => [b.textContent, b.getAttribute("aria-pressed")]), [["EN", "true"], ["中", "false"], ["Switch to light", null]], "the theme button names its action; the language buttons keep their pressed state");
+  assert.deepEqual(
+    buttons.map((b) => [b.textContent, b.getAttribute("aria-pressed")]),
+    [["EN", "true"], ["中", "false"], ["Dark", "true"], ["Light", "false"]],
+    "language and theme switches share the same pressed-state segmented toggle pattern",
+  );
   buttons[1].click();
   assert.deepEqual(actions.calls.pop(), ["setLang", "zh"]);
-  buttons[2].click();
+  buttons[3].click();
   assert.deepEqual(actions.calls.pop(), ["setTheme", "light"]);
   // 中文: the words switch, the shape does not.
   const zh = region();
   renderTopbar(zh, topbarOf(), "zh", actions, "dark", true);
   assert.equal(byClass(zh, "brand-sub")[0]?.textContent, "看板");
-  assert.deepEqual(byTag(byClass(zh, "menu")[0], "button").map((b) => [b.textContent, b.getAttribute("aria-pressed")]), [["EN", "false"], ["中", "true"], ["切换到浅色", null]]);
+  assert.deepEqual(
+    byTag(byClass(zh, "menu")[0], "button").map((b) => [b.textContent, b.getAttribute("aria-pressed")]),
+    [["EN", "false"], ["中", "true"], ["深色", "true"], ["浅色", "false"]],
+  );
   // The old nav buttons and counts are gone from the bar.
   assert.equal(byClass(root, "nav-btn").length, 0);
   assert.equal(byClass(root, "badge").length, 0);
@@ -632,7 +640,7 @@ test("V3 the Need-you bar is gone: the top bar draws the brand, the freshness an
   assert.equal(readV2("index.html").includes('id="alert"'), false, "and its region");
 });
 
-test("V4 the tab bar: three numbered tabs (01 Lanes / 02 Projects / 03 History); the selected one is ALWAYS the full solid accent cell, no sliding block, no quiet state", () => {
+test("V4 the tab bar: three numbered tabs (01 Lanes / 02 Projects / 03 History) with a #060 CSS-attribute sliding accent block (.tab-hl), no quiet state", () => {
   const root = region();
   const actions = recorder();
   renderTabbar(root, "now", "en", actions);
@@ -640,15 +648,17 @@ test("V4 the tab bar: three numbered tabs (01 Lanes / 02 Projects / 03 History);
   assert.deepEqual(tabs.map((b) => b.textContent), ["01Lanes", "02Projects", "03History"]);
   assert.deepEqual(tabs.map((b) => b.getAttribute("data-tab")), ["now", "map", "hist"]);
   assert.deepEqual(tabs.map((b) => b.getAttribute("aria-current")), ["page", null, null]);
-  assert.equal(byClass(root, "hl").length, 0, "no sliding block: the cell itself carries the state");
+  assert.equal(root.getAttribute("data-page"), "now", "data-page drives the #060 sliding block");
+  assert.equal(byClass(root, "tab-hl").length, 1, "one #060 sliding highlight block behind the tabs");
   tabs[1].click();
   assert.deepEqual(actions.calls.pop(), ["navigate", "map"], "a tab goes to its page; the app brings back the page's own filters");
   const zh = region();
   renderTabbar(zh, "hist", "zh", actions);
   assert.deepEqual(byClass(zh, "tab").map((b) => b.textContent), ["01车道", "02项目", "03历史"]);
   assert.deepEqual(byClass(zh, "tab").map((b) => b.getAttribute("aria-current")), [null, null, "page"]);
+  assert.equal(zh.getAttribute("data-page"), "hist");
   const css = readV2("styles.css");
-  assert.match(css, /\.tab\[aria-current="page"\]\s*\{[^}]*background:\s*var\(--accent\)/s);
+  assert.match(css, /\.tab-hl\s*\{[^}]*background:\s*var\(--accent\)/s);
   assert.match(css, /\.tab\[aria-current="page"\]\s*\{[^}]*color:\s*var\(--on-accent\)/s);
   assert.doesNotMatch(css, /data-quiet/, "no state turns the selected tab into an outline");
   assert.match(css, /@media \(min-width:\s*900px\)/, "the rail layout joins at 900px");
@@ -889,9 +899,9 @@ test("V7 the guard's own words: no Animated word, the reduced-motion rule exists
   for (const tab of ["activity", "deliverable", "brief"]) {
     assert.match(css, new RegExp(`\\.seg\\[data-tab="${tab}"\\][^{]*\\.hl`), `.seg[data-tab=${tab}] positions the block`);
   }
-  // No shadows anywhere (the quiet selection uses a border, not an inset shadow) — except the one floating
-  // filter menu (236c), the floating "N new events" button (237) and the copy tooltip (313), all drawn with --pop-shadow.
-  assert.doesNotMatch(css.replace(/\.wk-ddm \{[^}]*\}/, "").replace(/\.act-new-btn \{[^}]*\}/, "").replace(/\.copy-tip \{[^}]*\}/, ""), /box-shadow|text-shadow|drop-shadow/);
+  // No shadows anywhere (the quiet selection uses a border, not an inset shadow) — except the floating
+  // top-bar menu (.menu), filter menu (236c), floating "N new events" button (237) and copy tooltip (313), all drawn with --pop-shadow.
+  assert.doesNotMatch(css.replace(/\.menu \{[^}]*\}/, "").replace(/\.wk-ddm \{[^}]*\}/, "").replace(/\.act-new-btn \{[^}]*\}/, "").replace(/\.copy-tip \{[^}]*\}/, ""), /box-shadow|text-shadow|drop-shadow/);
 });
 
 // =====================================================================
@@ -2018,7 +2028,7 @@ test("X6 (236b) the Need-you bar is gone: no export, no region, no style, no qui
   const css = readV2("styles.css");
   assert.doesNotMatch(css, /\.alert\b|\.alertbar|data-quiet|alert-/);
   for (const name of ["app.js", "views.js", "model.js", "workers.js"]) assert.doesNotMatch(readV2(name), /renderAlertBar|alertEl|data-quiet|topbarCounts|needsYou/, `${name}: nothing of the bar is left`);
-  assert.match(css, /\.tab\[aria-current="page"\]\s*\{[^}]*background:\s*var\(--accent\)/s);
+  assert.match(css, /\.tab-hl\s*\{[^}]*background:\s*var\(--accent\)/s);
   assert.match(css, /\.tab\[aria-current="page"\]\s*\{[^}]*color:\s*var\(--on-accent\)/s);
 });
 
@@ -2236,20 +2246,20 @@ test("X13 (236b) wide or narrow, the page itself never scrolls: the list and the
   assert.doesNotMatch(wide, /min-height:\s*100vh/, "no column stretches the document");
 });
 
-test("X14 (236b) the theme menu says what the click does: Switch to light / 切换到浅色 on dark, Switch to dark / 切换到深色 on light", () => {
+test("X14 (236b) the theme segmented toggle shows Dark/Light & 深色/浅色 with aria-pressed and switches cleanly", () => {
   const draw = (lang, theme) => {
     const root = region();
     const actions = recorder();
     renderTopbar(root, { page: "now", freshness: { kind: "polling", sinceMs: null } }, lang, actions, theme, true);
-    const button = byClass(root, "theme-btn")[0];
-    return { button, actions };
+    const buttons = byClass(root, "theme-btn");
+    return { buttons, actions };
   };
-  assert.equal(draw("en", "dark").button.textContent, "Switch to light");
-  assert.equal(draw("en", "light").button.textContent, "Switch to dark");
-  assert.equal(draw("zh", "dark").button.textContent, "切换到浅色");
-  assert.equal(draw("zh", "light").button.textContent, "切换到深色");
-  const { button, actions } = draw("zh", "dark");
-  button.click();
+  assert.deepEqual(draw("en", "dark").buttons.map((b) => [b.textContent, b.getAttribute("aria-pressed")]), [["Dark", "true"], ["Light", "false"]]);
+  assert.deepEqual(draw("en", "light").buttons.map((b) => [b.textContent, b.getAttribute("aria-pressed")]), [["Dark", "false"], ["Light", "true"]]);
+  assert.deepEqual(draw("zh", "dark").buttons.map((b) => [b.textContent, b.getAttribute("aria-pressed")]), [["深色", "true"], ["浅色", "false"]]);
+  assert.deepEqual(draw("zh", "light").buttons.map((b) => [b.textContent, b.getAttribute("aria-pressed")]), [["深色", "false"], ["浅色", "true"]]);
+  const { buttons, actions } = draw("zh", "dark");
+  buttons[1].click();
   assert.deepEqual(actions.calls.pop(), ["setTheme", "light"]);
 });
 
