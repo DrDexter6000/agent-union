@@ -343,7 +343,7 @@ function laneSettings(vm, lang, actions, brands) {
         })),
       lanes.map((lane) => {
         const entry = vm.draft.lanePolicy[lane.id];
-        return h("div", { class: "policy-lane-setting" },
+        return h("div", { class: "policy-lane-setting", "data-held": entry.held === true ? "true" : null },
           h("span", { class: "policy-lane-meta" }, laneNameNode(lane.id, brands), h("span", { class: "policy-model", text: lane.modelId ?? "" })),
           h("span", { class: "policy-setting-control policy-pause-control" },
             h("span", { class: "policy-setting-label", text: t(lang, "policy.pause") }),

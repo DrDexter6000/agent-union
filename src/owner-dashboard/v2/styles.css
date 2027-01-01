@@ -1498,6 +1498,8 @@ ul.seats {
    so nothing reflows while it moves. Page switches are 0 ms: the page body is replaced, nothing on
    .listcol transitions. */
 
+.listcol[data-smooth="1"] { scroll-behavior: smooth; }
+
 /* #068 Step indicator: 300 ms — a newly reached cell lands its mark and its connecting line draws across. */
 .sym { transition: background-color 300ms var(--ease); }
 .st-arrive .sym { animation: step-mark 300ms var(--ease); }
@@ -1690,13 +1692,14 @@ ul.seats {
   to { opacity: 0; transform: scale(2.5); }
 }
 
-/* Reduced motion: show the result at once — no animation, no transition. */
+/* Reduced motion: show the result at once — no animation, no transition, no smooth scroll. */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
   *::after {
     animation: none !important;
     transition: none !important;
+    scroll-behavior: auto !important;
   }
 }
 
@@ -3233,6 +3236,7 @@ html[data-policy="open"] .detailcol[hidden] { display: none; }
 .policy-lane-setting .lane-name { font-size: 12.5px; }
 .policy-lane-setting:last-child { border-bottom: 0; }
 .policy-lane-setting:hover { background: var(--zone); }
+.policy-lane-setting[data-held="true"] { border-left: 2px solid var(--warn); padding-left: 10px; background: var(--zone); }
 .policy-lane-error { grid-column: 1 / -1; }
 .policy-setting-control { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .policy-setting-label { color: var(--mute); font-size: 12px; }

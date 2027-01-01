@@ -907,6 +907,26 @@ async function boot() {
     openAdvanced() {
       state.policy = { ...state.policy, advancedOpen: true, dd: null };
       render();
+      const target = mainEl?.querySelector?.('.policy-lane-setting[data-held="true"]') ?? mainEl?.querySelector?.(".policy-advanced") ?? null;
+      if (listcolEl !== null && target !== null && typeof target.getBoundingClientRect === "function" && typeof listcolEl.getBoundingClientRect === "function") {
+        const topbarH = topbarEl?.getBoundingClientRect?.().height ?? 52;
+        const purposesEl = mainEl?.querySelector?.(".policy-purposes");
+        const stickyH = purposesEl !== null && purposesEl !== undefined && typeof window.getComputedStyle === "function" && window.getComputedStyle(purposesEl).position === "sticky"
+          ? purposesEl.getBoundingClientRect().height
+          : 0;
+        const delta = target.getBoundingClientRect().top - listcolEl.getBoundingClientRect().top - topbarH - stickyH - 16;
+        const dest = Math.max(0, listcolEl.scrollTop + delta);
+        listcolEl.setAttribute("data-smooth", "1");
+        const clearSmooth = () => {
+          clearTimeout(smoothTimer);
+          listcolEl.removeAttribute("data-smooth");
+          placeThumbs();
+        };
+        const smoothTimer = setTimeout(clearSmooth, 900);
+        listcolEl.addEventListener?.("scrollend", clearSmooth, { once: true });
+        listcolEl.scrollTop = dest;
+        target.querySelector?.('[data-fk^="held:"]')?.focus?.({ preventScroll: true });
+      }
     },
     toggleAdvanced() {
       state.policy = { ...state.policy, advancedOpen: !state.policy.advancedOpen, dd: null };
