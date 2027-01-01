@@ -112,10 +112,11 @@ function actionRecorder() {
   const calls = [];
   const names = [
     "toggleMenu", "setLang", "setTheme", "closePolicy", "savePolicy", "selectPurpose", "openAdvanced",
-    "moveRegularCell", "removeRegularCell", "addRegularLane", "cycleRegularLock", "addEscalateLane",
+    "togglePolicySection", "moveRegularCell", "removeRegularCell", "addRegularLane", "cycleRegularLock", "addEscalateLane",
     "removeEscalateLane", "toggleEscalateWhen", "setEscalateNote", "openCriteria", "toggleAdvanced",
     "setLaneHeld", "setLaneReason", "setLaneGroupHeld", "setLaneHidden", "setFallback", "addRouteNote",
-    "setRouteNote", "removeRouteNote", "continueEditing", "discardPolicy", "saveAndClose", "closeCriteria",
+    "setRouteNote", "removeRouteNote", "setQuotaSubscription", "setQuotaRegen", "setQuotaBalanceCny",
+    "setQuotaUsdToCny", "resetQuotaDefaults", "continueEditing", "discardPolicy", "saveAndClose", "closeCriteria",
     "reloadPolicy",
   ];
   return { calls, ...Object.fromEntries(names.map((name) => [name, (...args) => calls.push([name, ...args])])) };
@@ -124,9 +125,15 @@ function actionRecorder() {
 function viewFixture(over = {}) {
   const body = bodyFixture();
   const draft = policy.createPolicyDraft(body);
+  const allOpen = over.sections ?? {
+    regular: true,
+    escalate: true,
+    advanced: over.advancedOpen === true,
+    quota: over.quotaOpen === true,
+  };
   return {
     body, draft, baseline: policy.clonePolicyDraft(draft), selected: "worker", preview: body.preview,
-    errors: [], dirty: false, advancedOpen: false, saving: false, previewing: false, status: null, ...over,
+    errors: [], dirty: false, sections: allOpen, advancedOpen: allOpen.advanced, saving: false, previewing: false, status: null, ...over,
   };
 }
 
@@ -526,4 +533,89 @@ test("audit regressions: diff-only save payload, grouped second-lane lock, savin
   renderPolicyLeaveDialog(leaveEn, { ...vm, draft: policy.cycleRegularLock(vm.draft, "worker", "astra"), dirty: true, confirmBack: true }, "en", actions);
   assert.match(leaveEn.textContent, /Coding \(worker\): Lock changed/);
   assert.equal(leaveEn.textContent.includes("："), false);
+});
+
+test("all four policy sections (01 regular, 02 escalate, 03 advanced, 04 quota) default collapsed and toggle exclusively", () => {
+  const actions = actionRecorder();
+  const root = region();
+  const collapsed = viewFixture({ sections: policy.emptyPolicySections() });
+  renderPolicyView(root, collapsed, "zh", actions);
+  const toggles = byClass(root, "policy-acc-toggle");
+  assert.equal(toggles.length, 4);
+  assert.deepEqual(toggles.map((btn) => btn.getAttribute("data-fk")), [
+    "section:regular", "section:escalate", "section:advanced", "section:quota",
+  ]);
+  for (const btn of toggles) assert.equal(btn.getAttribute("aria-expanded"), "false");
+  assert.equal(byClass(root, "policy-acc-body").length, 0);
+  toggles[0].click();
+  toggles[3].click();
+  assert.deepEqual(actions.calls, [["togglePolicySection", "regular"], ["togglePolicySection", "quota"]]);
+
+  // Exclusive accordion state: opening another section collapses the previously open one; clicking the open one closes all.
+  let sec = policy.emptyPolicySections();
+  sec = policy.togglePolicySectionState(sec, "regular");
+  assert.deepEqual(sec, { regular: true, escalate: false, advanced: false, quota: false });
+  sec = policy.togglePolicySectionState(sec, "quota");
+  assert.deepEqual(sec, { regular: false, escalate: false, advanced: false, quota: true });
+  sec = policy.togglePolicySectionState(sec, "quota");
+  assert.deepEqual(sec, { regular: false, escalate: false, advanced: false, quota: false });
+});
+
+test("quota rules draft editing, subscription coefficients, validation, diff-only save payload, highlighted reset and section 04 rendering", () => {
+  const baseline = policy.createPolicyDraft(bodyFixture());
+  assert.equal(policy.isQuotaDefault(baseline), true);
+
+  let draft = policy.setQuotaSubscription(baseline, "surplusRatio", "1.3");
+  draft = policy.setQuotaSubscription(draft, "shortLowPct", "25");
+  draft = policy.setQuotaRegen(draft, "tightAtPct", "35");
+  draft = policy.setQuotaBalanceCny(draft, "12");
+  draft = policy.setQuotaUsdToCny(draft, "7.2");
+  assert.equal(policy.isQuotaDefault(draft), false);
+  assert.deepEqual(policy.validatePolicyDraft(draft), []);
+  assert.deepEqual(policy.summarizePolicyDiff(baseline, draft), [{ purpose: null, changes: ["quota"] }]);
+  assert.deepEqual(policy.buildSavePayload(draft, "d".repeat(64), baseline), {
+    expectedVersion: "d".repeat(64),
+    routes: {
+      quota: {
+        subscription: { surplusRatio: 1.3, tightRatio: 0.8, longLowPct: 5, shortLowPct: 25 },
+        regen: { tightAtPct: 35, clearAtPct: 60, surplusClearAtPct: 60, surplusAbovePct: 80 },
+        balanceStopBelow: { CNY: 12 },
+        usdToCny: 7.2,
+      },
+    },
+  });
+
+  // Inverted or non-positive values fail validation.
+  assert.ok(policy.validatePolicyDraft(policy.setQuotaSubscription(draft, "tightRatio", "1.5")).some((e) => e.field === "quota"));
+  assert.ok(policy.validatePolicyDraft(policy.setQuotaSubscription(draft, "surplusRatio", "0")).some((e) => e.field === "quota"));
+  assert.ok(policy.validatePolicyDraft(policy.setQuotaRegen(draft, "tightAtPct", "70")).some((e) => e.field === "quota"));
+  assert.ok(policy.validatePolicyDraft(policy.setQuotaRegen(draft, "surplusClearAtPct", "85")).some((e) => e.field === "quota"));
+  assert.ok(policy.validatePolicyDraft(policy.setQuotaBalanceCny(draft, "0")).some((e) => e.field === "quota"));
+  assert.ok(policy.validatePolicyDraft(policy.setQuotaUsdToCny(draft, "")).some((e) => e.field === "quota"));
+
+  // Reset restores defaults cleanly.
+  const restored = policy.resetQuotaDefaults(draft);
+  assert.equal(policy.isQuotaDefault(restored), true);
+  assert.deepEqual(policy.summarizePolicyDiff(baseline, restored), []);
+
+  // Section 04 renders all 10 inputs + reset button; reset is neutral & disabled at defaults, highlighted when customized.
+  const actions = actionRecorder();
+  const rootDefault = region();
+  renderPolicyView(rootDefault, viewFixture({ draft: baseline, baseline, quotaOpen: true }), "zh", actions);
+  const fks = find(rootDefault, (node) => (node.getAttribute("data-fk") ?? "").startsWith("quota:")).map((n) => n.getAttribute("data-fk"));
+  assert.deepEqual(fks, [
+    "quota:sub:surplusRatio", "quota:sub:tightRatio", "quota:sub:longLowPct", "quota:sub:shortLowPct",
+    "quota:regen:tightAtPct", "quota:regen:clearAtPct", "quota:regen:surplusClearAtPct", "quota:regen:surplusAbovePct",
+    "quota:balance:CNY", "quota:usdToCny", "quota:reset",
+  ]);
+  const resetDefault = byFk(rootDefault, "quota:reset");
+  assert.ok(resetDefault.hasAttribute("disabled"), "reset disabled when already at defaults");
+  assert.equal(resetDefault.className.includes("policy-quota-reset-active"), false, "reset stays neutral at defaults");
+
+  const rootCustom = region();
+  renderPolicyView(rootCustom, viewFixture({ draft, baseline, quotaOpen: true }), "zh", actions);
+  const resetCustom = byFk(rootCustom, "quota:reset");
+  assert.equal(resetCustom.hasAttribute("disabled"), false, "reset enabled when non-default");
+  assert.ok(resetCustom.className.includes("policy-quota-reset-active"), "reset highlights when non-default");
+  assert.match(byFk(rootCustom, "section:quota").textContent, /已自定义/);
 });

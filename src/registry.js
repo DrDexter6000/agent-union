@@ -1001,7 +1001,8 @@ function readPersonalLanePolicy(filePath) {
 //     "plan-review":     { "order": ["lane-a", "lane-b"], "mode": "rotate", "escalate": ["lane-x"] },
 //     "worker":          { "order": ["lane-d", ["lane-e", "lane-f"]], "mode": "first", "escalate": ["lane-y"],
 //                          "fallback": "plan-review" },
-//     "quota": { "regen": { "tightAtPct": 40, "clearAtPct": 60, "surplusClearAtPct": 60, "surplusAbovePct": 80 },
+//     "quota": { "subscription": { "surplusRatio": 1.2, "tightRatio": 0.8, "longLowPct": 5, "shortLowPct": 20 },
+//                "regen": { "tightAtPct": 40, "clearAtPct": 60, "surplusClearAtPct": 60, "surplusAbovePct": 80 },
 //                "balanceStopBelow": { "CNY": 10 }, "usdToCny": 6.8 },
 //     "notes": ["至多 5 句个人准则，每句不超过 200 字"]
 //   }
@@ -1042,7 +1043,9 @@ export const ROUTE_NOTE_MAX_CHARS = 200;
 const quotaPctOf = (value) => (Number.isFinite(value) && value >= 0 && value <= 100 ? value : null);
 const quotaPosOf = (value) => (Number.isFinite(value) && value > 0 ? value : null);
 
-const ROUTE_QUOTA_KEYS = Object.freeze(["regen", "balanceStopBelow", "usdToCny"]);
+const ROUTE_QUOTA_KEYS = Object.freeze(["subscription", "regen", "balanceStopBelow", "usdToCny"]);
+const ROUTE_SUBSCRIPTION_KEYS = Object.freeze(["surplusRatio", "tightRatio", "longLowPct", "shortLowPct"]);
+const ROUTE_SUBSCRIPTION_RATIO_KEYS = new Set(["surplusRatio", "tightRatio"]);
 const ROUTE_REGEN_KEYS = Object.freeze(["tightAtPct", "clearAtPct", "surplusClearAtPct", "surplusAbovePct"]);
 
 /** routes.quota 的解析：坏字段逐个降级落回缺省（缺省在 application/quotaState.js），不参与结构判定；
@@ -1057,6 +1060,21 @@ function routeQuotaFromDoc(value, addIssue) {
   }
   for (const key of Object.keys(value)) {
     if (!ROUTE_QUOTA_KEYS.includes(key)) infos.push(`routes.quota.${escapeControlChars(key)} 是未知键（只认 ${ROUTE_QUOTA_KEYS.join("/")}），不生效`);
+  }
+  if (value.subscription !== undefined) {
+    if (isPlainObjectValue(value.subscription)) {
+      const sub = {};
+      for (const key of Object.keys(value.subscription)) {
+        if (!ROUTE_SUBSCRIPTION_KEYS.includes(key)) infos.push(`routes.quota.subscription.${escapeControlChars(key)} 是未知键（只认 ${ROUTE_SUBSCRIPTION_KEYS.join("/")}），不生效`);
+      }
+      for (const key of ROUTE_SUBSCRIPTION_KEYS) {
+        if (value.subscription[key] === undefined) continue;
+        const parsed = ROUTE_SUBSCRIPTION_RATIO_KEYS.has(key) ? quotaPosOf(value.subscription[key]) : quotaPctOf(value.subscription[key]);
+        if (parsed !== null) sub[key] = parsed;
+        else addIssue(null, "quota", false, `routes.quota.subscription.${key} 不合法（${ROUTE_SUBSCRIPTION_RATIO_KEYS.has(key) ? "大于 0 的数" : "0–100 的数"}），按缺省处理`);
+      }
+      if (Object.keys(sub).length > 0) config.subscription = sub;
+    } else addIssue(null, "quota", false, "routes.quota.subscription 必须是对象（{" + ROUTE_SUBSCRIPTION_KEYS.join(", ") + "}），按缺省处理");
   }
   if (value.regen !== undefined) {
     if (isPlainObjectValue(value.regen)) {

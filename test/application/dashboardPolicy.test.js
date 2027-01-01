@@ -335,3 +335,70 @@ test("saving redacted display projections preserves raw registry text and omits 
   const afterLaneOnly = JSON.parse(readFileSync(registryPath, "utf8"));
   assert.equal(Object.hasOwn(afterLaneOnly, "routes"), false);
 });
+
+test("reads, previews, saves and resets routes.quota while preserving extra currencies and rejecting invalid thresholds", async (t) => {
+  const { doc, registryPath, service } = fixture(t);
+  doc.routes.quota = {
+    subscription: { surplusRatio: 1.3, shortLowPct: 25 },
+    regen: { tightAtPct: 30 },
+    balanceStopBelow: { CNY: 15, USD: 2 },
+    usdToCny: 7.1,
+  };
+  writeFileSync(registryPath, JSON.stringify(doc, null, 2) + "\n");
+  const initial = await service.read({ writable: true });
+  assert.deepEqual(initial.policy.routes.quota, {
+    subscription: { surplusRatio: 1.3, tightRatio: 0.8, longLowPct: 5, shortLowPct: 25 },
+    regen: { tightAtPct: 30, clearAtPct: 60, surplusClearAtPct: 60, surplusAbovePct: 80 },
+    balanceStopBelow: { CNY: 15 },
+    usdToCny: 7.1,
+  });
+  assert.deepEqual(initial.quotaDefaults, {
+    subscription: { surplusRatio: 1.2, tightRatio: 0.8, longLowPct: 5, shortLowPct: 20 },
+    regen: { tightAtPct: 40, clearAtPct: 60, surplusClearAtPct: 60, surplusAbovePct: 80 },
+    balanceStopBelow: { CNY: 10 },
+    usdToCny: 6.8,
+  });
+
+  // Invalid quota shapes and inverted ranges are rejected without touching disk.
+  for (const badQuota of [
+    {},
+    { subscription: {} },
+    { subscription: { tightRatio: 1.5, surplusRatio: 1.2 } },
+    { subscription: { surplusRatio: 0 } },
+    { subscription: { shortLowPct: 101 } },
+    { regen: {} },
+    { regen: { tightAtPct: 70, clearAtPct: 60 } },
+    { regen: { surplusClearAtPct: 85, surplusAbovePct: 80 } },
+    { regen: { tightAtPct: 101 } },
+    { balanceStopBelow: { CNY: 0 } },
+    { usdToCny: -1 },
+  ]) {
+    const res = await service.preview({ routes: { quota: badQuota } });
+    assert.deepEqual([res.ok, res.status, res.error], [false, 400, "validation_failed"]);
+  }
+
+  // Save updated quota: preserves extra USD currency, omits fields equal to defaults.
+  const saved = await service.save({
+    expectedVersion: initial.version,
+    routes: {
+      quota: {
+        subscription: { surplusRatio: 1.25, tightRatio: 0.8, longLowPct: 5, shortLowPct: 20 },
+        regen: { tightAtPct: 35, clearAtPct: 60, surplusClearAtPct: 60, surplusAbovePct: 85 },
+        balanceStopBelow: { CNY: 10 },
+        usdToCny: 6.8,
+      },
+    },
+  });
+  assert.equal(saved.ok, true);
+  assert.deepEqual(JSON.parse(readFileSync(registryPath, "utf8")).routes.quota, {
+    subscription: { surplusRatio: 1.25 },
+    regen: { tightAtPct: 35, surplusAbovePct: 85 },
+    balanceStopBelow: { USD: 2 },
+  });
+
+  // Resetting via quota: null removes routes.quota completely.
+  const reset = await service.save({ expectedVersion: saved.version, routes: { quota: null } });
+  assert.equal(reset.ok, true);
+  assert.equal(Object.hasOwn(JSON.parse(readFileSync(registryPath, "utf8")).routes, "quota"), false);
+  assert.equal(reset.policy.routes.hasQuota, false);
+});

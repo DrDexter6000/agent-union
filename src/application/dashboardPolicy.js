@@ -22,22 +22,40 @@ import { peekLaneQuotaFromSnapshot } from "./laneQuota.js";
 import { buildLanesView, peakNowAt } from "./lanesView.js";
 import { foldAbsolutePaths } from "./ownerReadModel.js";
 import { QUOTA_BRANDS } from "./quotaBoard.js";
+import { DEFAULT_QUOTA_RULES } from "./quotaState.js";
 import { getRegistryInventoryWithIssues } from "./registryInventory.js";
 import { COMPLEX_ESCALATE_CRITERIA } from "./routePlan.js";
 
 export const POLICY_BODY_MAX_BYTES = 65536;
 export const DEFAULT_DASHBOARD_HOLD = "看板手动暂停";
 
+const DEFAULT_QUOTA_TEMPLATE = Object.freeze({
+  subscription: Object.freeze({
+    surplusRatio: DEFAULT_QUOTA_RULES.surplusRatio,
+    tightRatio: DEFAULT_QUOTA_RULES.tightRatio,
+    longLowPct: DEFAULT_QUOTA_RULES.longLowPct,
+    shortLowPct: DEFAULT_QUOTA_RULES.shortLowPct,
+  }),
+  regen: Object.freeze({
+    tightAtPct: DEFAULT_QUOTA_RULES.tightAtPct,
+    clearAtPct: DEFAULT_QUOTA_RULES.clearAtPct,
+    surplusClearAtPct: DEFAULT_QUOTA_RULES.surplusClearAtPct,
+    surplusAbovePct: DEFAULT_QUOTA_RULES.surplusAbovePct,
+  }),
+  balanceStopBelow: Object.freeze({ CNY: DEFAULT_QUOTA_RULES.balanceStopBelow.CNY }),
+  usdToCny: DEFAULT_QUOTA_RULES.usdToCny,
+});
 const NO_ITEMS = Object.freeze([]);
 const EMPTY_PURPOSES = Object.freeze({});
 export const EMPTY_DASHBOARD_POLICY = Object.freeze({
   configured: false, writable: false, version: null, lanes: NO_ITEMS,
   policy: Object.freeze({
-    routes: Object.freeze({ purposes: EMPTY_PURPOSES, notes: NO_ITEMS, hasQuota: false }),
+    routes: Object.freeze({ purposes: EMPTY_PURPOSES, notes: NO_ITEMS, hasQuota: false, quota: DEFAULT_QUOTA_TEMPLATE }),
     lanePolicy: Object.freeze({}),
   }),
   preview: null,
   complexCriteria: COMPLEX_ESCALATE_CRITERIA,
+  quotaDefaults: DEFAULT_QUOTA_TEMPLATE,
   purposesOrder: ROUTE_PURPOSES,
   lockLevels: ROUTE_LOCK_LEVELS,
   escalateWhenValues: ESCALATE_WHEN_VALUES,
@@ -153,6 +171,102 @@ function normalizeLanePolicy(id, entry) {
   };
 }
 
+const SUBSCRIPTION_QUOTA_KEYS = ["surplusRatio", "tightRatio", "longLowPct", "shortLowPct"];
+const REGEN_QUOTA_KEYS = ["tightAtPct", "clearAtPct", "surplusClearAtPct", "surplusAbovePct"];
+
+function projectQuota(quotaConfig) {
+  const raw = object(quotaConfig) ? quotaConfig : {};
+  const sub = object(raw.subscription) ? raw.subscription : {};
+  const regen = object(raw.regen) ? raw.regen : {};
+  const stop = object(raw.balanceStopBelow) ? raw.balanceStopBelow : {};
+  return {
+    subscription: {
+      surplusRatio: typeof sub.surplusRatio === "number" && Number.isFinite(sub.surplusRatio) && sub.surplusRatio > 0 ? sub.surplusRatio : DEFAULT_QUOTA_RULES.surplusRatio,
+      tightRatio: typeof sub.tightRatio === "number" && Number.isFinite(sub.tightRatio) && sub.tightRatio > 0 ? sub.tightRatio : DEFAULT_QUOTA_RULES.tightRatio,
+      longLowPct: typeof sub.longLowPct === "number" && Number.isFinite(sub.longLowPct) ? sub.longLowPct : DEFAULT_QUOTA_RULES.longLowPct,
+      shortLowPct: typeof sub.shortLowPct === "number" && Number.isFinite(sub.shortLowPct) ? sub.shortLowPct : DEFAULT_QUOTA_RULES.shortLowPct,
+    },
+    regen: {
+      tightAtPct: typeof regen.tightAtPct === "number" && Number.isFinite(regen.tightAtPct) ? regen.tightAtPct : DEFAULT_QUOTA_RULES.tightAtPct,
+      clearAtPct: typeof regen.clearAtPct === "number" && Number.isFinite(regen.clearAtPct) ? regen.clearAtPct : DEFAULT_QUOTA_RULES.clearAtPct,
+      surplusClearAtPct: typeof regen.surplusClearAtPct === "number" && Number.isFinite(regen.surplusClearAtPct) ? regen.surplusClearAtPct : DEFAULT_QUOTA_RULES.surplusClearAtPct,
+      surplusAbovePct: typeof regen.surplusAbovePct === "number" && Number.isFinite(regen.surplusAbovePct) ? regen.surplusAbovePct : DEFAULT_QUOTA_RULES.surplusAbovePct,
+    },
+    balanceStopBelow: {
+      CNY: typeof stop.CNY === "number" && Number.isFinite(stop.CNY) ? stop.CNY : DEFAULT_QUOTA_RULES.balanceStopBelow.CNY,
+    },
+    usdToCny: typeof raw.usdToCny === "number" && Number.isFinite(raw.usdToCny) ? raw.usdToCny : DEFAULT_QUOTA_RULES.usdToCny,
+  };
+}
+
+function normalizeQuota(entry) {
+  if (entry === null) return null;
+  if (!allows(entry, ["subscription", "regen", "balanceStopBelow", "usdToCny"]) || Object.keys(entry).length === 0) {
+    throw new PolicyValidation("quota", "额度阈值须为非空白名单对象或 null");
+  }
+  const normalized = {};
+  if (Object.hasOwn(entry, "subscription")) {
+    if (!allows(entry.subscription, SUBSCRIPTION_QUOTA_KEYS) || Object.keys(entry.subscription).length === 0) {
+      throw new PolicyValidation("quota", "订阅系数须为有效字段");
+    }
+    const sub = {};
+    for (const [key, value] of Object.entries(entry.subscription)) {
+      const isRatio = key === "surplusRatio" || key === "tightRatio";
+      if (typeof value !== "number" || !Number.isFinite(value) || (isRatio ? value <= 0 : value < 0 || value > 100)) {
+        throw new PolicyValidation("quota", isRatio ? "比值系数须大于 0" : "底线百分比须为 0–100 之间的数字");
+      }
+      sub[key] = value;
+    }
+    const effTightRatio = sub.tightRatio ?? DEFAULT_QUOTA_RULES.tightRatio;
+    const effSurplusRatio = sub.surplusRatio ?? DEFAULT_QUOTA_RULES.surplusRatio;
+    if (effTightRatio > effSurplusRatio) {
+      throw new PolicyValidation("quota", "紧张比值系数不得高于富余比值系数");
+    }
+    normalized.subscription = sub;
+  }
+  if (Object.hasOwn(entry, "regen")) {
+    if (!allows(entry.regen, REGEN_QUOTA_KEYS) || Object.keys(entry.regen).length === 0) {
+      throw new PolicyValidation("quota", "滚动回补阈值须为有效百分比字段");
+    }
+    const regen = {};
+    for (const [key, value] of Object.entries(entry.regen)) {
+      if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 100) {
+        throw new PolicyValidation("quota", "滚动回补阈值须为 0–100 之间的数字");
+      }
+      regen[key] = value;
+    }
+    const effTight = regen.tightAtPct ?? DEFAULT_QUOTA_RULES.tightAtPct;
+    const effClear = regen.clearAtPct ?? DEFAULT_QUOTA_RULES.clearAtPct;
+    const effSurplusClear = regen.surplusClearAtPct ?? DEFAULT_QUOTA_RULES.surplusClearAtPct;
+    const effSurplusAbove = regen.surplusAbovePct ?? DEFAULT_QUOTA_RULES.surplusAbovePct;
+    if (effTight > effClear || effSurplusClear > effSurplusAbove) {
+      throw new PolicyValidation("quota", "紧张线不得高于解除紧张线，取消富余线不得高于点亮富余线");
+    }
+    normalized.regen = regen;
+  }
+  if (Object.hasOwn(entry, "balanceStopBelow")) {
+    if (!object(entry.balanceStopBelow) || Object.keys(entry.balanceStopBelow).length === 0) {
+      throw new PolicyValidation("quota", "余额停用线须为非空币种对象");
+    }
+    const stop = {};
+    for (const [currency, value] of Object.entries(entry.balanceStopBelow)) {
+      if (typeof currency !== "string" || !/^[A-Z]{2,8}$/.test(currency)
+        || typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+        throw new PolicyValidation("quota", "余额停用线须使用合法币种代码和大于 0 的数");
+      }
+      stop[currency] = value;
+    }
+    normalized.balanceStopBelow = stop;
+  }
+  if (Object.hasOwn(entry, "usdToCny")) {
+    if (typeof entry.usdToCny !== "number" || !Number.isFinite(entry.usdToCny) || entry.usdToCny <= 0) {
+      throw new PolicyValidation("quota", "汇率须为大于 0 的数");
+    }
+    normalized.usdToCny = entry.usdToCny;
+  }
+  return normalized;
+}
+
 function normalizePayload(payload, saving) {
   const keys = saving ? ["expectedVersion", "routes", "lanePolicy"] : ["routes", "lanePolicy"];
   if (!allows(payload, keys) || (!Object.hasOwn(payload, "routes") && !Object.hasOwn(payload, "lanePolicy"))) {
@@ -165,7 +279,7 @@ function normalizePayload(payload, saving) {
   const result = { expectedVersion: payload.expectedVersion };
   if (Object.hasOwn(payload, "routes")) {
     const { routes } = payload;
-    if (!allows(routes, ["purposes", "notes"])) {
+    if (!allows(routes, ["purposes", "notes", "quota"])) {
       throw new PolicyValidation("routes", "路线设置须使用白名单字段");
     }
     result.routes = {};
@@ -181,6 +295,9 @@ function normalizePayload(payload, saving) {
         throw new PolicyValidation("notes", "准则条数超限或格式不对");
       }
       result.routes.notes = routes.notes.map((note) => policyText(note, ROUTE_NOTE_MAX_CHARS, "notes"));
+    }
+    if (Object.hasOwn(routes, "quota")) {
+      result.routes.quota = normalizeQuota(routes.quota);
     }
   }
   if (Object.hasOwn(payload, "lanePolicy")) {
@@ -228,6 +345,45 @@ function restoreRedactedNotes(incomingNotes, priorNotes, redactText) {
   });
 }
 
+function mergeQuotaIntoRoutes(routesDoc, incomingQuota) {
+  if (incomingQuota === null) {
+    delete routesDoc.quota;
+    return;
+  }
+  const prior = object(routesDoc.quota) ? routesDoc.quota : {};
+  const next = { ...prior };
+  if (incomingQuota.subscription !== undefined) {
+    const mergedSub = { ...(object(prior.subscription) ? prior.subscription : {}), ...incomingQuota.subscription };
+    const nonDefaultSub = Object.fromEntries(
+      Object.entries(mergedSub).filter(([key, value]) => !SUBSCRIPTION_QUOTA_KEYS.includes(key) || value !== DEFAULT_QUOTA_RULES[key]),
+    );
+    if (Object.keys(nonDefaultSub).length > 0) next.subscription = nonDefaultSub;
+    else delete next.subscription;
+  }
+  if (incomingQuota.regen !== undefined) {
+    const mergedRegen = { ...(object(prior.regen) ? prior.regen : {}), ...incomingQuota.regen };
+    const nonDefaultRegen = Object.fromEntries(
+      Object.entries(mergedRegen).filter(([key, value]) => !REGEN_QUOTA_KEYS.includes(key) || value !== DEFAULT_QUOTA_RULES[key]),
+    );
+    if (Object.keys(nonDefaultRegen).length > 0) next.regen = nonDefaultRegen;
+    else delete next.regen;
+  }
+  if (incomingQuota.balanceStopBelow !== undefined) {
+    const mergedStop = { ...(object(prior.balanceStopBelow) ? prior.balanceStopBelow : {}), ...incomingQuota.balanceStopBelow };
+    const nonDefaultStop = Object.fromEntries(
+      Object.entries(mergedStop).filter(([currency, value]) => !(currency === "CNY" && value === DEFAULT_QUOTA_RULES.balanceStopBelow.CNY)),
+    );
+    if (Object.keys(nonDefaultStop).length > 0) next.balanceStopBelow = nonDefaultStop;
+    else delete next.balanceStopBelow;
+  }
+  if (incomingQuota.usdToCny !== undefined) {
+    if (incomingQuota.usdToCny === DEFAULT_QUOTA_RULES.usdToCny) delete next.usdToCny;
+    else next.usdToCny = incomingQuota.usdToCny;
+  }
+  if (Object.keys(next).length > 0) routesDoc.quota = next;
+  else delete routesDoc.quota;
+}
+
 function mergePolicyIntoDoc(rawDoc, draft, declaredIds, redactText = null) {
   const doc = structuredClone(rawDoc);
   if (doc.routes !== undefined && !object(doc.routes)) {
@@ -236,13 +392,15 @@ function mergePolicyIntoDoc(rawDoc, draft, declaredIds, redactText = null) {
   if (draft.routes !== undefined) {
     const purposeEntries = Object.entries(draft.routes.purposes ?? {});
     const hasNotes = draft.routes.notes !== undefined;
-    if (purposeEntries.length > 0 || hasNotes) {
+    const hasQuota = Object.hasOwn(draft.routes, "quota");
+    if (purposeEntries.length > 0 || hasNotes || hasQuota) {
       doc.routes ??= {};
       for (const [purpose, entry] of purposeEntries) {
         if (entry === null) delete doc.routes[purpose];
         else doc.routes[purpose] = restoreRedactedRoute(entry, own(rawDoc.routes ?? {}, purpose), redactText);
       }
       if (hasNotes) doc.routes.notes = restoreRedactedNotes(draft.routes.notes, rawDoc.routes?.notes, redactText);
+      if (hasQuota) mergeQuotaIntoRoutes(doc.routes, draft.routes.quota);
     }
   }
   if (doc.lanePolicy !== undefined && (!object(doc.lanePolicy) || !Object.values(doc.lanePolicy).every(object))) {
@@ -399,7 +557,12 @@ export function createDashboardPolicy({
     return {
       ...EMPTY_DASHBOARD_POLICY, configured: true, writable, version: sha256OfRaw(raw), lanes, preview,
       policy: {
-        routes: { purposes, notes: (routesResult.routes?.notes ?? []).map(text), hasQuota: Object.hasOwn(rawDoc.routes ?? {}, "quota") },
+        routes: {
+          purposes,
+          notes: (routesResult.routes?.notes ?? []).map(text),
+          hasQuota: Object.hasOwn(rawDoc.routes ?? {}, "quota"),
+          quota: projectQuota(routesResult.routes?.quota),
+        },
         lanePolicy: Object.fromEntries(lanes.filter(({ id }) => declaredIds.has(id))
           .map(({ id, held, dispatchHold, hideOnDashboard }) => [id, { held, dispatchHold, hideOnDashboard }])),
       },

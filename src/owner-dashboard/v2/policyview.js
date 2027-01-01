@@ -4,7 +4,7 @@
 import { h, mount, brandMarkNode, laneNameNode, overflowMenuNode, chevron } from "./views.js";
 import { t } from "./i18n.js";
 import {
-  ESCALATE_CONDITIONS, POLICY_PURPOSES, fallbackOptions, summarizePolicyDiff,
+  ESCALATE_CONDITIONS, POLICY_PURPOSES, fallbackOptions, isQuotaDefault, summarizePolicyDiff,
 } from "./policy.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -126,7 +126,7 @@ function errorText(lang, field) {
   const key = {
     order: "policy.error.order", lock: "policy.error.lock", escalate: "policy.error.escalate",
     "escalate.when": "policy.error.when", "escalate.note": "policy.error.note", fallback: "policy.error.fallback",
-    notes: "policy.error.notes", dispatchHold: "policy.error.hold", mode: "policy.error.order",
+    notes: "policy.error.notes", dispatchHold: "policy.error.hold", quota: "policy.error.quota", mode: "policy.error.order",
   }[field] ?? "policy.error.generic";
   return t(lang, key);
 }
@@ -179,60 +179,94 @@ function policyDropdown({
       }, renderLabel(opt)))) : null);
 }
 
+function sectionOpen(vm, key) {
+  if (vm.sections && Object.hasOwn(vm.sections, key)) return vm.sections[key] === true;
+  if (key === "advanced") return vm.advancedOpen === true;
+  return false;
+}
+
+function policyAccordion({ key, number, title, subtitle, open, hasError = false, onToggle, body }) {
+  return h("section", { class: open ? "policy-acc policy-acc-open" : "policy-acc", "data-section": key },
+    h("button", {
+      type: "button", class: "policy-acc-toggle", "data-fk": `section:${key}`,
+      "aria-expanded": open ? "true" : "false",
+      on: { click: onToggle },
+    },
+      h("span", { class: "policy-acc-head" },
+        h("span", { class: "policy-acc-title-row" },
+          h("em", { class: "policy-acc-no", text: number }),
+          h("span", { class: "policy-acc-title", text: title }),
+          hasError ? h("span", { class: "policy-acc-err-dot", "aria-hidden": "true" }) : null),
+        subtitle ? h("span", { class: "policy-acc-sub", title: subtitle, text: subtitle }) : null),
+      chevron(open)),
+    open ? h("div", { class: "policy-acc-body", "data-k": `policy:sec:${key}` }, body()) : null);
+}
+
 function regularPool(vm, purpose, lang, actions, lanes, brands) {
   const route = vm.draft.routes.purposes[purpose];
-  const used = new Set(route.order.flat());
-  const available = vm.body.lanes.map((lane) => lane.id).filter((id) => !used.has(id));
-  const pickKey = `regular:${purpose}`;
-  const picked = available.includes(vm.picks?.[pickKey]) ? vm.picks[pickKey] : (available[0] ?? null);
-  const picker = policyDropdown({
-    vm,
-    ddKey: pickKey,
-    fk: `regular:select:${purpose}`,
-    label: t(lang, "policy.addRegular"),
-    disabled: !editableOf(vm) || available.length === 0,
-    options: available.map((id) => ({ value: id })),
-    selectedValue: picked,
-    renderLabel: (opt) => laneNameNode(opt.value, brands),
-    onSelect: (value) => actions.pickPolicyOption?.(pickKey, value),
-    actions,
-  });
+  const open = sectionOpen(vm, "regular");
   const statusText = regularStatus(vm, purpose, lang);
-  return h("section", { class: "policy-pool" },
-    h("div", { class: "policy-section-head" },
-      h("h3", { class: "policy-sec-title" }, h("em", { class: "policy-sec-no", text: "01" }), h("b", { text: t(lang, "policy.regular.title") })),
-      h("span", { class: "policy-section-state", title: statusText, text: statusText })),
-    h("div", { class: "policy-regular-list" }, route.order.map((cell, index) => {
-      const lockTarget = index === 0 && route.lock !== null && cell.includes(route.lock.lane) ? route.lock.lane : cell[0];
-      return h("div", { class: "policy-regular-row" },
-        h("span", { class: "policy-index", text: String(index + 1).padStart(2, "0") }),
-        laneCell(cell, lanes, brands, lang),
-        h("span", { class: "policy-row-actions" },
-          index === 0 ? lockButton(vm, purpose, lockTarget, lang, actions) : null,
+  const hasError = (vm.errors ?? []).some((e) => e.purpose === purpose && (e.field === "order" || e.field === "lock"));
+  return policyAccordion({
+    key: "regular",
+    number: "01",
+    title: t(lang, "policy.regular.title"),
+    subtitle: statusText,
+    open,
+    hasError,
+    onToggle: () => (actions.togglePolicySection ? actions.togglePolicySection("regular") : null),
+    body: () => {
+      const used = new Set(route.order.flat());
+      const available = vm.body.lanes.map((lane) => lane.id).filter((id) => !used.has(id));
+      const pickKey = `regular:${purpose}`;
+      const picked = available.includes(vm.picks?.[pickKey]) ? vm.picks[pickKey] : (available[0] ?? null);
+      const picker = policyDropdown({
+        vm,
+        ddKey: pickKey,
+        fk: `regular:select:${purpose}`,
+        label: t(lang, "policy.addRegular"),
+        disabled: !editableOf(vm) || available.length === 0,
+        options: available.map((id) => ({ value: id })),
+        selectedValue: picked,
+        renderLabel: (opt) => laneNameNode(opt.value, brands),
+        onSelect: (value) => actions.pickPolicyOption?.(pickKey, value),
+        actions,
+      });
+      return [
+        h("div", { class: "policy-regular-list" }, route.order.map((cell, index) => {
+          const lockTarget = index === 0 && route.lock !== null && cell.includes(route.lock.lane) ? route.lock.lane : cell[0];
+          return h("div", { class: "policy-regular-row" },
+            h("span", { class: "policy-index", text: String(index + 1).padStart(2, "0") }),
+            laneCell(cell, lanes, brands, lang),
+            h("span", { class: "policy-row-actions" },
+              index === 0 ? lockButton(vm, purpose, lockTarget, lang, actions) : null,
+              h("button", {
+                type: "button", class: "policy-square", ...write(vm, `up:${purpose}:${index}`), disabled: !editableOf(vm) || index === 0,
+                "aria-label": t(lang, "policy.up"), title: t(lang, "policy.up"), text: "↑",
+                on: { click: () => actions.moveRegularCell(purpose, index, -1) },
+              }),
+              h("button", {
+                type: "button", class: "policy-square", ...write(vm, `down:${purpose}:${index}`), disabled: !editableOf(vm) || index === route.order.length - 1,
+                "aria-label": t(lang, "policy.down"), title: t(lang, "policy.down"), text: "↓",
+                on: { click: () => actions.moveRegularCell(purpose, index, 1) },
+              }),
+              h("button", {
+                type: "button", class: "policy-square", ...write(vm, `remove:${purpose}:${index}`), disabled: !editableOf(vm) || route.order.length === 1,
+                "aria-label": t(lang, "policy.remove"), title: t(lang, "policy.remove"), text: "×",
+                on: { click: () => actions.removeRegularCell(purpose, index) },
+              })));
+        })),
+        fieldError(vm, purpose, "order") ? h("p", { class: "policy-error", text: errorText(lang, "order") }) : null,
+        fieldError(vm, purpose, "lock") ? h("p", { class: "policy-error", text: errorText(lang, "lock") }) : null,
+        h("div", { class: "policy-add-row" },
+          picker,
           h("button", {
-            type: "button", class: "policy-square", ...write(vm, `up:${purpose}:${index}`), disabled: !editableOf(vm) || index === 0,
-            "aria-label": t(lang, "policy.up"), title: t(lang, "policy.up"), text: "↑",
-            on: { click: () => actions.moveRegularCell(purpose, index, -1) },
-          }),
-          h("button", {
-            type: "button", class: "policy-square", ...write(vm, `down:${purpose}:${index}`), disabled: !editableOf(vm) || index === route.order.length - 1,
-            "aria-label": t(lang, "policy.down"), title: t(lang, "policy.down"), text: "↓",
-            on: { click: () => actions.moveRegularCell(purpose, index, 1) },
-          }),
-          h("button", {
-            type: "button", class: "policy-square", ...write(vm, `remove:${purpose}:${index}`), disabled: !editableOf(vm) || route.order.length === 1,
-            "aria-label": t(lang, "policy.remove"), title: t(lang, "policy.remove"), text: "×",
-            on: { click: () => actions.removeRegularCell(purpose, index) },
-          })));
-    })),
-    fieldError(vm, purpose, "order") ? h("p", { class: "policy-error", text: errorText(lang, "order") }) : null,
-    fieldError(vm, purpose, "lock") ? h("p", { class: "policy-error", text: errorText(lang, "lock") }) : null,
-    h("div", { class: "policy-add-row" },
-      picker,
-      h("button", {
-        type: "button", class: "btn", ...write(vm, `add:${purpose}`), disabled: !editableOf(vm) || picked === null,
-        text: t(lang, "policy.addRegular"), on: { click: () => { if (picked !== null) actions.addRegularLane(purpose, picked); } },
-      })));
+            type: "button", class: "btn", ...write(vm, `add:${purpose}`), disabled: !editableOf(vm) || picked === null,
+            text: t(lang, "policy.addRegular"), on: { click: () => { if (picked !== null) actions.addRegularLane(purpose, picked); } },
+          })),
+      ];
+    },
+  });
 }
 
 function escalateRule(vm, purpose, rule, lang, actions, lanes, brands) {
@@ -279,35 +313,46 @@ function escalateRule(vm, purpose, rule, lang, actions, lanes, brands) {
 
 function escalatePool(vm, purpose, lang, actions, lanes, brands) {
   const route = vm.draft.routes.purposes[purpose];
-  const used = new Set(route.escalate.map((rule) => rule.lane));
-  const available = vm.body.lanes.map((lane) => lane.id).filter((id) => !used.has(id));
-  const pickKey = `escalate:${purpose}`;
-  const picked = available.includes(vm.picks?.[pickKey]) ? vm.picks[pickKey] : (available[0] ?? null);
-  const picker = policyDropdown({
-    vm,
-    ddKey: pickKey,
-    fk: `escalate:select:${purpose}`,
-    label: t(lang, "policy.addEscalate"),
-    disabled: !editableOf(vm) || available.length === 0,
-    options: available.map((id) => ({ value: id })),
-    selectedValue: picked,
-    renderLabel: (opt) => laneNameNode(opt.value, brands),
-    onSelect: (value) => actions.pickPolicyOption?.(pickKey, value),
-    actions,
-  });
+  const open = sectionOpen(vm, "escalate");
   const hintText = t(lang, "policy.escalate.hint");
-  return h("section", { class: "policy-pool" },
-    h("div", { class: "policy-section-head" },
-      h("h3", { class: "policy-sec-title" }, h("em", { class: "policy-sec-no", text: "02" }), h("b", { text: t(lang, "policy.escalate.title") })),
-      h("span", { class: "policy-section-state", title: hintText, text: hintText })),
-    route.escalate.length > 0 ? h("div", { class: "policy-escalate-list" }, route.escalate.map((rule) => escalateRule(vm, purpose, rule, lang, actions, lanes, brands))) : null,
-    fieldError(vm, purpose, "escalate") ? h("p", { class: "policy-error", text: errorText(lang, "escalate") }) : null,
-    h("div", { class: "policy-add-row" },
-      picker,
-      h("button", {
-        type: "button", class: "btn", ...write(vm, `escalate:add:${purpose}`), disabled: !editableOf(vm) || picked === null,
-        text: t(lang, "policy.addEscalate"), on: { click: () => { if (picked !== null) actions.addEscalateLane(purpose, picked); } },
-      })));
+  const hasError = (vm.errors ?? []).some((e) => e.purpose === purpose && (e.field === "escalate" || e.field === "escalate.when" || e.field === "escalate.note"));
+  return policyAccordion({
+    key: "escalate",
+    number: "02",
+    title: t(lang, "policy.escalate.title"),
+    subtitle: hintText,
+    open,
+    hasError,
+    onToggle: () => (actions.togglePolicySection ? actions.togglePolicySection("escalate") : null),
+    body: () => {
+      const used = new Set(route.escalate.map((rule) => rule.lane));
+      const available = vm.body.lanes.map((lane) => lane.id).filter((id) => !used.has(id));
+      const pickKey = `escalate:${purpose}`;
+      const picked = available.includes(vm.picks?.[pickKey]) ? vm.picks[pickKey] : (available[0] ?? null);
+      const picker = policyDropdown({
+        vm,
+        ddKey: pickKey,
+        fk: `escalate:select:${purpose}`,
+        label: t(lang, "policy.addEscalate"),
+        disabled: !editableOf(vm) || available.length === 0,
+        options: available.map((id) => ({ value: id })),
+        selectedValue: picked,
+        renderLabel: (opt) => laneNameNode(opt.value, brands),
+        onSelect: (value) => actions.pickPolicyOption?.(pickKey, value),
+        actions,
+      });
+      return [
+        route.escalate.length > 0 ? h("div", { class: "policy-escalate-list" }, route.escalate.map((rule) => escalateRule(vm, purpose, rule, lang, actions, lanes, brands))) : null,
+        fieldError(vm, purpose, "escalate") ? h("p", { class: "policy-error", text: errorText(lang, "escalate") }) : null,
+        h("div", { class: "policy-add-row" },
+          picker,
+          h("button", {
+            type: "button", class: "btn", ...write(vm, `escalate:add:${purpose}`), disabled: !editableOf(vm) || picked === null,
+            text: t(lang, "policy.addEscalate"), on: { click: () => { if (picked !== null) actions.addEscalateLane(purpose, picked); } },
+          })),
+      ];
+    },
+  });
 }
 
 function switchButton(vm, fk, pressed, label, action) {
@@ -409,18 +454,83 @@ function notesSettings(vm, lang, actions) {
     })));
 }
 
+function quotaField(vm, fk, label, unit, value, onCommit) {
+  return h("label", { class: "policy-quota-field" },
+    h("span", { class: "policy-quota-label", text: label }),
+    h("span", { class: "policy-quota-input-wrap" },
+      h("input", {
+        type: "text", inputmode: "decimal", class: "policy-quota-input", value: value ?? "",
+        ...write(vm, fk), "aria-label": label,
+        on: textInputHandlers(onCommit),
+      }),
+      unit ? h("span", { class: "policy-quota-unit", text: unit }) : null));
+}
+
+function quotaSection(vm, lang, actions) {
+  const quota = vm.draft.routes.quota;
+  if (!quota) return null;
+  const open = sectionOpen(vm, "quota");
+  const atDefault = isQuotaDefault(vm.draft, vm.body?.quotaDefaults);
+  const hasError = (vm.errors ?? []).some((e) => e.field === "quota");
+  return policyAccordion({
+    key: "quota",
+    number: "04",
+    title: t(lang, "policy.quota.title"),
+    subtitle: t(lang, atDefault ? "policy.quota.sub" : "policy.quota.subCustom"),
+    open,
+    hasError,
+    onToggle: () => (actions.togglePolicySection ? actions.togglePolicySection("quota") : null),
+    body: () => h("div", { class: "policy-advanced-pad policy-quota-pad" },
+      h("div", { class: "policy-quota-block" },
+        h("span", { class: "policy-quota-block-title", text: t(lang, "policy.quota.subTitle") }),
+        h("p", { class: "policy-description policy-quota-hint", text: t(lang, "policy.quota.subDesc") }),
+        h("div", { class: "policy-quota-grid" },
+          quotaField(vm, "quota:sub:surplusRatio", t(lang, "policy.quota.surplusRatio"), "×", quota.subscription?.surplusRatio, (v) => actions.setQuotaSubscription("surplusRatio", v)),
+          quotaField(vm, "quota:sub:tightRatio", t(lang, "policy.quota.tightRatio"), "×", quota.subscription?.tightRatio, (v) => actions.setQuotaSubscription("tightRatio", v)),
+          quotaField(vm, "quota:sub:longLowPct", t(lang, "policy.quota.longLowPct"), "%", quota.subscription?.longLowPct, (v) => actions.setQuotaSubscription("longLowPct", v)),
+          quotaField(vm, "quota:sub:shortLowPct", t(lang, "policy.quota.shortLowPct"), "%", quota.subscription?.shortLowPct, (v) => actions.setQuotaSubscription("shortLowPct", v)))),
+      h("div", { class: "policy-quota-block" },
+        h("span", { class: "policy-quota-block-title", text: t(lang, "policy.quota.regenTitle") }),
+        h("div", { class: "policy-quota-grid" },
+          quotaField(vm, "quota:regen:tightAtPct", t(lang, "policy.quota.tightAt"), "%", quota.regen.tightAtPct, (v) => actions.setQuotaRegen("tightAtPct", v)),
+          quotaField(vm, "quota:regen:clearAtPct", t(lang, "policy.quota.clearAt"), "%", quota.regen.clearAtPct, (v) => actions.setQuotaRegen("clearAtPct", v)),
+          quotaField(vm, "quota:regen:surplusClearAtPct", t(lang, "policy.quota.surplusClearAt"), "%", quota.regen.surplusClearAtPct, (v) => actions.setQuotaRegen("surplusClearAtPct", v)),
+          quotaField(vm, "quota:regen:surplusAbovePct", t(lang, "policy.quota.surplusAbove"), "%", quota.regen.surplusAbovePct, (v) => actions.setQuotaRegen("surplusAbovePct", v)))),
+      h("div", { class: "policy-quota-block" },
+        h("span", { class: "policy-quota-block-title", text: t(lang, "policy.quota.balanceTitle") }),
+        h("div", { class: "policy-quota-grid" },
+          quotaField(vm, "quota:balance:CNY", t(lang, "policy.quota.balanceCny"), "¥", quota.balanceStopBelow.CNY, (v) => actions.setQuotaBalanceCny(v)),
+          quotaField(vm, "quota:usdToCny", t(lang, "policy.quota.usdToCny"), "", quota.usdToCny, (v) => actions.setQuotaUsdToCny(v)))),
+      fieldError(vm, null, "quota") ? h("p", { class: "policy-error", text: errorText(lang, "quota") }) : null,
+      h("div", { class: "policy-quota-actions" },
+        h("button", {
+          type: "button",
+          class: !atDefault && editableOf(vm) ? "btn policy-quota-reset policy-quota-reset-active" : "btn policy-quota-reset",
+          ...write(vm, "quota:reset"),
+          disabled: !editableOf(vm) || atDefault,
+          text: t(lang, "policy.quota.reset"),
+          on: { click: () => actions.resetQuotaDefaults() },
+        }))),
+  });
+}
+
 function advanced(vm, lang, actions, brands) {
-  return h("section", { class: vm.advancedOpen ? "policy-advanced policy-advanced-open" : "policy-advanced" },
-    h("button", {
-      type: "button", class: "policy-advanced-toggle", "data-fk": "advanced", "aria-expanded": vm.advancedOpen ? "true" : "false",
-      on: { click: () => actions.toggleAdvanced() },
-    },
-      h("span", { class: "policy-advanced-head" },
-        h("span", { class: "policy-advanced-title", text: t(lang, "policy.advanced") }),
-        h("span", { class: "policy-advanced-sub", text: t(lang, "policy.advanced.sub") })),
-      chevron(vm.advancedOpen === true)),
-    vm.advancedOpen ? h("div", { class: "policy-advanced-body", "data-k": "policy:adv" },
-      laneSettings(vm, lang, actions, brands), fallbackSettings(vm, vm.selected, lang, actions), notesSettings(vm, lang, actions)) : null);
+  const open = sectionOpen(vm, "advanced");
+  const hasError = (vm.errors ?? []).some((e) => e.field === "lanePolicy" || e.field === "dispatchHold" || e.field === "fallback" || e.field === "notes");
+  return policyAccordion({
+    key: "advanced",
+    number: "03",
+    title: t(lang, "policy.advanced"),
+    subtitle: t(lang, "policy.advanced.sub"),
+    open,
+    hasError,
+    onToggle: () => (actions.togglePolicySection ? actions.togglePolicySection("advanced") : actions.toggleAdvanced?.()),
+    body: () => [
+      laneSettings(vm, lang, actions, brands),
+      fallbackSettings(vm, vm.selected, lang, actions),
+      notesSettings(vm, lang, actions),
+    ],
+  });
 }
 
 function statusNode(vm, lang, actions) {
@@ -455,7 +565,9 @@ export function renderPolicyView(root, vm, lang, actions) {
   const purposeIdx = POLICY_PURPOSES.indexOf(purpose);
   const signature = JSON.stringify([
     vm.loading === true, vm.body, vm.draft, vm.preview, vm.errors,
-    vm.dirty === true, vm.saving === true, vm.status, lang, purpose, vm.advancedOpen === true, vm.dd ?? null, vm.picks ?? null,
+    vm.dirty === true, vm.saving === true, vm.status, lang, purpose,
+    sectionOpen(vm, "regular"), sectionOpen(vm, "escalate"), sectionOpen(vm, "advanced"), sectionOpen(vm, "quota"),
+    vm.dd ?? null, vm.picks ?? null,
   ]);
   const redrawn = mount(root, signature, () => {
     if (vm.loading === true || vm.body === null) return [h("div", { class: "policy-shell" }, h("p", { class: "policy-loading", text: t(lang, "state.loading") }))];
@@ -490,10 +602,11 @@ export function renderPolicyView(root, vm, lang, actions) {
           h("span", { class: vm.dirty ? "policy-draft-mark policy-draft" : "policy-draft-mark", text: t(lang, vm.dirty ? "policy.afterSave" : "policy.nowRecommend") })),
         h("div", { class: "policy-recommend" },
           selectedPreview?.pick ? laneNameNode(selectedPreview.pick, brands) : h("span", { text: t(lang, "policy.noPick") }),
-          h("span", { class: "policy-reason", text: selectedPreview?.baseReason ?? "" })),
-        regularPool(vm, purpose, lang, actions, lanes, brands),
-        escalatePool(vm, purpose, lang, actions, lanes, brands)),
+          h("span", { class: "policy-reason", text: selectedPreview?.baseReason ?? "" }))),
+      regularPool(vm, purpose, lang, actions, lanes, brands),
+      escalatePool(vm, purpose, lang, actions, lanes, brands),
       advanced(vm, lang, actions, brands),
+      quotaSection(vm, lang, actions),
     )];
   });
   if (redrawn && keepSelection !== null) {

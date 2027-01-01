@@ -77,6 +77,7 @@ worker 不带你的个人技能、插件与连接器，你自己的 harness 配�
     "lock": { "lane": "glm-flash", "level": "until-tight" }, // 可选：首格主力锁 until-tight（至紧张让位）| until-exhausted（强锁直用至耗尽）
     "escalate": [{ "lane": "sonnet", "when": ["surplus", "complex", "note"], "note": "自定义启用说明（≤100字）" }] // 兼容旧字符串写法；when 必选 ≥1 项（满足任一项即启用）
   },
+  "quota": { /* 可选：覆盖内置额度判定阈值，完整默认模板见下文「额度判定默认模板与自定义」 */ },
   "notes": ["选车道准则，至多 5 句、每句 ≤200 字"]
 },
 "lanePolicy": {
@@ -88,7 +89,44 @@ worker 不带你的个人技能、插件与连接器，你自己的 harness 配�
 }
 ```
 
-都可不写（没启用的车道也能写）；本机浏览器也可在看板右上角 `··· → 派工设定` 可视化编辑并即时预览（边界见[维护](maintenance.md)「Owner 只读看板」）。`routes` 就是潮汐派工的路线，驱动 `wao lanes`、预检 `lanePlan` 与派发/会审核对（见[派发](dispatch.md)、[会审](consult.md)）；`lock` 仅可绑定首格车道：`until-tight` 在额度紧张、高峰、暂停或用尽时自动让位，`until-exhausted` 仅在暂停或用尽时让位；`escalate` 支持旧字符串写法（等价 `["surplus","complex"]`）与结构化规则（`when` 任一项满足即启用：`surplus` 额度富余时自动提前且免理由；`complex` 对应疑难/关键标尺；`note` 由 Lead 语义判断，非富余加码仍须带 `--why` 放行）。富余/紧张判定（带重置时刻的订阅：最长那档（周或月）的 剩余额度% ÷ 剩余时间% > 1.2 算富余；任一周、月档 < 0.8 或剩不到 5%，或 5 小时额度剩不到 20%，算紧张）；候选都紧张时取剩得最多的，会审名单标“紧张，剩 X%”。`lanePolicy` 不进派发解析/运行记录；`use` 只用于展示。`dispatchHold` 拦住该车道的新派发、重试与会审席位（续修与纠偏不核对），普通理由不放行，只有用户本轮明文点名时 `--why "用户指定：<依据>"` 才豁免留痕。旧键 `ownerRules` 与 `lanePolicy` 的 `costTier`、`ratings`、`ratedAgainst` 已退役：不生效，`wao registry validate` 提示可删。认证跳过 `dispatchHold` 车道；看板读额度两者都跳过：`hideOnDashboard` 车道照常可派，车道页无卡；历史页「按订阅」的 WAO token 小计不含它（同一订阅全藏时整行不列），「按车道」「按项目」照常算它。写错只作废那一处，`wao registry validate` 指出位置；写进 `laneOverrides` 整表报错。
+都可不写（没启用的车道也能写）；本机浏览器也可在看板右上角 `··· → 派工设定` 可视化编辑并即时预览（边界见[维护](maintenance.md)「Owner 只读看板」）。`routes` 就是潮汐派工的路线，驱动 `wao lanes`、预检 `lanePlan` 与派发/会审核对（见[派发](dispatch.md)、[会审](consult.md)）；`lock` 仅可绑定首格车道：`until-tight` 在额度紧张、高峰、暂停或用尽时自动让位，`until-exhausted` 仅在暂停或用尽时让位；`escalate` 支持旧字符串写法（等价 `["surplus","complex"]`）与结构化规则（`when` 任一项满足即启用：`surplus` 额度富余时自动提前且免理由；`complex` 对应疑难/关键标尺；`note` 由 Lead 语义判断，非富余加码仍须带 `--why` 放行）。富余/紧张的默认判定公式与自定义阈值见下文「额度判定默认模板与自定义」；候选都紧张时取剩得最多的，会审名单标“紧张，剩 X%”。`lanePolicy` 不进派发解析/运行记录；`use` 只用于展示。`dispatchHold` 拦住该车道的新派发、重试与会审席位（续修与纠偏不核对），普通理由不放行，只有用户本轮明文点名时 `--why "用户指定：<依据>"` 才豁免留痕。旧键 `ownerRules` 与 `lanePolicy` 的 `costTier`、`ratings`、`ratedAgainst` 已退役：不生效，`wao registry validate` 提示可删。认证跳过 `dispatchHold` 车道；看板读额度两者都跳过：`hideOnDashboard` 车道照常可派，车道页无卡；历史页「按订阅」的 WAO token 小计不含它（同一订阅全藏时整行不列），「按车道」「按项目」照常算它。写错只作废那一处，`wao registry validate` 指出位置；写进 `laneOverrides` 整表报错。
+
+### 额度判定默认模板与自定义
+
+不写 `routes.quota` 时，Agent Union 自动按以下经长期实测打磨的默认规则判定四档状态（`surplus` 富余 / `normal` 正常 / `tight` 紧张 / `exhausted` 用尽），开箱即用；看板展示的剩余百分比统一向下取整（如 `79.9%` 显示 `79%`），与判定边界一致：
+
+| 额度模式 | 常见例子 | 内置默认判定规则（零配置即生效） | 是否可覆盖 |
+|---|---|---|---|
+| **周 / 月重置订阅** | Claude、Codex、GLM、Kimi、Antigravity、MiniMax | **长档（≥1 天）**按 `剩余额度% ÷ 剩余时间%`：`> 1.2` → **富余**；`< 0.8` 或剩余 `< 5%` → **紧张**。<br>**短档（<1 天，如 5 小时）**：剩余 `< 20%` → **紧张**（不判富余）。任一窗口已用 `≥ 100%` → **用尽**。 | 可覆盖 `routes.quota.subscription` |
+| **逐时滚动回补** | Synthetic（无固定重置时刻，按小时回补） | **双区滞回防抖（40 / 60 / 60 / 80）**：<br>· `> 80%` 点亮**富余**，持续维持到降回 `≤ 60%` 取消；<br>· `< 40%` 标注**紧张**，持续维持到回补 `≥ 60%` 解除。<br>跨轮状态持久化在 `.wao/runs/quota/route-state.json`。 | 可覆盖 `routes.quota.regen` |
+| **余额充值** | DeepSeek API 等按量计费 | 余额低于停用线 → **用尽**（默认人民币 `¥10`，美元按 `usdToCny: 6.8` 折人民币比对）；高于停用线一律算**正常**（不判富余/紧张）。 | 可覆盖 `balanceStopBelow` / `usdToCny` |
+
+如需按自己的消费节奏微调，把下面参考模板里想改的键放进私有注册表 `config/agents.json` 的 `routes.quota`（只写要覆盖的键即可，未写字段自动落回默认值），或直接在本机看板 `··· → 派工设定 → 04 额度判定规则` 可视化修改：
+
+```jsonc
+"routes": {
+  "quota": {
+    "subscription": {
+      "surplusRatio": 1.2,     // 周/月长档：剩余额度% ÷ 剩余时间% > 此值 → “富余”（>0）
+      "tightRatio": 0.8,       // 周/月长档：剩余额度% ÷ 剩余时间% < 此值 → “紧张”（>0）
+      "longLowPct": 5,         // 周/月长档：剩余 < 此百分比 → “紧张”（0–100）
+      "shortLowPct": 20        // 5 小时等短窗：剩余 < 此百分比 → “紧张”（0–100）
+    },
+    "regen": {
+      "tightAtPct": 40,        // 滚动回补：剩余 < 此值进入“紧张”（0–100）
+      "clearAtPct": 60,        // 滚动回补：紧张后回补 ≥ 此值解除（0–100）
+      "surplusClearAtPct": 60, // 滚动回补：富余后降到 ≤ 此值取消（0–100）
+      "surplusAbovePct": 80    // 滚动回补：剩余 > 此值点亮“富余”（0–100）
+    },
+    "balanceStopBelow": {
+      "CNY": 10                // 余额低于此值算“用尽”（可按币种追加如 "USD": 2）
+    },
+    "usdToCny": 6.8            // 美元余额未单独设停用线时，折成人民币对比的汇率
+  }
+}
+```
+
+单项写错只把该项落回缺省并在 `wao registry validate` 提示，不连累整个路线表。
 
 ### 车道画像的维护
 

@@ -114,7 +114,7 @@ flowchart LR
 - **紧张**：往后让位，先派别家。
 - **高峰、暂停、用尽**：跳过。
 
-排班表只提建议，最终拍板始终归主控，写一句理由就能覆写。`au lanes`（或 `wao lanes`——同一个 CLI）一屏看清此刻该派谁、为什么。
+排班表只提建议，最终拍板始终归主控，写一句理由就能覆写。`au lanes`（或 `wao lanes`——同一个 CLI）一屏看清此刻该派谁、为什么。周/月订阅、逐时滚动回补与余额充值三类额度的开箱默认判定模板与自定义方式见 [docs/usage/lanes.md](docs/usage/lanes.md)。
 
 ![示例数据：车道页的额度卡片。Kimi 的周额度富余，标暗绿色；Claude 用得比时间快，标橙色缺口和"超前"](docs/assets/quota-cards-zh.webp)
 

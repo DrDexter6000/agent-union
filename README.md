@@ -134,7 +134,9 @@ each subscription and fills the shift:
 - **Peak hours, held, exhausted**: skipped.
 
 The roster proposes; your Lead decides, and can overrule any slot by writing a one-line reason.
-`au lanes` (or `wao lanes` — same CLI) puts the whole shift roster on one screen.
+`au lanes` (or `wao lanes` — same CLI) puts the whole shift roster on one screen. Built-in defaults
+for weekly/monthly subscriptions, rolling hourly refills, and prepaid balances — plus how to tune
+them — live in [docs/usage/lanes.md](docs/usage/lanes.md).
 
 ![Sample data: the quota cards on the lanes page. Kimi's weekly quota is in surplus, marked in quiet green; Claude is being used faster than time passes, marked with an orange gap and "ahead"](docs/assets/quota-cards-en.webp)
 

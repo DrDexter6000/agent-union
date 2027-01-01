@@ -172,7 +172,7 @@ npm run cli -- skill link --host <host> --apply  # 创建 junction
 
 **启用车道**：`npm run cli -- wao onboarding --agent <车道 id>` 预览，加 `--apply` 写进 `config/agents.json`。它只写本机核实过的值，缺了就拒绝并点名；怎么补、kimi / minimax / antigravity 的一次性启用，见 `docs/usage/lanes.md`「本机值」。不带 `--agent` 只探测并列出各车道，不写配置、不替你选。
 
-**个人设定**：后两问用户确认的路线与暂停说明由你直接写进 `config/agents.json`，形状见 `docs/usage/lanes.md`「Owner 的个人设定」。写完按 §4d 校验，再跑 `npm run cli -- wao lanes`，确认每个写了路线的用途都算得出车道，把启用的车道和个人设定念给用户确认。
+**个人设定**：后两问用户确认的路线与暂停说明由你直接写进 `config/agents.json`，形状见 `docs/usage/lanes.md`「Owner 的个人设定」（额度富余/紧张的默认判定模板与 `routes.quota` 自定义见同页「额度判定默认模板与自定义」）。写完按 §4d 校验，再跑 `npm run cli -- wao lanes`，确认每个写了路线的用途都算得出车道，把启用的车道和个人设定念给用户确认。
 
 `cwd` 缺省 `"."`：CLI 派发时取发起进程的当前目录（`--cwd` 可覆盖），MCP 派发只看本次调用的 `expectedWorkspaceRoot`。
 

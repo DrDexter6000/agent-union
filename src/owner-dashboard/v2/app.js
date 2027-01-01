@@ -56,9 +56,10 @@ import { focusDropdown, renderWorkersPage } from "./workersview.js";
 import { followZone, keepTabBarPlace, renderSidebar } from "./sidebarview.js";
 import {
   addEscalateLane, addRegularLane, addRouteNote, buildPreviewPayload, buildSavePayload, clonePolicyDraft,
-  createPolicyDraft, cycleRegularLock, moveRegularCell, policyDraftsEqual, removeEscalateLane, removeRegularCell,
-  removeRouteNote, setEscalateNote, setFallback, setLaneGroupHeld, setLaneHeld, setLaneHidden, setLaneReason,
-  setRouteNote, toggleEscalateWhen, validatePolicyDraft,
+  createPolicyDraft, cycleRegularLock, emptyPolicySections, moveRegularCell, policyDraftsEqual, removeEscalateLane,
+  removeRegularCell, removeRouteNote, resetQuotaDefaults, setEscalateNote, setFallback, setLaneGroupHeld,
+  setLaneHeld, setLaneHidden, setLaneReason, setQuotaBalanceCny, setQuotaRegen, setQuotaSubscription,
+  setQuotaUsdToCny, setRouteNote, toggleEscalateWhen, togglePolicySectionState, validatePolicyDraft,
 } from "./policy.js";
 import { renderPolicyCriteriaDialog, renderPolicyLeaveDialog, renderPolicyTopbar, renderPolicyView } from "./policyview.js";
 
@@ -84,7 +85,9 @@ const freshSui = () => ({ tab: null, filesOpen: false, imageOpen: null, briefOpe
 const freshLan = (localUrl = null) => ({ available: false, open: false, busy: false, error: false, data: null, selectedIp: null, copy: null, localUrl, netMenu: false });
 const freshPolicy = () => ({
   open: false, loading: false, body: null, draft: null, baseline: null, selected: "worker", preview: null,
-  errors: [], dirty: false, advancedOpen: false, confirmBack: false, criteria: null, saving: false, previewing: false, status: null,
+  errors: [], dirty: false,
+  sections: emptyPolicySections(),
+  advancedOpen: false, confirmBack: false, criteria: null, saving: false, previewing: false, status: null,
   dd: null, picks: {},
 });
 /** /api/lan 的答案 → 弹窗用的连接事实：只收已知字段，缺的落 null/[]（候选带网卡名 iface）。 */
@@ -790,12 +793,24 @@ async function boot() {
     }
   }
 
+  function sectionsForErrors(errors) {
+    const next = emptyPolicySections();
+    for (const err of errors ?? []) {
+      if (err.field === "order" || err.field === "lock" || err.field === "mode") return { ...next, regular: true };
+      if (err.field === "escalate" || err.field === "escalate.when" || err.field === "escalate.note") return { ...next, escalate: true };
+      if (err.field === "lanePolicy" || err.field === "dispatchHold" || err.field === "fallback" || err.field === "notes") return { ...next, advanced: true };
+      if (err.field === "quota") return { ...next, quota: true };
+    }
+    return next;
+  }
+
   async function persistPolicy(closeAfter) {
     if (!state.policy.open || state.policy.body?.writable !== true || state.policy.saving) return;
     const errors = validatePolicyDraft(state.policy.draft);
     if (errors.length > 0) {
       const first = errors.find((error) => Object.hasOwn(state.policy.draft.routes.purposes, error.purpose));
-      state.policy = { ...state.policy, errors, confirmBack: false, selected: first?.purpose ?? state.policy.selected };
+      const sections = sectionsForErrors(errors);
+      state.policy = { ...state.policy, errors, sections, advancedOpen: sections.advanced === true, confirmBack: false, selected: first?.purpose ?? state.policy.selected };
       render();
       return;
     }
@@ -825,7 +840,8 @@ async function boot() {
     if (result.reason === "validation") {
       const nextErrors = result.errors ?? [];
       const first = nextErrors.find((error) => Object.hasOwn(state.policy.draft.routes.purposes, error.purpose));
-      state.policy = { ...state.policy, saving: false, confirmBack: false, errors: nextErrors, selected: first?.purpose ?? state.policy.selected, status: { kind: "saveFailed" } };
+      const sections = sectionsForErrors(nextErrors);
+      state.policy = { ...state.policy, saving: false, confirmBack: false, errors: nextErrors, sections, advancedOpen: sections.advanced === true, selected: first?.purpose ?? state.policy.selected, status: { kind: "saveFailed" } };
     } else if (result.reason === "forbidden") {
       state.policy = { ...state.policy, saving: false, confirmBack: false, body: { ...state.policy.body, writable: false }, status: { kind: "conflict", reason: "forbidden" } };
     } else if (["conflict", "locked", "lossy_source", "sidecar_not_ignored"].includes(result.reason)) {
@@ -905,9 +921,10 @@ async function boot() {
       render();
     },
     openAdvanced() {
-      state.policy = { ...state.policy, advancedOpen: true, dd: null };
+      const sections = { ...emptyPolicySections(), advanced: true };
+      state.policy = { ...state.policy, sections, advancedOpen: true, dd: null };
       render();
-      const target = mainEl?.querySelector?.('.policy-lane-setting[data-held="true"]') ?? mainEl?.querySelector?.(".policy-advanced") ?? null;
+      const target = mainEl?.querySelector?.('.policy-lane-setting[data-held="true"]') ?? mainEl?.querySelector?.('[data-section="advanced"]') ?? null;
       if (listcolEl !== null && target !== null && typeof target.getBoundingClientRect === "function" && typeof listcolEl.getBoundingClientRect === "function") {
         const topbarH = topbarEl?.getBoundingClientRect?.().height ?? 52;
         const purposesEl = mainEl?.querySelector?.(".policy-purposes");
@@ -928,9 +945,18 @@ async function boot() {
         target.querySelector?.('[data-fk^="held:"]')?.focus?.({ preventScroll: true });
       }
     },
-    toggleAdvanced() {
-      state.policy = { ...state.policy, advancedOpen: !state.policy.advancedOpen, dd: null };
+    togglePolicySection(key) {
+      const sections = togglePolicySectionState(state.policy.sections, key);
+      state.policy = {
+        ...state.policy,
+        sections,
+        advancedOpen: sections.advanced === true,
+        dd: null,
+      };
       render();
+    },
+    toggleAdvanced() {
+      actions.togglePolicySection("advanced");
     },
     moveRegularCell(purpose, index, delta) {
       updatePolicyDraft(moveRegularCell(state.policy.draft, purpose, index, delta));
@@ -990,6 +1016,21 @@ async function boot() {
     },
     removeRouteNote(index) {
       updatePolicyDraft(removeRouteNote(state.policy.draft, index));
+    },
+    setQuotaSubscription(field, value) {
+      updatePolicyDraft(setQuotaSubscription(state.policy.draft, field, value));
+    },
+    setQuotaRegen(field, value) {
+      updatePolicyDraft(setQuotaRegen(state.policy.draft, field, value));
+    },
+    setQuotaBalanceCny(value) {
+      updatePolicyDraft(setQuotaBalanceCny(state.policy.draft, value));
+    },
+    setQuotaUsdToCny(value) {
+      updatePolicyDraft(setQuotaUsdToCny(state.policy.draft, value));
+    },
+    resetQuotaDefaults() {
+      updatePolicyDraft(resetQuotaDefaults(state.policy.draft, state.policy.body?.quotaDefaults));
     },
     toggleLegacy(kind) {
       state.ui = { ...state.ui, legacyOpen: { ...state.ui.legacyOpen, [kind]: !state.ui.legacyOpen[kind] } };

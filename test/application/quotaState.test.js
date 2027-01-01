@@ -261,7 +261,15 @@ test("routes.quota 只覆盖 regen/balanceStopBelow/usdToCny；watchBelowPct 已
   assert.equal(stateOf(synthetic, { regen: { tightAtPct: "x" } }).state, "tight", "坏 regen 字段落回缺省");
   const syntheticMid = okReading({ windows: [w(10080, 30, null, { percent: 5, at: sec(T0 + 3600_000) })] }); // 剩 70%
   assert.equal(stateOf(syntheticMid, { regen: { surplusClearAtPct: 75 } }, "surplus").state, "normal", "自定义 surplusClearAtPct=75 时 70% 取消富余");
+  // 周/月订阅系数覆盖：surplusRatio / tightRatio / longLowPct / shortLowPct。
+  const subMid = okReading({ windows: [w(10080, 40, T0 + 3.5 * DAY)] }); // L=60, T=50, 比值=1.2
+  assert.equal(stateOf(subMid).state, "normal", "默认 surplusRatio=1.2 边界落正常");
+  assert.equal(stateOf(subMid, { subscription: { surplusRatio: 1.1 } }).state, "surplus", "自定义 surplusRatio=1.1 时 1.2 算富余");
+  assert.equal(stateOf(okReading({ windows: [w(10080, 55, T0 + 3.5 * DAY)] }), { subscription: { tightRatio: 0.95 } }).state, "tight", "自定义 tightRatio=0.95 时比值 0.9 算紧张");
+  assert.equal(stateOf(okReading({ windows: [w(300, 75, T0 + 2 * HOUR)] }), { subscription: { shortLowPct: 30 } }).state, "tight", "自定义 shortLowPct=30 时短窗剩 25% 算紧张");
+  assert.equal(stateOf(okReading({ windows: [w(10080, 92, T0 + 0.5 * DAY)] }), { subscription: { longLowPct: 10 } }).state, "tight", "自定义 longLowPct=10 时长档剩 8% 算紧张");
   assert.deepEqual(DEFAULT_QUOTA_RULES, {
+    surplusRatio: 1.2, tightRatio: 0.8, longLowPct: 5, shortLowPct: 20,
     tightAtPct: 40, clearAtPct: 60, surplusClearAtPct: 60, surplusAbovePct: 80,
     balanceStopBelow: { CNY: 10 }, usdToCny: 6.8,
   });

@@ -47,6 +47,10 @@ export const QUOTA_STATE_VALUES = Object.freeze([
 
 /** 通用公式的缺省值（Owner 定；注册表 routes.quota 的合法字段逐个覆盖它们）。 */
 export const DEFAULT_QUOTA_RULES = Object.freeze({
+  surplusRatio: 1.2,
+  tightRatio: 0.8,
+  longLowPct: 5,
+  shortLowPct: 20,
   tightAtPct: 40,
   clearAtPct: 60,
   surplusClearAtPct: 60,
@@ -59,13 +63,20 @@ const LONG_WINDOW_MINS = 1440;
 const BOUNDARY_EPS = 1e-9;
 const isPlainObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const finiteOf = (value) => (Number.isFinite(value) ? value : null);
+const posOf = (value) => (Number.isFinite(value) && value > 0 ? value : null);
+const pctOf = (value) => (Number.isFinite(value) && value >= 0 && value <= 100 ? value : null);
 
 /** 配置 → 生效规则：合法字段覆盖缺省，缺的/坏的字段落回缺省（形状校验归注册表，这里只兜底）。 */
 function rulesOf(config) {
   const raw = isPlainObject(config) ? config : {};
+  const sub = isPlainObject(raw.subscription) ? raw.subscription : {};
   const regen = isPlainObject(raw.regen) ? raw.regen : {};
   const stopBelow = isPlainObject(raw.balanceStopBelow) ? raw.balanceStopBelow : {};
   return {
+    surplusRatio: posOf(sub.surplusRatio) ?? DEFAULT_QUOTA_RULES.surplusRatio,
+    tightRatio: posOf(sub.tightRatio) ?? DEFAULT_QUOTA_RULES.tightRatio,
+    longLowPct: pctOf(sub.longLowPct) ?? DEFAULT_QUOTA_RULES.longLowPct,
+    shortLowPct: pctOf(sub.shortLowPct) ?? DEFAULT_QUOTA_RULES.shortLowPct,
     tightAtPct: finiteOf(regen.tightAtPct) ?? DEFAULT_QUOTA_RULES.tightAtPct,
     clearAtPct: finiteOf(regen.clearAtPct) ?? DEFAULT_QUOTA_RULES.clearAtPct,
     surplusClearAtPct: finiteOf(regen.surplusClearAtPct) ?? DEFAULT_QUOTA_RULES.surplusClearAtPct,
@@ -174,8 +185,8 @@ function leftPctOf(windows, nowMs) {
 /** "紧张，剩 X%"（读不出百分比只写"紧张"）——一屏席位标记与派发额度提醒共用。 */
 export const tightWordOf = (quota) => (Number.isFinite(quota?.leftPct) ? `紧张，剩 ${trimNum(quota.leftPct)}%` : "紧张");
 
-/** 订阅类（窗口带重置时刻）：长档比值/5% 底线与短档 20% 底线判紧张，最长长档比值判富余。 */
-function subscriptionState(windows, nowMs) {
+/** 订阅类（窗口带重置时刻）：长档比值/底线与短档底线判紧张，最长长档比值判富余。 */
+function subscriptionState(windows, nowMs, rules) {
   const known = windows.filter(timed);
   if (known.length === 0) {
     return { state: "normal", tight: null, low: false, reason: "窗口长度未知，按正常算", winIndex: null };
@@ -188,17 +199,17 @@ function subscriptionState(windows, nowMs) {
     const left = clampLeft(win.w.usedPercent);
     const timeLeft = timeLeftPctOf(win.w, nowMs);
     const ratio = left / timeLeft;
-    if (ratio < 0.8 - BOUNDARY_EPS) {
-      return { state: "tight", tight: null, low: false, reason: `额度剩 ${trimNum(left)}%、时间剩 ${trimNum(timeLeft)}%，比值 ${ratioTextOf(ratio)} < 0.8，紧张`, winIndex: win.i };
+    if (ratio < rules.tightRatio - BOUNDARY_EPS) {
+      return { state: "tight", tight: null, low: false, reason: `额度剩 ${trimNum(left)}%、时间剩 ${trimNum(timeLeft)}%，比值 ${ratioTextOf(ratio)} < ${trimNum(rules.tightRatio)}，紧张`, winIndex: win.i };
     }
-    if (left < 5 - BOUNDARY_EPS) {
-      return { state: "tight", tight: null, low: true, reason: `额度剩 ${trimNum(left)}%，不足 5%，紧张`, winIndex: win.i };
+    if (left < rules.longLowPct - BOUNDARY_EPS) {
+      return { state: "tight", tight: null, low: true, reason: `额度剩 ${trimNum(left)}%，不足 ${trimNum(rules.longLowPct)}%，紧张`, winIndex: win.i };
     }
   }
   for (const win of shorts.filter(active)) {
     const left = clampLeft(win.w.usedPercent);
-    if (left < 20 - BOUNDARY_EPS) {
-      return { state: "tight", tight: null, low: true, reason: `${shortQuotaWord(win.w.windowMins)}剩 ${trimNum(left)}%，不足 20%，紧张`, winIndex: win.i };
+    if (left < rules.shortLowPct - BOUNDARY_EPS) {
+      return { state: "tight", tight: null, low: true, reason: `${shortQuotaWord(win.w.windowMins)}剩 ${trimNum(left)}%，不足 ${trimNum(rules.shortLowPct)}%，紧张`, winIndex: win.i };
     }
   }
   const longestLong = longs[0] ?? null;
@@ -210,8 +221,8 @@ function subscriptionState(windows, nowMs) {
     const timeLeft = timeLeftPctOf(longestLong.w, nowMs);
     const ratio = left / timeLeft;
     const ratioText = ratioTextOf(ratio);
-    if (ratio > 1.2 + BOUNDARY_EPS) {
-      return { state: "surplus", tight: null, low: false, reason: `额度剩 ${trimNum(left)}%、时间剩 ${trimNum(timeLeft)}%，比值 ${ratioText} > 1.2，富余`, winIndex: longestLong.i };
+    if (ratio > rules.surplusRatio + BOUNDARY_EPS) {
+      return { state: "surplus", tight: null, low: false, reason: `额度剩 ${trimNum(left)}%、时间剩 ${trimNum(timeLeft)}%，比值 ${ratioText} > ${trimNum(rules.surplusRatio)}，富余`, winIndex: longestLong.i };
     }
     return { state: "normal", tight: null, low: false, reason: `额度剩 ${trimNum(left)}%、时间剩 ${trimNum(timeLeft)}%，比值 ${ratioText}，正常`, winIndex: longestLong.i };
   }
@@ -346,7 +357,7 @@ export function computeQuotaState(reading, config = null, nowMs = Date.now(), pr
         ? { state: "unknown", reason: "窗口剩余数据不是数，无法判定", tight: null, regenState: null, rolling: false, win: null }
         : { state: "normal", reason: "余额未到停用线，正常", tight: null, regenState: null, rolling: false, win: null }
       : windows.some((entry) => entry.w?.resetsAt != null)
-        ? { ...subscriptionState(windows, nowMs), regenState: null, rolling: false }
+        ? { ...subscriptionState(windows, nowMs, rules), regenState: null, rolling: false }
         : rolling
           ? { ...rollingState(windows, rules, priorRegen), rolling: true }
           : { ...otherState(windows), regenState: null, rolling: false };

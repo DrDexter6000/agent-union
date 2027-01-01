@@ -3,11 +3,72 @@
 // comes from the server's policy preview endpoint.
 
 export const POLICY_PURPOSES = Object.freeze(["worker", "frontend-design", "image", "plan-review", "delivery-review"]);
+export const POLICY_SECTIONS = Object.freeze(["regular", "escalate", "advanced", "quota"]);
 export const ESCALATE_CONDITIONS = Object.freeze(["surplus", "complex", "note"]);
+
+export function emptyPolicySections() {
+  return { regular: false, escalate: false, advanced: false, quota: false };
+}
+
+export function togglePolicySectionState(current, key) {
+  const next = emptyPolicySections();
+  if (POLICY_SECTIONS.includes(key) && current?.[key] !== true) next[key] = true;
+  return next;
+}
+export const SUBSCRIPTION_QUOTA_FIELDS = Object.freeze(["surplusRatio", "tightRatio", "longLowPct", "shortLowPct"]);
+export const REGEN_QUOTA_FIELDS = Object.freeze(["tightAtPct", "clearAtPct", "surplusClearAtPct", "surplusAbovePct"]);
+export const DEFAULT_POLICY_QUOTA = Object.freeze({
+  subscription: Object.freeze({ surplusRatio: 1.2, tightRatio: 0.8, longLowPct: 5, shortLowPct: 20 }),
+  regen: Object.freeze({ tightAtPct: 40, clearAtPct: 60, surplusClearAtPct: 60, surplusAbovePct: 80 }),
+  balanceStopBelow: Object.freeze({ CNY: 10 }),
+  usdToCny: 6.8,
+});
 
 const CONTROL_RE = /[\p{Cc}\u2028\u2029]/u;
 const asObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
 const asText = (value) => typeof value === "string" ? value : null;
+const numStr = (value, fallback) => String(typeof value === "number" && Number.isFinite(value) ? value : fallback);
+const parseDecimal = (value) => {
+  if (typeof value === "number") return Number.isFinite(value) ? value : NaN;
+  if (typeof value !== "string") return NaN;
+  const trimmed = value.trim();
+  return trimmed === "" ? NaN : Number(trimmed);
+};
+
+function quotaDefaultsOf(rawDefaults) {
+  const src = asObject(rawDefaults);
+  const sub = asObject(src.subscription);
+  const regen = asObject(src.regen);
+  const stop = asObject(src.balanceStopBelow);
+  return {
+    subscription: Object.fromEntries(SUBSCRIPTION_QUOTA_FIELDS.map((key) => [
+      key,
+      typeof sub[key] === "number" && Number.isFinite(sub[key]) ? sub[key] : DEFAULT_POLICY_QUOTA.subscription[key],
+    ])),
+    regen: Object.fromEntries(REGEN_QUOTA_FIELDS.map((key) => [
+      key,
+      typeof regen[key] === "number" && Number.isFinite(regen[key]) ? regen[key] : DEFAULT_POLICY_QUOTA.regen[key],
+    ])),
+    balanceStopBelow: {
+      CNY: typeof stop.CNY === "number" && Number.isFinite(stop.CNY) ? stop.CNY : DEFAULT_POLICY_QUOTA.balanceStopBelow.CNY,
+    },
+    usdToCny: typeof src.usdToCny === "number" && Number.isFinite(src.usdToCny) ? src.usdToCny : DEFAULT_POLICY_QUOTA.usdToCny,
+  };
+}
+
+function quotaOf(rawQuota, rawDefaults) {
+  const defaults = quotaDefaultsOf(rawDefaults);
+  const src = asObject(rawQuota);
+  const sub = asObject(src.subscription);
+  const regen = asObject(src.regen);
+  const stop = asObject(src.balanceStopBelow);
+  return {
+    subscription: Object.fromEntries(SUBSCRIPTION_QUOTA_FIELDS.map((key) => [key, numStr(sub[key], defaults.subscription[key])])),
+    regen: Object.fromEntries(REGEN_QUOTA_FIELDS.map((key) => [key, numStr(regen[key], defaults.regen[key])])),
+    balanceStopBelow: { CNY: numStr(stop.CNY, defaults.balanceStopBelow.CNY) },
+    usdToCny: numStr(src.usdToCny, defaults.usdToCny),
+  };
+}
 
 export function clonePolicyDraft(draft) {
   return JSON.parse(JSON.stringify(draft));
@@ -53,6 +114,7 @@ export function createPolicyDraft(body) {
     routes: {
       purposes: Object.fromEntries(POLICY_PURPOSES.map((purpose) => [purpose, routeOf(purposes[purpose], Object.hasOwn(purposes, purpose))])),
       notes: Array.isArray(routes.notes) ? routes.notes.filter((note) => typeof note === "string") : [],
+      quota: quotaOf(routes.quota, source.quotaDefaults),
     },
     lanePolicy: Object.fromEntries(policyLaneIds.map((id) => {
       const lane = laneById[id] ?? {};
@@ -208,6 +270,84 @@ export function removeRouteNote(draft, index) {
   return next;
 }
 
+export function setQuotaSubscription(draft, field, value) {
+  if (!SUBSCRIPTION_QUOTA_FIELDS.includes(field)) return draft;
+  const next = clonePolicyDraft(draft);
+  next.routes.quota ??= quotaOf(null, null);
+  next.routes.quota.subscription ??= quotaOf(null, null).subscription;
+  next.routes.quota.subscription[field] = typeof value === "string" ? value : String(value ?? "");
+  return next;
+}
+
+export function setQuotaRegen(draft, field, value) {
+  if (!REGEN_QUOTA_FIELDS.includes(field)) return draft;
+  const next = clonePolicyDraft(draft);
+  next.routes.quota ??= quotaOf(null, null);
+  next.routes.quota.regen[field] = typeof value === "string" ? value : String(value ?? "");
+  return next;
+}
+
+export function setQuotaBalanceCny(draft, value) {
+  const next = clonePolicyDraft(draft);
+  next.routes.quota ??= quotaOf(null, null);
+  next.routes.quota.balanceStopBelow.CNY = typeof value === "string" ? value : String(value ?? "");
+  return next;
+}
+
+export function setQuotaUsdToCny(draft, value) {
+  const next = clonePolicyDraft(draft);
+  next.routes.quota ??= quotaOf(null, null);
+  next.routes.quota.usdToCny = typeof value === "string" ? value : String(value ?? "");
+  return next;
+}
+
+export function resetQuotaDefaults(draft, defaults = DEFAULT_POLICY_QUOTA) {
+  const next = clonePolicyDraft(draft);
+  next.routes.quota = quotaOf(null, defaults);
+  return next;
+}
+
+function quotaPayload(quota) {
+  const src = asObject(quota);
+  const sub = asObject(src.subscription);
+  const regen = asObject(src.regen);
+  const stop = asObject(src.balanceStopBelow);
+  return {
+    subscription: Object.fromEntries(SUBSCRIPTION_QUOTA_FIELDS.map((key) => [key, parseDecimal(sub[key])])),
+    regen: Object.fromEntries(REGEN_QUOTA_FIELDS.map((key) => [key, parseDecimal(regen[key])])),
+    balanceStopBelow: { CNY: parseDecimal(stop.CNY) },
+    usdToCny: parseDecimal(src.usdToCny),
+  };
+}
+
+export function isQuotaDefault(draft, defaults = DEFAULT_POLICY_QUOTA) {
+  const current = quotaPayload(draft?.routes?.quota);
+  const base = quotaDefaultsOf(defaults);
+  return SUBSCRIPTION_QUOTA_FIELDS.every((key) => current.subscription[key] === base.subscription[key])
+    && REGEN_QUOTA_FIELDS.every((key) => current.regen[key] === base.regen[key])
+    && current.balanceStopBelow.CNY === base.balanceStopBelow.CNY
+    && current.usdToCny === base.usdToCny;
+}
+
+function quotaInvalid(quota) {
+  const q = quotaPayload(quota);
+  if (!Number.isFinite(q.subscription.surplusRatio) || q.subscription.surplusRatio <= 0) return true;
+  if (!Number.isFinite(q.subscription.tightRatio) || q.subscription.tightRatio <= 0) return true;
+  if (q.subscription.tightRatio > q.subscription.surplusRatio) return true;
+  for (const key of ["longLowPct", "shortLowPct"]) {
+    const v = q.subscription[key];
+    if (!Number.isFinite(v) || v < 0 || v > 100) return true;
+  }
+  for (const key of REGEN_QUOTA_FIELDS) {
+    const v = q.regen[key];
+    if (!Number.isFinite(v) || v < 0 || v > 100) return true;
+  }
+  if (q.regen.tightAtPct > q.regen.clearAtPct || q.regen.surplusClearAtPct > q.regen.surplusAbovePct) return true;
+  if (!Number.isFinite(q.balanceStopBelow.CNY) || q.balanceStopBelow.CNY <= 0) return true;
+  if (!Number.isFinite(q.usdToCny) || q.usdToCny <= 0) return true;
+  return false;
+}
+
 function textProblem(value, max) {
   return typeof value !== "string" || CONTROL_RE.test(value) || value.trim().length < 1 || value.trim().length > max;
 }
@@ -239,6 +379,9 @@ export function validatePolicyDraft(draft) {
       errors.push({ purpose: null, field: "dispatchHold", lane });
     }
   }
+  if (draft.routes.quota !== undefined && quotaInvalid(draft.routes.quota)) {
+    errors.push({ purpose: null, field: "quota" });
+  }
   return errors;
 }
 
@@ -265,6 +408,7 @@ export function summarizePolicyDiff(baseline, draft) {
     if (count > 0) changes.push(`${label}:${count}`);
   }
   if (JSON.stringify(baseline.routes.notes) !== JSON.stringify(draft.routes.notes)) changes.push("notes");
+  if (JSON.stringify(quotaPayload(baseline.routes.quota)) !== JSON.stringify(quotaPayload(draft.routes.quota))) changes.push("quota");
   if (changes.length > 0) out.push({ purpose: null, changes });
   return out;
 }
@@ -293,11 +437,15 @@ function lanePolicyPayload(entry) {
 }
 
 export function buildPreviewPayload(draft) {
+  const routes = {
+    purposes: Object.fromEntries(POLICY_PURPOSES.map((purpose) => [purpose, routePayload(draft.routes.purposes[purpose])])),
+    notes: draft.routes.notes.map((note) => note.trim()),
+  };
+  if (draft.routes.quota !== undefined && !quotaInvalid(draft.routes.quota)) {
+    routes.quota = quotaPayload(draft.routes.quota);
+  }
   return {
-    routes: {
-      purposes: Object.fromEntries(POLICY_PURPOSES.map((purpose) => [purpose, routePayload(draft.routes.purposes[purpose])])),
-      notes: draft.routes.notes.map((note) => note.trim()),
-    },
+    routes,
     lanePolicy: Object.fromEntries(Object.entries(draft.lanePolicy).map(([lane, entry]) => [lane, lanePolicyPayload(entry)])),
   };
 }
@@ -314,10 +462,15 @@ export function buildSavePayload(draft, expectedVersion, baseline = null) {
   const beforeNotes = baseline.routes.notes.map((note) => note.trim());
   const afterNotes = draft.routes.notes.map((note) => note.trim());
   const notesChanged = JSON.stringify(beforeNotes) !== JSON.stringify(afterNotes);
-  if (Object.keys(changedPurposes).length > 0 || notesChanged) {
+  const beforeQuota = quotaPayload(baseline.routes.quota);
+  const afterQuota = quotaPayload(draft.routes.quota);
+  const quotaChanged = draft.routes.quota !== undefined && !quotaInvalid(draft.routes.quota)
+    && JSON.stringify(beforeQuota) !== JSON.stringify(afterQuota);
+  if (Object.keys(changedPurposes).length > 0 || notesChanged || quotaChanged) {
     payload.routes = {};
     if (Object.keys(changedPurposes).length > 0) payload.routes.purposes = changedPurposes;
     if (notesChanged) payload.routes.notes = afterNotes;
+    if (quotaChanged) payload.routes.quota = afterQuota;
   }
   const changedLanes = {};
   for (const [lane, entry] of Object.entries(draft.lanePolicy)) {
