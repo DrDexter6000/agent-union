@@ -309,6 +309,7 @@ export function createDrills(deps) {
         "Create a file in the current working directory with this exact relative path:",
         relPath,
         `The file content must be exactly: ${fileSentinel}`,
+        "Use your file-writing tool to create this file (do not use shell commands or output redirection).",
         `Then reply with one line of JSON: {"file":"${relPath}","done":true}`,
       ].join("\n");
 

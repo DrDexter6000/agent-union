@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseReliabilityArgs, USAGE } from "../../scripts/reliability/args.mjs";
+import { selectRepresentativeByBackend } from "../../scripts/reliability/matrix.mjs";
 // 第 219 批（TD-370）：入口启动预检——并发实例槽（真实命名管道锁，不是 mock）。
 import {
   RELIABILITY_SLOT_COUNT,
@@ -63,7 +64,27 @@ test("f1: 空参数=全量意图合法（调用方负责提示成本），USAGE 
   assert.equal(r.help, false);
   assert.equal(r.error, null);
   assert.deepEqual(r.values, {});
-  assert.ok(USAGE.includes("--agent") && USAGE.includes("--profile") && USAGE.includes("消耗 token"));
+  assert.ok(USAGE.includes("--agent") && USAGE.includes("--backend") && USAGE.includes("--profile") && USAGE.includes("消耗 token"));
+});
+
+test("--backend 参数解析与代表车道选择（单后端 / all / 与 --agent 互斥）", () => {
+  const single = parseReliabilityArgs(["--backend", "antigravity-cli"]);
+  assert.equal(single.error, null);
+  assert.deepEqual(single.values, { backend: "antigravity-cli" });
+  const conflict = parseReliabilityArgs(["--agent", "neon", "--backend", "antigravity-cli"]);
+  assert.match(conflict.error, /cannot combine --agent and --backend/);
+
+  const sample = [
+    { agentId: "glm-flash", backend: "zcode" },
+    { agentId: "glm-pro", backend: "zcode" },
+    { agentId: "carbon", backend: "antigravity-cli" },
+    { agentId: "neon", backend: "antigravity-cli" },
+    { agentId: "sol", backend: "codex" },
+  ];
+  assert.deepEqual(selectRepresentativeByBackend(sample, null).map((r) => r.agentId), sample.map((r) => r.agentId));
+  assert.deepEqual(selectRepresentativeByBackend(sample, "antigravity-cli").map((r) => r.agentId), ["carbon"]);
+  assert.deepEqual(selectRepresentativeByBackend(sample, "all").map((r) => r.agentId), ["glm-flash", "carbon", "sol"]);
+  assert.deepEqual(selectRepresentativeByBackend(sample, "kimi-web"), []);
 });
 
 // TD-318（二）：入口读 registry 的解析失败只报固定文案 + 行列号——V8 报错自带

@@ -123,6 +123,31 @@ export function skipDispatchHeldLanes(matrix, registry, { onlyAgent = null } = {
   return { matrix: runnable, skipped };
 }
 
+/**
+ * 按 backend 抽取代表车道（改完后端启动参数后的轻量真机探针）：
+ *  - onlyBackend 为空/null：原样返回；
+ *  - onlyBackend === "all"：按矩阵顺序为每个 distinct backend 各取第 1 条；
+ *  - 其余：取匹配该 backend 的第 1 条（至多 1 条，找不到返回空数组）。
+ * 调用方须在 skipDispatchHeldLanes 之后调用，确保优先挑未暂停的车道。
+ */
+export function selectRepresentativeByBackend(matrix, onlyBackend) {
+  if (!onlyBackend) return matrix;
+  const rows = Array.isArray(matrix) ? matrix : [];
+  if (onlyBackend === "all") {
+    const picked = [];
+    const seen = new Set();
+    for (const row of rows) {
+      const b = row?.backend;
+      if (typeof b !== "string" || b.length === 0 || seen.has(b)) continue;
+      seen.add(b);
+      picked.push(row);
+    }
+    return picked;
+  }
+  const hit = rows.find((row) => row?.backend === onlyBackend);
+  return hit ? [hit] : [];
+}
+
 /** 跳过行的固定形制（只列车道名；没有跳过时为 null）。 */
 export function dispatchHeldLanesSkipLine(skippedLanes) {
   if (!Array.isArray(skippedLanes) || skippedLanes.length === 0) return null;

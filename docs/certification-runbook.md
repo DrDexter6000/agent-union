@@ -170,6 +170,7 @@ npm run smoke -- --isolate  # 测 worktree 隔离
 npm run reliability   # 整表跳过暂停（dispatchHold）车道：不跑、不计入本轮结论，台账旧 case 保留、汇总按现行规则重算；--agent 点名照跑
 npm run reliability -- --profile strict
 npm run reliability -- --profile delta   # delta 子集（新 lane 先行认证，见下节）
+npm run reliability -- --backend <backend|all>  # 按后端抽 1 条未暂停代表车道（改后端参数后的轻量真机探针）
 
 # 维护：清理未被 reliability-summary 引用且超龄的 drill 转录（零 token；删除规则见下文「认证检查结果五态与能力轴分层」节）
 node scripts/wao-node.cjs scripts/reliability/prune-drill-transcripts.mjs --dry-run

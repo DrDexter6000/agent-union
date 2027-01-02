@@ -34,7 +34,7 @@ import { execFileSync } from "node:child_process";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { certifyCase, classifyExternalBlocker, caseProviderCapacityUndeterminable, planReliabilityPublish, reliabilityExitCode, reliabilityVerdictBanner, providerCapacityUndeterminableLine, unpublishedResultsNotice, summarizeCertification, mergeCaseResults, pruneStaleCases, matrixScopeFromRegistry } from "./reliability/certification.mjs";
-import { buildCertificationMatrix, skipDispatchHeldLanes, dispatchHeldLanesSkipLine, dispatchHeldLanesVerdictNoteLine } from "./reliability/matrix.mjs";
+import { buildCertificationMatrix, skipDispatchHeldLanes, selectRepresentativeByBackend, dispatchHeldLanesSkipLine, dispatchHeldLanesVerdictNoteLine } from "./reliability/matrix.mjs";
 // TD-186：认证证据绑定执行画像——运行时身份探测复用组件层既有探针（一次 spawn /
 // backend，零新指纹平台），探不到如实 verified:false，绝不猜。
 import { probeRuntimeIdentity } from "./reliability/runtimeIdentity.mjs";
@@ -44,7 +44,7 @@ import { probeRuntimeIdentity } from "./reliability/runtimeIdentity.mjs";
 // 认证身份/执行画像消费**生效条目**（四轴来自车道表）；表不可用即抛
 // lanes_merge_unavailable / registry_migration_required（不回退私有旧四轴——
 // 认证身份不能建立在回退值上）。
-import { pairedDefaultRegistryPath, readRegistry } from "../src/registry.js";
+import { KNOWN_BACKENDS, pairedDefaultRegistryPath, readRegistry } from "../src/registry.js";
 import { loadLanesConfig } from "../src/dispatchResolution.js";
 import { metricsNonZeroCheck } from "./reliability/metricsCheck.mjs";
 // reportsCommandExitCode 条件化的判定源（backendCapabilitySnapshot SSOT）。
@@ -121,6 +121,11 @@ const getArg = (name) => _argResult.values[name];
 // 读 <ROOT>/config/default.json 的 registry 键）；不再写死 config/agents.json。
 const REGISTRY = getArg("registry") || pairedDefaultRegistryPath(ROOT);
 const ONLY_AGENT = getArg("agent");
+const ONLY_BACKEND = getArg("backend");
+if (ONLY_BACKEND && ONLY_BACKEND !== "all" && !KNOWN_BACKENDS.includes(ONLY_BACKEND)) {
+  console.error(`[reliability] unknown backend "${ONLY_BACKEND}" (expected "all" or one of: ${KNOWN_BACKENDS.join(", ")})`);
+  process.exit(2);
+}
 // 默认 300000（5min/worker）：strict profile 含 scorecard+isolation 等多 drill，
 // 120s 易在重 worker 上卡边界（codex/claude-code strict 单 worker 实测 30-60s，留余量）。
 // 全量批跑时每个 worker 独立 runCli，此值是单 worker 上限，非全量总时长。
@@ -207,6 +212,10 @@ const { matrix: MATRIX, skipped: SKIPPED_HELD_LANES } = skipDispatchHeldLanes(
   registry,
   { onlyAgent: ONLY_AGENT },
 );
+if (ONLY_BACKEND) {
+  const picked = selectRepresentativeByBackend(MATRIX, ONLY_BACKEND);
+  MATRIX.splice(0, MATRIX.length, ...picked);
+}
 const SKIPPED_HELD_LANES_LINE = dispatchHeldLanesSkipLine(SKIPPED_HELD_LANES);
 
 // 前置根修（ADR-0032 §7；TD-169(b)）：**零目标必须显式失败**，绝不空转后报 ALL PASS。
@@ -215,7 +224,7 @@ const SKIPPED_HELD_LANES_LINE = dispatchHeldLanesSkipLine(SKIPPED_HELD_LANES);
 {
   if (MATRIX.length === 0) {
     console.error(
-      `[reliability] ERROR: ${ONLY_AGENT ? `--agent ${ONLY_AGENT}` : "当前 registry"} 解析出 0 个认证 case——拒绝运行。`,
+      `[reliability] ERROR: ${ONLY_AGENT ? `--agent ${ONLY_AGENT}` : ONLY_BACKEND ? `--backend ${ONLY_BACKEND}` : "当前 registry"} 解析出 0 个认证 case——拒绝运行。`,
     );
     console.error(
       "[reliability] 空转后报 ALL PASS 是假绿；本入口不做无目标的\"全绿\"。",
@@ -416,6 +425,8 @@ if (ONLY_AGENT) {
   // 2026-10-02 Lead 体验批（双席会审 Q3）：--agent 模式分栏——目标 lane 结果与
   // 环境噪声（[ambient] 段）视觉分离；最终判定行与退出码语义不动。
   console.log(`=== target lane: ${ONLY_AGENT} ===`);
+} else if (ONLY_BACKEND) {
+  console.log(`=== backend probe (${ONLY_BACKEND}): ${MATRIX.map((tc) => `${tc.backend}→${tc.agentId}`).join(", ")} ===`);
 }
 for (const tc of MATRIX) {
   console.log(`[RUN] ${tc.display} (${tc.agentId})...`);
@@ -757,19 +768,19 @@ const { summary, closedCases } = await withSummaryPublishLock(summaryPath, publi
 console.log("Drill transcripts (runs/reliability/): publish path never deletes — unreferenced transcripts are pruned only by the explicit maintenance step:");
 console.log("  node scripts/wao-node.cjs scripts/reliability/prune-drill-transcripts.mjs [--max-age-days <n>] [--dry-run]");
 console.log(`\nSummary written to ${summaryPath}`);
-if (ONLY_AGENT) {
-  const laneCases = closedCases.filter((c) => (c.agentId ?? "") === ONLY_AGENT);
+if (ONLY_AGENT || ONLY_BACKEND) {
+  const targetAgentIds = new Set(MATRIX.map((tc) => tc.agentId));
+  const laneCases = closedCases.filter((c) => targetAgentIds.has(c.agentId ?? ""));
   const laneCounts = {};
   for (const c of laneCases) laneCounts[c.certification?.status ?? "unknown"] = (laneCounts[c.certification?.status ?? "unknown"] ?? 0) + 1;
   console.log(`Target lane counts: ${JSON.stringify(laneCounts)}`);
-// U1（2026-10-06 三方会审）：case 原始态之上补 worker 终态（例外条款裁决发生在
-// 聚合层——case: draft-only + worker: conditional 是常态组合，此前只打 case 态
-// 会误判；本行复用权威聚合结果，不在控制台重算）。
-const targetAgentIds = new Set(MATRIX.map((tc) => tc.agentId));
-for (const w of Object.values(summary.workers ?? {})) {
-  if (!targetAgentIds.has(w.agentId)) continue;
-  console.log(`  worker ${w.agentId} -> ${w.status} (${w.certificationScope ?? "-"})`);
-}
+  // U1（2026-10-06 三方会审）：case 原始态之上补 worker 终态（例外条款裁决发生在
+  // 聚合层——case: draft-only + worker: conditional 是常态组合，此前只打 case 态
+  // 会误判；本行复用权威聚合结果，不在控制台重算）。
+  for (const w of Object.values(summary.workers ?? {})) {
+    if (!targetAgentIds.has(w.agentId)) continue;
+    console.log(`  worker ${w.agentId} -> ${w.status} (${w.certificationScope ?? "-"})`);
+  }
   console.log(`[ambient] Certification counts (post-merge whole-ledger, 含其他 lane 旧 case): ${JSON.stringify(summary.counts)}`);
 } else {
   console.log(`Certification counts: ${JSON.stringify(summary.counts)}`);
