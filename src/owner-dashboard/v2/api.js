@@ -41,7 +41,7 @@
 
 export const API_PATHS = Object.freeze([
   "/api/overview", "/api/workers", "/api/attention", "/api/period", "/api/worker", "/api/artifact",
-  "/api/worker/activity", "/api/worker/event", "/api/worker/stream", "/api/quota", "/api/lan", "/api/policy",
+  "/api/worker/activity", "/api/worker/event", "/api/worker/stream", "/api/quota", "/api/lan", "/api/policy", "/api/update",
 ]);
 export const REQUEST_TIMEOUT_MS = 10_000;
 /** How long the stream may stay silent (no bytes at all) before it counts as a failed attempt. */
@@ -85,6 +85,7 @@ const QUERY_SHAPES = Object.freeze({
   // 二维码批：本机的局域网连接事实（地址/候选网卡/口令/一枚新的一次性票据）——无 query 键。
   "/api/lan": {},
   "/api/policy": {},
+  "/api/update": {},
   "/api/workers": { project: { re: SLUG_RE, required: false } },
   "/api/attention": { project: { re: SLUG_RE, required: false } },
   "/api/worker": { runId: { re: RUN_ID_RE, required: true } },
@@ -369,6 +370,23 @@ async function policyWrite(method, path, payload) {
 
 export const previewPolicy = (payload) => policyWrite("POST", "/api/policy/preview", payload);
 export const savePolicy = (payload) => policyWrite("PUT", "/api/policy", payload);
+
+export const getUpdate = () => request("/api/update");
+
+export async function checkUpdate() {
+  const got = await call("POST", "/api/update", "application/json", null, timedSignal(null, REQUEST_TIMEOUT_MS), true);
+  if (got.ok) {
+    try {
+      return { ok: true, body: await got.response.json() };
+    } catch {
+      return { ok: false, reason: "server" };
+    }
+  }
+  if (["unauthorized", "notFound", "network"].includes(got.reason)) return { ok: false, reason: got.reason };
+  if (got.status === 403) return { ok: false, reason: "forbidden" };
+  if (got.status === 503) return { ok: false, reason: "unavailable" };
+  return { ok: false, reason: "server" };
+}
 
 /**
  * GET one delivered image (the /api/artifact route only) as a Blob. Only png / jpeg / webp come back as

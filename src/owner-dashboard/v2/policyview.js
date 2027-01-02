@@ -17,7 +17,8 @@ const write = (vm, fk) => ({ "data-write": "true", "data-fk": fk, disabled: !edi
 const purposeName = (lang, purpose, short = false) => t(lang, `policy.purpose.${purpose}${short ? ".short" : ""}`);
 let imeComposing = false;
 
-function policyTopRow(vm, lang, actions, menuOpen, dirty) {
+function policyTopRow(vm, lang, actions, menuOpen, dirty, update) {
+  const hasUpdate = update?.status === "update_available" && typeof update.latestVersion === "string" && /^\d+\.\d+\.\d+$/.test(update.latestVersion);
   return h("div", { class: "top policy-top" },
     h("button", {
       type: "button", class: "btn policy-back", "data-fk": "policy:back", text: t(lang, "policy.back"),
@@ -31,17 +32,22 @@ function policyTopRow(vm, lang, actions, menuOpen, dirty) {
       on: { click: () => actions.savePolicy() }, text: t(lang, vm.saving === true ? "policy.saving" : dirty ? "policy.saveDirty" : "policy.save"),
     }) : null,
     h("button", {
-      type: "button", class: "icon-btn menu-btn", "aria-label": t(lang, "top.menu"), "aria-expanded": menuOpen ? "true" : "false",
+      type: "button", class: hasUpdate ? "icon-btn menu-btn has-update" : "icon-btn menu-btn",
+      "aria-label": hasUpdate ? t(lang, "upd.menuAvailable", { name: `v${update.latestVersion}` }) : t(lang, "top.menu"),
+      "aria-expanded": menuOpen ? "true" : "false",
       "data-fk": "menu", on: { click: () => actions.toggleMenu(!menuOpen) }, text: "⋯",
     }));
 }
 
-export function renderPolicyTopbar(root, vm, lang, actions, theme = "dark", menuOpen = false) {
+export function renderPolicyTopbar(root, vm, lang, actions, theme = "dark", menuOpen = false, update = null) {
   const dirty = vm.dirty === true;
   const open = menuOpen === true;
-  return mount(root, JSON.stringify(["policy-top", lang, open, open ? theme : null, dirty, writableOf(vm), vm.saving === true, vm.status]), () => [
-    policyTopRow(vm, lang, actions, open, dirty),
-    open ? overflowMenuNode(lang, actions, theme, { showPolicy: false, extraClass: "policy-menu" }) : null,
+  const updateKey = update
+    ? [update.currentVersion, update.status, update.latestVersion, open ? update.busy : null, open ? update.canCheck : null, open ? update.copy : null]
+    : null;
+  return mount(root, JSON.stringify(["policy-top", lang, open, open ? theme : null, dirty, writableOf(vm), vm.saving === true, vm.status, updateKey]), () => [
+    policyTopRow(vm, lang, actions, open, dirty, update),
+    open ? overflowMenuNode(lang, actions, theme, { showPolicy: false, extraClass: "policy-menu", update }) : null,
   ]);
 }
 

@@ -45,13 +45,13 @@ import {
 import { LANG_STORAGE_KEY, THEME_STORAGE_KEY, formatDurationClock, isLang, isTheme, resolveLang, resolveTheme, t } from "./i18n.js";
 import { readStored, writeStored } from "./store.js";
 import {
-  activityPath, artifactPath, eventPath, getPolicy, lanPath, periodPath, postAuth, previewPolicy, quotaPath, readStream, request, requestImage, savePolicy, streamPath, workerPath,
+  activityPath, artifactPath, checkUpdate, eventPath, getPolicy, getUpdate, lanPath, periodPath, postAuth, previewPolicy, quotaPath, readStream, request, requestImage, savePolicy, streamPath, workerPath,
 } from "./api.js";
 import { activeTab, buildSidebar, createDetailFeed, imagesWanted } from "./detail.js";
 import { activityRef, buildActivityView, createActivityFeed } from "./activity.js";
 import { createImageStore } from "./artifacts.js";
 import { buildPeriod, closesSidebar, evidenceSeqFor, mapPage, neighborRun, nowPage, parseQuota, sidebarKeyAction, workersPage } from "./workers.js";
-import { addContentIn, askQuote, focusCard, openFailuresQuote, placeThumbs, renderLockScreen, renderMain, renderQrModal, renderTabbar, renderTopbar, selectRefText, thinThumb } from "./views.js";
+import { addContentIn, askQuote, buildUpgradePrompt, focusCard, openFailuresQuote, placeThumbs, renderLockScreen, renderMain, renderQrModal, renderTabbar, renderTopbar, selectRefText, thinThumb } from "./views.js";
 import { focusDropdown, renderWorkersPage } from "./workersview.js";
 import { followZone, keepTabBarPlace, renderSidebar } from "./sidebarview.js";
 import {
@@ -84,6 +84,15 @@ const freshSui = () => ({ tab: null, filesOpen: false, imageOpen: null, briefOpe
 /** The LAN side's own state（二维码批 + 访问与扫码批）：解锁页 + 扫码弹窗 + 一键复制的反馈。
  *  locked 时轮询与活动流都停。localUrl 是本机地址的兜底拼法（/api/lan 没给端口时用页面来源）。 */
 const freshLan = (localUrl = null) => ({ available: false, open: false, busy: false, error: false, data: null, selectedIp: null, copy: null, localUrl, netMenu: false });
+const freshUpdate = () => ({ currentVersion: null, status: "idle", latestVersion: null, releaseUrl: null, checkedAt: null, canCheck: false, busy: false, copy: null });
+const updateFactsOf = (body) => ({
+  currentVersion: typeof body.currentVersion === "string" ? body.currentVersion : null,
+  status: body.status === "idle" || body.status === "up_to_date" || body.status === "update_available" || body.status === "unknown" ? body.status : "idle",
+  latestVersion: typeof body.latestVersion === "string" ? body.latestVersion : null,
+  releaseUrl: typeof body.releaseUrl === "string" ? body.releaseUrl : null,
+  checkedAt: typeof body.checkedAt === "string" ? body.checkedAt : null,
+  canCheck: body.canCheck === true,
+});
 const freshPolicy = () => ({
   open: false, loading: false, body: null, draft: null, baseline: null, selected: "worker", preview: null,
   errors: [], dirty: false,
@@ -276,11 +285,8 @@ async function boot() {
     // leaves it null forever) and whether a read is in flight. Its failure never touches the freshness
     // judgement: the quota cells draw from the last body, everything else draws as usual.
     quota: { body: null, refreshing: false },
-    // The History usage card's answers, per window: the days the fragment names -> the /api/period
-    // body that named it (kept only while the body parses into a card). A window without an answer
-    // yet draws dashes, never another window's numbers; a route the server does not have leaves the
-    // card undrawn, and its failures stay out of the freshness judgement like the quota's.
     period: { bodies: {} },
+    update: freshUpdate(),
   };
 
   // ----- the open run: its detail, the images of its Deliverable, and the Activity stream -----
@@ -360,6 +366,7 @@ async function boot() {
       state.sui = { ...state.sui, copy: state.sui.copy === "ok" ? null : state.sui.copy, eventCopy: state.sui.eventCopy?.result === "ok" ? null : state.sui.eventCopy };
       // 访问与扫码批：弹窗的复制反馈（含失败词）到点一起收——失败的兜底是值文本仍被选中。
       state.lan = { ...state.lan, copy: null };
+      state.update = { ...state.update, copy: state.update.copy === "ok" ? null : state.update.copy };
       render();
     }, COPIED_MS);
   }
@@ -483,7 +490,7 @@ async function boot() {
       document.documentElement.setAttribute("data-detail", "closed");
       state.activityShowing = false;
       activity.setVisible(false);
-      renderPolicyTopbar(topbarEl, state.policy, state.lang, actions, state.theme, state.menu);
+      renderPolicyTopbar(topbarEl, state.policy, state.lang, actions, state.theme, state.menu, state.update);
       renderPolicyView(mainEl, state.policy, state.lang, actions);
       placeThumbs();
       renderLockScreen(lockHostEl, state.lang, state.auth, actions);
@@ -494,7 +501,7 @@ async function boot() {
     }
     const nowMs = Date.now();
     const topbar = buildTopbar(state.net, state.ps.page, nowMs);
-    renderTopbar(topbarEl, topbar, state.lang, actions, state.theme, state.menu, { lanAvailable: state.lan.available === true });
+    renderTopbar(topbarEl, topbar, state.lang, actions, state.theme, state.menu, { lanAvailable: state.lan.available === true, update: state.update });
     if (tabbarEl !== null) renderTabbar(tabbarEl, state.ps.page, state.lang, actions);
     const body = buildMain({ net: state.net, page: state.ps.page, project: state.ps.project, visit, nowMs });
     const loadingNow = body.page === "message" && body.kind === "loading";
@@ -881,7 +888,36 @@ async function boot() {
     },
     toggleMenu(open) {
       state.menu = open === true;
+      if (state.menu && state.update.currentVersion === null && !lockedNow()) void loadUpdate();
       render();
+    },
+    async checkForUpdate() {
+      if (state.update.busy === true || state.update.canCheck !== true) return;
+      state.update = { ...state.update, busy: true, copy: null };
+      render();
+      const res = await checkUpdate().catch(() => ({ ok: false }));
+      const body = res.ok === true && res.body !== null && typeof res.body === "object" ? res.body : null;
+      state.update = body !== null
+        ? { ...state.update, ...updateFactsOf(body), busy: false, copy: null }
+        : { ...state.update, status: "unknown", latestVersion: null, busy: false, copy: null };
+      render();
+    },
+    async copyUpgradePrompt() {
+      const text = buildUpgradePrompt(state.lang, state.update.currentVersion, state.update.latestVersion);
+      if (!text) return;
+      const clipboard = typeof navigator === "undefined" ? null : navigator?.clipboard ?? null;
+      let result = "fail";
+      try {
+        if (clipboard === null || typeof clipboard.writeText !== "function") throw new Error("no clipboard");
+        await clipboard.writeText(text);
+        result = "ok";
+      } catch {
+        result = legacyCopy(text) ? "ok" : "fail";
+      }
+      state.update = { ...state.update, copy: result };
+      render();
+      copiedForAWhile();
+      if (result !== "ok") selectRefText(topbarEl, "update:prompt");
     },
     openPolicy() {
       void loadPolicy();
@@ -1351,6 +1387,14 @@ async function boot() {
     },
   };
 
+  async function loadUpdate() {
+    const result = await getUpdate().catch(() => ({ ok: false }));
+    const body = result.ok === true && result.body !== null && typeof result.body === "object" ? result.body : null;
+    if (body === null) return;
+    state.update = { ...state.update, ...updateFactsOf(body) };
+    render();
+  }
+
   /**
    * 二维码批：/api/lan 读一次（仅本机成功）；局域网双开时记下连接事实（候选带网卡名）
    * 与选中的候选地址（保持当前选择，不在候选里就落到主地址 / 第一个候选），失败只标记
@@ -1590,6 +1634,10 @@ async function boot() {
     if (body === null || state.lan.available === true) return;
     state.lan = { ...state.lan, available: true, data: state.lan.data ?? lanFactsOf(body) };
     render();
+  })();
+  void (async () => {
+    if (lockedNow()) return;
+    await loadUpdate();
   })();
 
   // The dials recount once a minute (Owner 240e: no seconds on screen, so no per-second redraw); the interval

@@ -387,12 +387,111 @@ function walkOverflowMenu(event) {
   items[next]?.focus?.();
 }
 
+const SEMVER_BARE_RE = /^\d+\.\d+\.\d+$/;
+
+/**
+ * 拼装发给主控（Lead Agent）的安全升级提示词：零本机路径、零远端文本、不写死第二份升级步骤
+ * （遵循目标版本 AGENT_ONBOARDING.md「升级与回滚」），并写明硬停条件与禁止代跑 dashboard restart。
+ */
+export function buildUpgradePrompt(lang, currentVersion, latestVersion) {
+  if (!SEMVER_BARE_RE.test(String(latestVersion ?? ""))) return "";
+  const target = `v${latestVersion}`;
+  const current = SEMVER_BARE_RE.test(String(currentVersion ?? "")) ? `v${currentVersion}` : null;
+  if (lang === "zh") {
+    return [
+      `请帮我将本机的 Agent Union${current ? ` 从 ${current}` : ""} 升级到 ${target}。`,
+      `1. 先根据你当前绑定的 MCP/CLI 配置定位唯一的物理 Agent Union 仓库目录，记录当前 commit 以便回滚，并检查 git status、origin 远端地址（确认是官方仓库）以及是否有活跃中的 WAO run 或进程。`,
+      `2. 硬停条件：如果存在活跃 run/进程、未提交的本地改动、非 git 安装（压缩包）、非官方 fork 仓库、或找不到目标 tag ${target}，请立刻停下并询问我，不要自动 stash / discard / commit / 杀进程。`,
+      `3. 严禁运行 git clean -x、git reset --hard 或删除目录重克隆（runs/ 与 config/agents.json 都在忽略目录中，必须保留）。`,
+      `4. 严格按目标版本 ${target} 的 AGENT_ONBOARDING.md「升级与回滚」执行（分支检出用 git pull --ff-only，tag 检出用 git fetch --tags && git checkout ${target}；接着做注册表迁移预览/应用、npm ci、npm run cli -- registry validate 与 npm run cli -- wao doctor），并向我汇报升级须知中的行为变化。`,
+      `5. 代码切换完成后，本会话内不要再调用任何 Agent Union MCP 工具（避免新旧代码混载），也不要代跑 dashboard restart（避免暴露局域网口令或改变原 --local-only/--lan-host 模式）；请提醒我自己在终端按原模式重启看板并重启 MCP 宿主。`,
+    ].join("\n");
+  }
+  return [
+    `Please upgrade my local Agent Union installation${current ? ` from ${current}` : ""} to ${target}.`,
+    `1. Locate the single physical Agent Union checkout from your bound MCP/CLI configuration, record the current commit SHA for rollback, and check git status, the origin remote URL (must be the official repo), and whether any WAO runs or processes are active.`,
+    `2. Hard stops: if there are active runs/processes, uncommitted changes, a non-git (tarball) install, a non-official fork remote, or tag ${target} is missing, stop and ask me first — never auto-stash, discard, commit, or kill processes.`,
+    `3. Never run git clean -x, git reset --hard, or delete and re-clone the directory (runs/ and config/agents.json are gitignored local data and must stay intact).`,
+    `4. Follow "Upgrade and rollback" (升级与回滚) in ${target}'s AGENT_ONBOARDING.md (branch checkout: git pull --ff-only; tag checkout: git fetch --tags && git checkout ${target}; then registry migration preview/apply, npm ci, npm run cli -- registry validate, and npm run cli -- wao doctor) and summarize any upgrade notes for me.`,
+    `5. After switching the code on disk, do NOT call any further Agent Union MCP tools in this session (prevents mixed old/new code) and do NOT run dashboard restart (preserves --local-only/--lan-host and keeps LAN passcodes out of model context). Remind me to restart the dashboard in my own terminal and restart my MCP host(s).`,
+  ].join("\n");
+}
+
+function safeReleaseHref(update) {
+  if (typeof update?.releaseUrl !== "string") return null;
+  try {
+    const parsed = new URL(update.releaseUrl);
+    if (parsed.protocol === "https:" && parsed.hostname === "github.com" && parsed.pathname.startsWith("/DrDexter6000/agent-union/releases")) {
+      return parsed.href;
+    }
+  } catch { /* ignore */ }
+  return null;
+}
+
+function menuUpdateNode(lang, actions, update) {
+  if (!update || typeof update.currentVersion !== "string" || !SEMVER_BARE_RE.test(update.currentVersion)) return null;
+  const currentLabel = `v${update.currentVersion}`;
+  const hasNew = update.status === "update_available" && typeof update.latestVersion === "string" && SEMVER_BARE_RE.test(update.latestVersion);
+  const latestLabel = hasNew ? `v${update.latestVersion}` : null;
+  const busy = update.busy === true;
+  const canCheck = update.canCheck === true && typeof actions.checkForUpdate === "function";
+  const href = safeReleaseHref(update);
+  const copyState = update.copy === "ok" || update.copy === "fail" ? update.copy : null;
+  const promptText = hasNew && copyState === "fail" ? buildUpgradePrompt(lang, update.currentVersion, update.latestVersion) : null;
+  return h("div", { class: "menu-ver" },
+    h("div", { class: "menu-ver-row" },
+      h("span", { class: "menu-ver-cur", text: currentLabel }),
+      canCheck
+        ? h("button", {
+          type: "button",
+          class: "menu-ver-btn",
+          "data-fk": "update:check",
+          disabled: busy,
+          title: t(lang, "upd.checkTitle"),
+          on: { click: () => actions.checkForUpdate() },
+          text: t(lang, busy ? "upd.checking" : "upd.check"),
+        })
+        : null,
+    ),
+    !busy && update.status === "up_to_date"
+      ? h("div", { class: "menu-ver-status", text: t(lang, "upd.upToDate") })
+      : null,
+    !busy && update.status === "unknown"
+      ? h("div", { class: "menu-ver-status menu-ver-fail" },
+        h("span", { text: t(lang, "upd.failed") }),
+        href ? h("a", { class: "menu-ver-link", href, target: "_blank", rel: "noopener noreferrer", text: `${t(lang, "upd.releases")} ↗` }) : null,
+      )
+      : null,
+    !busy && hasNew
+      ? h("div", { class: "menu-ver-avail" },
+        h("div", { class: "menu-ver-avail-row" },
+          h("span", { class: "menu-ver-new", text: t(lang, "upd.available", { name: latestLabel }) }),
+          href ? h("a", { class: "menu-ver-link", href, target: "_blank", rel: "noopener noreferrer", text: `${t(lang, "upd.notes")} ↗` }) : null,
+        ),
+        typeof actions.copyUpgradePrompt === "function"
+          ? h("button", {
+            type: "button",
+            class: "menu-ver-copy",
+            "data-fk": "update:copy",
+            on: { click: () => actions.copyUpgradePrompt() },
+            text: t(lang, copyState === "ok" ? "upd.copied" : copyState === "fail" ? "upd.copyFail" : "upd.copy"),
+          })
+          : null,
+        promptText
+          ? h("pre", { class: "menu-ver-fallback", "data-ref": "update:prompt", text: promptText })
+          : null,
+      )
+      : null,
+  );
+}
+
 /**
  * 顶栏右上角 ⋯ 菜单（主看板与派工设定页共用唯一组件）：
- * 零文字标题，全部为显性带框可点击控件——导航行（可选，带图标与 ›）+ 分割线 + 两组等宽双态分段框（#060 滑块）。
+ * 零文字标题，全部为显性带框可点击控件——导航行（可选，带图标与 ›）+ 分割线 + 两组等宽双态分段框（#060 滑块）+ 版本与手动检查更新区。
  */
-export function overflowMenuNode(lang, actions, theme, { showPolicy = true, extraClass = "" } = {}) {
+export function overflowMenuNode(lang, actions, theme, { showPolicy = true, extraClass = "", update = null } = {}) {
   const hasPolicy = showPolicy === true && typeof actions.openPolicy === "function";
+  const updateBlock = menuUpdateNode(lang, actions, update);
   return h(
     "div",
     {
@@ -423,6 +522,8 @@ export function overflowMenuNode(lang, actions, theme, { showPolicy = true, extr
       themeChoiceButton("dark", theme, lang, actions),
       themeChoiceButton("light", theme, lang, actions),
     ),
+    updateBlock ? h("hr", { class: "menu-sep", "aria-hidden": "true" }) : null,
+    updateBlock,
   );
 }
 
@@ -456,6 +557,8 @@ function accessButtonNode(lang, actions) {
 }
 
 function topRowNode(vm, lang, actions, menuOpen, extra) {
+  const update = extra?.update ?? null;
+  const hasUpdate = update?.status === "update_available" && typeof update.latestVersion === "string" && SEMVER_BARE_RE.test(update.latestVersion);
   return h(
     "div",
     { class: "top" },
@@ -465,8 +568,8 @@ function topRowNode(vm, lang, actions, menuOpen, extra) {
     extra?.lanAvailable === true ? accessButtonNode(lang, actions) : null,
     h("button", {
       type: "button",
-      class: "icon-btn menu-btn",
-      "aria-label": t(lang, "top.menu"),
+      class: hasUpdate ? "icon-btn menu-btn has-update" : "icon-btn menu-btn",
+      "aria-label": hasUpdate ? t(lang, "upd.menuAvailable", { name: `v${update.latestVersion}` }) : t(lang, "top.menu"),
       "aria-expanded": menuOpen === true ? "true" : "false",
       "data-fk": "menu",
       on: { click: () => actions.toggleMenu(!(menuOpen === true)) },
@@ -478,9 +581,13 @@ function topRowNode(vm, lang, actions, menuOpen, extra) {
 /** Draw the thin top bar; mount() patches the open ⋯ menu in place so #060 sliders glide smoothly. */
 export function renderTopbar(root, vm, lang, actions, theme = "dark", menuOpen = false, extra = null) {
   const open = menuOpen === true;
-  return mount(root, JSON.stringify(["topbar", vm, lang, open, open ? theme : null, extra?.lanAvailable === true]), () => [
+  const update = extra?.update ?? null;
+  const updateKey = update
+    ? [update.currentVersion, update.status, update.latestVersion, open ? update.busy : null, open ? update.canCheck : null, open ? update.copy : null]
+    : null;
+  return mount(root, JSON.stringify(["topbar", vm, lang, open, open ? theme : null, extra?.lanAvailable === true, updateKey]), () => [
     topRowNode(vm, lang, actions, open, extra),
-    open ? overflowMenuNode(lang, actions, theme, { showPolicy: true }) : null,
+    open ? overflowMenuNode(lang, actions, theme, { showPolicy: true, update }) : null,
   ]);
 }
 

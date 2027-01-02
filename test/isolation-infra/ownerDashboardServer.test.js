@@ -32,6 +32,7 @@ import { Readable } from "node:stream";
 import { createOwnerDashboardServer } from "../../src/ownerDashboardServer.js";
 import { defaultControlIo } from "../../src/application/dashboardControl.js";
 import { EMPTY_DASHBOARD_POLICY, POLICY_BODY_MAX_BYTES } from "../../src/application/dashboardPolicy.js";
+import { EMPTY_DASHBOARD_UPDATE } from "../../src/application/dashboardUpdate.js";
 
 const PORT = 18090;
 const HOST = `127.0.0.1:${PORT}`;
@@ -58,7 +59,7 @@ function drive(handler, { method = "GET", url = "/", headers = {}, body } = {}) 
 const jsonOf = (r) => JSON.parse(r.body);
 
 // Build a server with deterministic config. No credential exists (batch 272).
-function makeServer({ host, port, randomBytesFn, createReadModelFn, policyService } = {}) {
+function makeServer({ host, port, randomBytesFn, createReadModelFn, policyService, updateService } = {}) {
   return createOwnerDashboardServer({
     runDir: "/server/owned/runs",
     env: {},
@@ -67,6 +68,7 @@ function makeServer({ host, port, randomBytesFn, createReadModelFn, policyServic
     ...(randomBytesFn !== undefined ? { randomBytesFn } : {}),
     ...(createReadModelFn !== undefined ? { createReadModelFn } : {}),
     ...(policyService !== undefined ? { policyService } : {}),
+    ...(updateService !== undefined ? { updateService } : {}),
     nowFn: () => 1_000_000,
   });
 }
@@ -103,7 +105,7 @@ test("HOST GUARD (272): a wrong Host is 401 on EVERY route", async () => {
     "/api/overview", "/api/workers", "/api/attention", "/api/worker?runId=run_1",
     "/api/artifact?runId=run_1&commit=" + "c".repeat(40) + "&fileIndex=0",
     "/api/worker/activity?runId=run_1", "/api/worker/event?runId=run_1&seq=1&part=output",
-    "/api/worker/stream?runId=run_1", "/api/policy", "/api/policy/preview",
+    "/api/worker/stream?runId=run_1", "/api/policy", "/api/policy/preview", "/api/update",
     "/api/session", "/v2/", "/v2/app.js", "/health", "/", "/unknown",
   ];
   for (const url of routes) {
@@ -137,7 +139,7 @@ test("FETCH METADATA (272): a data route accepts only same-origin (or NO Sec-Fet
     "/api/overview", "/api/workers", "/api/attention", "/api/worker?runId=run_1",
     "/api/artifact?runId=run_1&commit=" + "c".repeat(40) + "&fileIndex=0",
     "/api/worker/activity?runId=run_1", "/api/worker/event?runId=run_1&seq=1&part=output",
-    "/api/worker/stream?runId=run_1", "/api/policy", "/api/policy/preview",
+    "/api/worker/stream?runId=run_1", "/api/policy", "/api/policy/preview", "/api/update",
   ];
   // Bad parameters and odd spellings that collapse onto a data path meet the guard first as well.
   const collapsed = ["/x/../api/overview", "//x/api/overview", "/api\\overview", "http://attacker.example/api/overview"];
@@ -584,6 +586,7 @@ test("ownerDashboardServer.js imports exactly the pinned set (node builtins + ap
   assert.deepEqual(sources, [
     "./application/dashboardLanAuth.js", // LAN: the in-memory passcode/ticket/session store
     "./application/dashboardPolicy.js", // dispatch policy DTO and request body limit
+    "./application/dashboardUpdate.js", // manual GitHub release check DTO (in-memory only)
     "./application/openFailures.js", // 270: the one unresolved-failure list (overview counts + History filter)
     "./application/ownerArtifact.js", // 141a: Git object reads (numstat, image bytes) for /api/worker + /api/artifact
     "./application/ownerAttention.js", // 140c: the attention derivation
@@ -699,4 +702,42 @@ test("a stalled policy request returns a bounded 400 and closes the connection",
   t.mock.timers.tick(5000);
   const result = await pending;
   assert.deepEqual([result.status, result.headers.connection, jsonOf(result)], [400, "close", { error: "bad_request" }]);
+});
+
+test("updateService config is fail-closed and /api/update enforces GET/POST, query, and loopback Origin gates", async () => {
+  const read = () => ({});
+  const check = async () => ({});
+  for (const updateService of [null, [], 1, {}, { read }, { check }, { read, check: "no" }]) {
+    assert.throws(() => createOwnerDashboardServer({ runDir: "/x", updateService }), /invalid updateService/);
+  }
+  const empty = await drive(makeServer().handler, { url: "/api/update" });
+  assert.equal(empty.status, 200);
+  assert.deepEqual(jsonOf(empty), EMPTY_DASHBOARD_UPDATE);
+  const noServicePost = await drive(makeServer().handler, { method: "POST", url: "/api/update" });
+  assert.equal(noServicePost.status, 503);
+
+  const checks = [];
+  const { handler } = makeServer({
+    updateService: {
+      read: ({ canCheck }) => ({ currentVersion: "0.21.0", status: "idle", latestVersion: null, releaseUrl: "https://github.com/DrDexter6000/agent-union/releases", checkedAt: null, canCheck }),
+      check: async () => { checks.push(1); return { currentVersion: "0.21.0", status: "update_available", latestVersion: "0.22.0", releaseUrl: "https://github.com/DrDexter6000/agent-union/releases/tag/v0.22.0", checkedAt: "2027-01-02T00:00:00.000Z", canCheck: true }; },
+    },
+  });
+  const got = await drive(handler, { url: "/api/update" });
+  assert.equal(got.status, 200);
+  assert.equal(jsonOf(got).canCheck, true);
+  assert.equal(checks.length, 0, "GET never triggers an outbound check");
+
+  const put = await drive(handler, { method: "PUT", url: "/api/update" });
+  assert.deepEqual([put.status, put.headers.allow], [405, "GET, POST"]);
+  const withQuery = await drive(handler, { method: "POST", url: "/api/update?x=1" });
+  assert.equal(withQuery.status, 400);
+  for (const origin of ["null", "https://" + HOST, "http://localhost:" + PORT]) {
+    const badOrigin = await drive(handler, { method: "POST", url: "/api/update", headers: { origin } });
+    assert.equal(badOrigin.status, 403, `reject origin ${origin}`);
+  }
+  const okPost = await drive(handler, { method: "POST", url: "/api/update", headers: { origin: "http://" + HOST } });
+  assert.equal(okPost.status, 200);
+  assert.equal(jsonOf(okPost).latestVersion, "0.22.0");
+  assert.equal(checks.length, 1);
 });

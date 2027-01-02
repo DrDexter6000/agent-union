@@ -120,7 +120,7 @@ npm link           # 可选，每台机器一次：同时暴露全局 `au` 与 `
   ```
   （checkout 后重跑 `install.ps1` 也行：它跳过 pull，照样查进程、迁移注册表、`npm ci` + doctor。）
 - **回滚**：`git checkout <上一个 tag 或提交>`（目标不在本地就先 `git fetch --tags`），之后同样 `npm ci` 再 doctor——依赖随版本变，`node_modules/` 虽不入库也要重装。
-- **升级或回滚之后重启已打开的 MCP 宿主和看板（`npm run cli -- dashboard restart`）**：MCP 服务进程只在启动时加载代码（见 `docs/usage/host.md`），只换检出不会改变已在运行的服务。
+- **升级或回滚之后由用户在终端自行重启已打开的 MCP 宿主和看板**：MCP 服务进程只在启动时加载代码（见 `docs/usage/host.md`），只换检出不会改变已在运行的服务；若本次升级由正在运行 AU MCP 服务的 Lead 会话代办，换完代码后本会话不要再调用 AU MCP 工具（避免新旧模块混载），留待用户重启宿主。重启看板前先跑 `npm run cli -- dashboard status` 确认原监听模式——原为仅本机的实例必须带 `--local-only`（`npm run cli -- dashboard restart --local-only`），原带显式 `--lan-host` 的照原参数保留；看板重启应由用户在自己终端执行，不要让云端模型会话代跑（重启输出含局域网口令）。
 - **从 v0.17.x 及以前升级，先抄出派活规矩**：私有注册表里的 `ownerRules` 与 `lanePolicy` 的成本档、评分已退役（读到不报错、不生效，`registry validate` 各提示一行），派活规矩改写成 `routes`；不写 `routes` 时 `wao lanes` 没有派工路线、派发也不核对。从 v0.16.0 及以前升级的，另外把写在 `config/lanes.json` 的 `dispatchHold` 搬进 `config/agents.json`（不会自动搬）。写法见 `docs/usage/lanes.md`「Owner 的个人设定」。
 - **升级换了车道表里的型号、effort 或默认接线，不用改私有注册表**：这些只写在 `config/lanes.json`。旧格式注册表由升级时的自动迁移转换（见 `docs/usage/lanes.md`「旧格式迁移」）；迁移把原文件逐字节备份成同目录的 `agents.json.bak-<时间>`。回滚到注册表改成只放本机差异之前的版本时，先停掉 WAO 进程，再用这份备份换回 `config/agents.json`——旧代码读不了新格式。升级后跑过可靠性测试的，认证台账 `runs/reliability-summary.json` 的 caseId 也换了形状：升级前自己备份一份，回滚时一并换回。有意自己改车道，按 `docs/certification-runbook.md` 的「改一条车道」改。
 - **数据目录不受 checkout 影响**：`runs/`（transcript）与 `config/agents.json`（你的私人 registry）都在 `.gitignore` 里，pull / checkout 不碰它们；`.wao/` 同样被忽略。只有 `-Uninstall` 才动它们（默认先备份到同级 `<Dest>-backup-<时间戳>` 再删仓）。

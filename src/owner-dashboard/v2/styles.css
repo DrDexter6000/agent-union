@@ -406,6 +406,102 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 }
 .menu-seg-btn:focus-visible { z-index: 3; }
 
+.menu-btn.has-update { position: relative; }
+.menu-btn.has-update::after {
+  content: "";
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 6px;
+  height: 6px;
+  background: var(--accent);
+}
+
+.menu-ver {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 2px 2px 0;
+  font: 500 12px/16px var(--font);
+  color: var(--mute);
+}
+.menu-ver-row, .menu-ver-avail-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.menu-ver-cur {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--mute);
+}
+.menu-ver-btn {
+  padding: 2px 8px;
+  min-height: 24px;
+  border: 1px solid var(--line2);
+  background: var(--bg);
+  color: var(--fg);
+  font: 500 11.5px/16px var(--font);
+  cursor: pointer;
+}
+.menu-ver-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.menu-ver-btn:disabled { opacity: 0.6; cursor: default; }
+.menu-ver-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--mute);
+}
+.menu-ver-fail { color: var(--warn); }
+.menu-ver-avail {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--accent);
+  background: var(--accent-soft);
+}
+.menu-ver-new {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+}
+.menu-ver-link {
+  font-size: 11.5px;
+  color: var(--fg);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.menu-ver-link:hover { color: var(--accent); }
+.menu-ver-copy {
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 8px;
+  border: 1px solid var(--accent);
+  background: var(--bg);
+  color: var(--fg);
+  font: 600 12px/16px var(--font);
+  cursor: pointer;
+}
+.menu-ver-copy:hover { background: var(--accent); color: var(--bg); }
+.menu-ver-fallback {
+  margin: 0;
+  padding: 6px;
+  max-height: 120px;
+  overflow: auto;
+  border: 1px solid var(--line2);
+  background: var(--bg);
+  color: var(--fg);
+  font: 400 11px/15px var(--mono);
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: all;
+}
+
 /* ===== the columns ===== */
 
 .page { padding-bottom: calc(var(--tabbar-h) + 32px); }

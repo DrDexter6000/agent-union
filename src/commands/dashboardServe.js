@@ -44,6 +44,7 @@ import { parseOptions } from "./shared.js";
 import { createOwnerDashboardServer } from "../ownerDashboardServer.js";
 import { createQuotaBoard } from "../application/quotaBoard.js";
 import { createDashboardPolicy } from "../application/dashboardPolicy.js";
+import { createDashboardUpdateService } from "../application/dashboardUpdate.js";
 // LAN 批：局域网选址（shared 平台层注入读数；serve 进程在本机跑，读真实网卡表）。
 import { selectLanAddresses, isValidLanIpv4 } from "../platform/lanAddress.js";
 import {
@@ -252,6 +253,7 @@ export async function dashboardServeCommand(args, config, injections = {}) {
       runDir, port,
       lan,
       host: bindHost,
+      updateService: createDashboardUpdateService({ fetchFn: globalThis.fetch }),
       ...(lan && typeof lanHostArg === "string" ? { lanHost: lanHostArg } : {}),
       ...(typeof config?.registry === "string" && config.registry.length > 0
         ? {

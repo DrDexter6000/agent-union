@@ -23,6 +23,7 @@
       "application/routeCheck.test.js",
       "application/quotaBoard.test.js",
       "application/dashboardPolicy.test.js",
+      "application/dashboardUpdate.test.js",
       "application/laneProfile.test.js",
       "application/lanePeak.test.js",
       "registry-roles/laneReadSurfaceGuard.test.js",

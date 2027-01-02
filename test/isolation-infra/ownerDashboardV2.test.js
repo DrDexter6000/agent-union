@@ -513,7 +513,7 @@ test("P9 request(): closed route set, no credential on the wire, outcomes withou
     await assert.rejects(() => api.request(path), /not one of the dashboard routes/, path);
   }
   assert.equal(calls.length, before, "a refused path never reaches the network");
-  assert.deepEqual([...api.API_PATHS], ["/api/overview", "/api/workers", "/api/attention", "/api/period", "/api/worker", "/api/artifact", "/api/worker/activity", "/api/worker/event", "/api/worker/stream", "/api/quota", "/api/lan", "/api/policy"]);
+  assert.deepEqual([...api.API_PATHS], ["/api/overview", "/api/workers", "/api/attention", "/api/period", "/api/worker", "/api/artifact", "/api/worker/activity", "/api/worker/event", "/api/worker/stream", "/api/quota", "/api/lan", "/api/policy", "/api/update"]);
   // 241: the retired exchange route is not even in the set.
   assert.equal(api.API_PATHS.includes("/api/session"), false, "the exchange route is gone");
   // Batch 143b: the two Activity routes are now part of the set and go through the same request function.
@@ -1751,7 +1751,7 @@ globalThis.document = fakeDocument;
 globalThis.window = fakeWindow;
 after(() => { delete globalThis.document; delete globalThis.window; });
 
-const { renderTopbar, renderTabbar, renderMain, selectRefText, focusCard, needQuote } = await import("../../src/owner-dashboard/v2/views.js");
+const { renderTopbar, renderTabbar, renderMain, selectRefText, focusCard, needQuote, buildUpgradePrompt } = await import("../../src/owner-dashboard/v2/views.js");
 const { renderWorkersPage } = await import("../../src/owner-dashboard/v2/workersview.js");
 
 const find = (root, pred) => { const out = []; root.walk((n) => { if (pred(n)) out.push(n); }); return out; };
@@ -2434,11 +2434,11 @@ const codeOf = (name) => sourceOf(name).replace(/\/\*[\s\S]*?\*\//g, "").replace
 test("G1 closed endpoint set: board reads plus policy GET, preview POST and loopback-only PUT", () => {
   const found = new Set();
   for (const [, text] of allJs()) for (const m of text.matchAll(/\/api\/([A-Za-z0-9_-]+)(\/[A-Za-z0-9_-]+)?/g)) found.add(m[1] + (m[2] ?? ""));
-  assert.deepEqual([...found].sort(), ["artifact", "attention", "auth", "lan", "overview", "period", "policy", "policy/preview", "quota", "worker", "worker/activity", "worker/event", "worker/stream", "workers"], "no other endpoint anywhere in the v2 code");
+  assert.deepEqual([...found].sort(), ["artifact", "attention", "auth", "lan", "overview", "period", "policy", "policy/preview", "quota", "update", "worker", "worker/activity", "worker/event", "worker/stream", "workers"], "no other endpoint anywhere in the v2 code");
   // No query string is spelled out in code: the only queries are the ones api.js builds for its own closed key sets.
   assert.ok(!/\/api\/[A-Za-z]+\?/.test(allJs().map(([name]) => codeOf(name)).join("\n")), "no query string literal on a data route");
   assert.doesNotMatch(readV2("index.html"), /\/api\//);
-  assert.deepEqual([...api.API_PATHS].sort(), ["/api/artifact", "/api/attention", "/api/lan", "/api/overview", "/api/period", "/api/policy", "/api/quota", "/api/worker", "/api/worker/activity", "/api/worker/event", "/api/worker/stream", "/api/workers"]);
+  assert.deepEqual([...api.API_PATHS].sort(), ["/api/artifact", "/api/attention", "/api/lan", "/api/overview", "/api/period", "/api/policy", "/api/quota", "/api/update", "/api/worker", "/api/worker/activity", "/api/worker/event", "/api/worker/stream", "/api/workers"]);
   // The pages ask for no route outside the set.
   for (const page of model.PAGES) for (const path of [...model.endpointsFor(page), ...model.endpointsFor(page, "shop-api")]) assert.ok(api.isDataPath(path), `${page}: ${path}`);
 });
@@ -2903,7 +2903,7 @@ test("G15 app.js keeps board controls read-only; policy preview/save writes exis
   assert.match(apiSource, /savePolicy = \(payload\) => policyWrite\("PUT", "\/api\/policy", payload\)/);
   for (const [name] of allJs()) {
     if (name === "api.js") continue;
-    assert.doesNotMatch(codeOf(name), /\/api\/(?:auth|policy)(?:\/preview)?/, `${name}: writes stay in api.js`);
+    assert.doesNotMatch(codeOf(name), /\/api\/(?:auth|policy|update)(?:\/preview)?/, `${name}: writes stay in api.js`);
   }
   // Polling every 5 seconds with one round at a time.
   assert.match(app, /POLL_MS/);
@@ -3306,6 +3306,46 @@ test("V15 surplus: the served surplus mark rides the judged window; the small qu
   assert.match(dark, /--surplus:\s*#[0-9a-f]{6}/i, "dark theme defines --surplus");
   assert.match(cssRule(".surplus"), /color:\s*var\(--surplus\)/, "the label takes its colour from the variable");
   assert.match(cssRule(".q-bar .spare"), /background:\s*var\(--surplus\)/, "the green surplus bar segment takes its colour from the same variable");
+});
+
+test("V16 manual update check menu, gold indicator, and safe upgrade prompt builder (en/zh)", () => {
+  // Pure prompt builder: strict semver only, zero local paths, follows AGENT_ONBOARDING, forbids auto dashboard restart.
+  assert.equal(buildUpgradePrompt("zh", "0.21.0", "0.22.0-rc.1"), "");
+  const zhPrompt = buildUpgradePrompt("zh", "0.21.0", "0.22.0");
+  const enPrompt = buildUpgradePrompt("en", "0.21.0", "0.22.0");
+  for (const text of [zhPrompt, enPrompt]) {
+    assert.match(text, /v0\.21\.0/);
+    assert.match(text, /v0\.22\.0/);
+    assert.match(text, /AGENT_ONBOARDING\.md/);
+    assert.match(text, /git clean -x/);
+    assert.match(text, /git reset --hard/);
+    assert.match(text, /dashboard restart/);
+    assert.doesNotMatch(text, /[A-Za-z]:\\|\/Users\/|\/home\//, "never leaks any local machine path");
+  }
+  // Overflow menu renders idle, failed (with Releases link), and update_available (with gold dot, release notes link, copy button + fallback).
+  const clicked = [];
+  const acts = { ...noopActions(), checkForUpdate: () => clicked.push("check"), copyUpgradePrompt: () => clicked.push("copy") };
+  const top = region();
+  const vm = { page: "now", freshness: { kind: "polling", sinceMs: null } };
+  renderTopbar(top, vm, "zh", acts, "dark", true, {
+    update: { currentVersion: "0.21.0", status: "unknown", latestVersion: null, releaseUrl: "https://github.com/DrDexter6000/agent-union/releases", canCheck: true, busy: false, copy: null },
+  });
+  assert.ok(!byClass(top, "menu-btn")[0].className.split(" ").includes("has-update"), "failed check shows no gold indicator");
+  assert.match(byClass(top, "menu-ver-fail")[0].textContent, /检查失败/);
+  assert.equal(byClass(top, "menu-ver-link")[0].getAttribute("href"), "https://github.com/DrDexter6000/agent-union/releases");
+  byClass(top, "menu-ver-btn")[0].click();
+  assert.deepEqual(clicked, ["check"]);
+
+  renderTopbar(top, vm, "zh", acts, "dark", true, {
+    update: { currentVersion: "0.21.0", status: "update_available", latestVersion: "0.22.0", releaseUrl: "https://github.com/DrDexter6000/agent-union/releases/tag/v0.22.0", canCheck: true, busy: false, copy: "fail" },
+  });
+  assert.ok(byClass(top, "menu-btn")[0].className.split(" ").includes("has-update"), "update_available lights gold dot on ⋯ button");
+  assert.match(byClass(top, "menu-btn")[0].getAttribute("aria-label"), /v0\.22\.0/);
+  assert.equal(byClass(top, "menu-ver-new")[0].textContent, "新版本 v0.22.0");
+  assert.equal(byClass(top, "menu-ver-link")[0].getAttribute("href"), "https://github.com/DrDexter6000/agent-union/releases/tag/v0.22.0");
+  assert.match(byClass(top, "menu-ver-fallback")[0].textContent, /AGENT_ONBOARDING\.md/, "clipboard failure reveals selectable prompt");
+  byClass(top, "menu-ver-copy")[0].click();
+  assert.deepEqual(clicked, ["check", "copy"]);
 });
 
 // =====================================================================
