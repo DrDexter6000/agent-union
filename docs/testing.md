@@ -59,7 +59,7 @@
 - 失败文件**全部**被运行器判为单跑通过（`isolation_pass`），且这些文件与本次改动无关：在提交说明里记下文件名，放行，不整轮重跑。
 - 单跑通过的文件里有与本次改动相关的，或者出现任何 `stable_fail`、`environment_invalid` 或别的失败形态：按真红处理，修好后重跑。判读见 `docs/troubleshooting.md` §8.1。
 - 出现 `watchdog_timeout` 后，重跑前先按 `docs/troubleshooting.md` §8.3 清掉遗留的子进程。
-- 在主检出根目录跑全量前，确认没有活跃的 worker，也没有升级时没排干的旧版 daemon（`docs/troubleshooting.md` §8.2）。
+- 在主检出根目录跑全量前，确认没有活跃的 worker，也没有升级时没排干的旧版 daemon；需要同机并发派发其他项目时，在 `<仓库>/.wao-worktrees/<名称>` 开独立 git worktree 跑全量（无共享 `runs/` ⇒ 基线干净；注意：① worktree 必须位于 `<仓库>/.wao-worktrees/` 下以复用主仓 `node_modules`，放系统临时目录会缺依赖假红；② 该路径按 worker 上下文判定，不做慢超时/登记册豁免，更严不更松；详见 `docs/troubleshooting.md` §8.2）。
 
 ## worker 交付的验证命令
 

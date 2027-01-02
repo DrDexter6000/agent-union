@@ -411,8 +411,8 @@ git -C <worktreeRoot> diff HEAD --output="$env:TEMP\<runId>-wip.patch"
 
 - **症状**：主仓根 `npm test` 尾部 `[canonical] RED runs-guard: N new entries in the REAL runs/ ...`，exit 1——**即使全部测试通过**。
 - **根因**：runs-guard 对 `runs/` 做基线-现状差分但**不做进程归属**——套件运行期间任何非套件写入者（另一会话的 MCP dispatch、手动 `wao run`、升级时没排干的旧版 daemon）落地的新条目都触发同一红灯。真实归因是"另一会话的 dispatch"，不是"测试写入"，但红灯文案无法区分。
-- **前置确认（运维规程）**：**主仓根跑全量前确认无活跃 worker**（`runs dashboard` / 活跃 run 检查）；从带 daemon 的旧版升级过的，先按升级须知排干旧 daemon（`AGENT_ONBOARDING.md`「升级已有安装」）。交付 worktree 管道天然免疫（worktree 无 `runs/` ⇒ 空基线）。
-- **状态**：尚无根本修复（进程归属或隔离 run-dir）。
+- **前置确认**：主仓根跑全量前确认无活跃 worker（`runs dashboard`）且旧版 daemon 已排干（`AGENT_ONBOARDING.md`「升级与回滚」）。
+- **并发隔离**：需同机并发派发他项时，改在 `<仓库>/.wao-worktrees/<名>` 开独立 worktree 跑全量（无共享 `runs/`；细则见 `docs/testing.md`）。心跳/内容洗绿已否决。
 
 ### 8.3 `npm test` 波次挂死或长滞（看门狗分诊）
 
