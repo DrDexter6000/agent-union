@@ -2,7 +2,7 @@
 
 # Agent Union
 
-[![version](https://img.shields.io/badge/version-v0.20.0-2f2f2f?style=flat-square)](docs/changelog-2026-12-29-v0.20.0.md)
+[![version](https://img.shields.io/badge/version-v0.21.0-2f2f2f?style=flat-square)](docs/changelog-2027-01-02-v0.21.0.md)
 [![license](https://img.shields.io/badge/license-Apache--2.0-2f2f2f?style=flat-square)](LICENSE)
 [![commits](https://img.shields.io/github/commit-activity/t/DrDexter6000/agent-union?style=flat-square&color=2f2f2f)](https://github.com/DrDexter6000/agent-union/commits/main)
 [![last commit](https://img.shields.io/github/last-commit/DrDexter6000/agent-union?style=flat-square&color=2f2f2f)](https://github.com/DrDexter6000/agent-union/commits/main)
@@ -136,13 +136,13 @@ SaaS 做给人用，这家工会是**agent 自己造、造给 agent 用**。我�
 
 ![示例数据：宽屏看板的车道页，上面是每份订阅的额度，下面是工作中的任务](docs/assets/dashboard-wide-zh.webp)
 
-## v0.20.0 新增（2026-12-29）
+## v0.21.0 新增（2027-01-02）
 
-- **统一命令 `au` 与 Linux/macOS 安装脚本**——`npm link` 同时装上 `au` 和 `wao`（同一入口）；新增与 `install.ps1` 同边界的 `install.sh`；Node 版本不符时给出可直接复制的 `nvm` / `WAO_NODE` 指引。
-- **看板局域网访问、手机扫码与实时动作**——`au dashboard` 默认本机免密、局域网带口令锁与 10 分钟一次性二维码直达（不可信网络用 `--local-only`），并在卡片、详情和 CLI `status` 显示 worker 当前实时动作（`liveAction`）。
-- **显式原子交付落地**——新增 `au runs delivery land <runId>`，Git plumbing 隔离预演冲突零残留，默认暂存、传消息时提交并自动附采纳 trailer。
-- **会审加码席门控与 ZCode 过程表达**——非富余加码席会审须写明 `--why` 并在 `au lanes` 显露成本倍差；ZCode（GLM）改为轮内增量上报进展。
-- 升级须知与完整变更：[`docs/changelog-2026-12-29-v0.20.0.md`](docs/changelog-2026-12-29-v0.20.0.md)。升级后请重启 MCP 宿主与看板（`au dashboard restart`），老环境重跑一次 `npm link` 即可启用 `au`。
+- **看板可视化派工设定与实时预览**——新增仅限本机访问的 `/api/policy` 无损保存接口与实时引擎预览；五段折叠面板支持编辑常规池与两级锁定、结构化加码与兜底、高峰时段规则、自定义额度判定模板及车道暂停/隐藏。
+- **默认屏蔽原厂客户端遥测**——对 `claude-code`、`codex`、`kimi-web`、`antigravity-cli` 默认注入上游禁遥测开关，支持在 `config/agents.json` 与看板隐私设置中按厂商手动放行。
+- **派工路由与防跑偏加固**——落地结构化加码触发条件、T1–T3 分级提醒与用户当轮明确指定豁免通道，减少主控长会话派工漂移。
+- **看板 v2 仪表盘打磨与富余绿色段**——Keyed DOM 局部刷新消除轮询闪动；滚动恢复额度改为向下取整并启用 `40/60/80` 双区滞回；进度条新增绿色富余段，与橙色超前缺口对称呈现。
+- 升级须知与完整变更：[`docs/changelog-2027-01-02-v0.21.0.md`](docs/changelog-2027-01-02-v0.21.0.md)。升级后请重启 MCP 宿主与看板（`au dashboard restart`）。
 
 ## 快速开始
 

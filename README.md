@@ -2,7 +2,7 @@
 
 # Agent Union
 
-[![version](https://img.shields.io/badge/version-v0.20.0-2f2f2f?style=flat-square)](docs/changelog-2026-12-29-v0.20.0.md)
+[![version](https://img.shields.io/badge/version-v0.21.0-2f2f2f?style=flat-square)](docs/changelog-2027-01-02-v0.21.0.md)
 [![license](https://img.shields.io/badge/license-Apache--2.0-2f2f2f?style=flat-square)](LICENSE)
 [![commits](https://img.shields.io/github/commit-activity/t/DrDexter6000/agent-union?style=flat-square&color=2f2f2f)](https://github.com/DrDexter6000/agent-union/commits/main)
 [![last commit](https://img.shields.io/github/last-commit/DrDexter6000/agent-union?style=flat-square&color=2f2f2f)](https://github.com/DrDexter6000/agent-union/commits/main)
@@ -170,13 +170,13 @@ Open it with `au dashboard` (or `npm run cli -- dashboard`), or ask your Lead.
 
 ![Sample data: the Lanes page on a wide screen, quota per subscription above, running tasks below](docs/assets/dashboard-wide-en.webp)
 
-## What's new in v0.20.0 (2026-12-29)
+## What's new in v0.21.0 (2027-01-02)
 
-- **`au` CLI alias & POSIX installer** — `npm link` now installs both `au` and `wao` (same program), Linux/macOS get a thin `install.sh` mirroring `install.ps1`, and Node version errors print direct `nvm`/`WAO_NODE` commands.
-- **Dashboard LAN access, QR modal & live action** — `au dashboard` opens password-free on `127.0.0.1` and shares read-only over LAN with a terminal passcode and 10-minute one-time QR ticket (`--local-only` for untrusted networks), plus live worker action (`liveAction`) on cards and CLI `status`.
-- **Explicit atomic delivery landing** — `au runs delivery land <runId>` previews via Git plumbing with zero leftovers on conflict, stages by default, and commits with adoption trailers when given a message.
-- **Cost-aware consults & streaming ZCode progress** — non-surplus escalate seats now require `--why` on consults with clearer cost ratios in `au lanes`, and ZCode streams mid-turn assistant speech and thinking incrementally.
-- Upgrade notes and full changelog: [`docs/changelog-2026-12-29-v0.20.0.md`](docs/changelog-2026-12-29-v0.20.0.md). Restart your MCP hosts and dashboard (`au dashboard restart`), and re-run `npm link` once if you want the global `au` alias.
+- **Visual dispatch policy settings & live preview** — loopback-only `/api/policy` with diff-only lossless save, real-engine routing preview, and a 5-section collapsible Dashboard editor covering regular pools with two-tier locking, structured escalation & fallback rules, editable peak-hour windows, customizable quota templates, and per-lane pause/visibility controls.
+- **Default vendor CLI telemetry suppression** — upstream telemetry is suppressed by default across `claude-code`, `codex`, `kimi-web`, and `antigravity-cli`, with per-vendor opt-in toggles in `config/agents.json` and the Dashboard privacy panel.
+- **Stronger routing guidance & drift resistance** — structured escalation criteria, T1–T3 tiered lead exposure, and explicit current-turn user override exemptions keep multi-turn dispatch aligned.
+- **Dashboard v2 polish & green surplus bar segments** — keyed DOM reconciliation eliminates live-refresh flicker, rolling-refill quotas adopt floored percentages with `40/60/80` dual hysteresis, and surplus quota bars paint a quiet-green spare stretch mirroring the orange ahead-gap.
+- Upgrade notes and full changelog: [`docs/changelog-2027-01-02-v0.21.0.md`](docs/changelog-2027-01-02-v0.21.0.md). Restart your MCP hosts and dashboard (`au dashboard restart`) after upgrading.
 
 ## Quick start
 
