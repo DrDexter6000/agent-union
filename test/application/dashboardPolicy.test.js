@@ -406,7 +406,7 @@ test("reads, previews, saves and resets routes.quota while preserving extra curr
 test("reads, previews, saves and clears privacy.allowTelemetry while rejecting unsupported backends", async (t) => {
   const { registryPath, service } = fixture(t);
   const initial = await service.read({ writable: true });
-  assert.deepEqual(initial.telemetryBackends, ["claude-code", "codex", "kimi-web", "antigravity-cli"]);
+  assert.deepEqual(initial.telemetryBackends, ["claude-code", "codex", "kimi-web"]);
   assert.deepEqual(initial.policy.privacy, { allowTelemetry: [] });
 
   // Reject unsupported backends and malformed shapes.
@@ -414,6 +414,7 @@ test("reads, previews, saves and clears privacy.allowTelemetry while rejecting u
     {},
     { allowTelemetry: "codex" },
     { allowTelemetry: ["zcode"] },
+    { allowTelemetry: ["antigravity-cli"] },
     { allowTelemetry: ["unknown-cli"] },
     { allowTelemetry: ["codex"], extra: true },
   ]) {
@@ -424,12 +425,12 @@ test("reads, previews, saves and clears privacy.allowTelemetry while rejecting u
   // Save opted-in backends (canonical order, deduped).
   const saved = await service.save({
     expectedVersion: initial.version,
-    privacy: { allowTelemetry: ["antigravity-cli", "codex", "codex"] },
+    privacy: { allowTelemetry: ["kimi-web", "codex", "codex"] },
   });
   assert.equal(saved.ok, true);
-  assert.deepEqual(saved.policy.privacy, { allowTelemetry: ["codex", "antigravity-cli"] });
+  assert.deepEqual(saved.policy.privacy, { allowTelemetry: ["codex", "kimi-web"] });
   assert.deepEqual(JSON.parse(readFileSync(registryPath, "utf8")).privacy, {
-    allowTelemetry: ["codex", "antigravity-cli"],
+    allowTelemetry: ["codex", "kimi-web"],
   });
 
   // Clearing back to empty deletes top-level privacy cleanly.

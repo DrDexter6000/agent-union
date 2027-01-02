@@ -381,13 +381,11 @@ test("启动参数（首轮）：stream-json 输入输出 / --model / --effort /
   assert.deepEqual(settings, {
     // p21：agentMode 空串时工作区内无法新建文件（真实试跑三条车道全因此失败）；
     // accept-edits 下新建正常、工作区外仍被拒、命令仍在沙箱里跑。auto 仍然禁用。
-    // 默认附带 enableTelemetry: false（隐私最小化；allowTelemetry:true 时不带）。
     agentMode: "accept-edits",
     toolPermission: "proceed-in-sandbox",
     allowNonWorkspaceAccess: false,
     enableTerminalSandbox: true,
     disableSlashCommands: true,
-    enableTelemetry: false,
   }, "settings 是内联 JSON（一次性、覆盖用户 settings.json）");
   assert.equal(flagValue(args, "--settings"), ANTIGRAVITY_SETTINGS_JSON);
   assert.deepEqual(settings, { ...ANTIGRAVITY_SESSION_SETTINGS });

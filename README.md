@@ -173,7 +173,7 @@ Open it with `au dashboard` (or `npm run cli -- dashboard`), or ask your Lead.
 ## What's new in v0.21.0 (2027-01-02)
 
 - **Visual dispatch policy settings & live preview** — loopback-only `/api/policy` with diff-only lossless save, real-engine routing preview, and a 5-section collapsible Dashboard editor covering regular pools with two-tier locking, structured escalation & fallback rules, editable peak-hour windows, customizable quota templates, and per-lane pause/visibility controls.
-- **Default vendor CLI telemetry suppression** — upstream telemetry is suppressed by default across `claude-code`, `codex`, `kimi-web`, and `antigravity-cli`, with per-vendor opt-in toggles in `config/agents.json` and the Dashboard privacy panel.
+- **Default vendor CLI telemetry suppression** — upstream telemetry is suppressed by default across `claude-code`, `codex`, and `kimi-web`, with per-vendor opt-in toggles in `config/agents.json` and the Dashboard privacy panel.
 - **Stronger routing guidance & drift resistance** — structured escalation criteria, T1–T3 tiered lead exposure, and explicit current-turn user override exemptions keep multi-turn dispatch aligned.
 - **Dashboard v2 polish & green surplus bar segments** — keyed DOM reconciliation eliminates live-refresh flicker, rolling-refill quotas adopt floored percentages with `40/60/80` dual hysteresis, and surplus quota bars paint a quiet-green spare stretch mirroring the orange ahead-gap.
 - Upgrade notes and full changelog: [`docs/changelog-2027-01-02-v0.21.0.md`](docs/changelog-2027-01-02-v0.21.0.md). Restart your MCP hosts and dashboard (`au dashboard restart`) after upgrading.

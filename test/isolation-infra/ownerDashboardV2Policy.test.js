@@ -679,7 +679,7 @@ test("peak-hour schedule draft editing, validation, reset highlight, and section
 test("runtime telemetry opt-in draft, diff payload, and section 04 rendering with unambiguous copy", () => {
   const body = {
     ...bodyFixture(),
-    telemetryBackends: ["claude-code", "codex", "kimi-web", "antigravity-cli"],
+    telemetryBackends: ["claude-code", "codex", "kimi-web"],
     policy: {
       ...bodyFixture().policy,
       privacy: { allowTelemetry: [] },
@@ -709,7 +709,6 @@ test("runtime telemetry opt-in draft, diff payload, and section 04 rendering wit
       ["telemetry:claude-code", "false"],
       ["telemetry:codex", "true"],
       ["telemetry:kimi-web", "false"],
-      ["telemetry:antigravity-cli", "false"],
     ],
   );
   switches[0].click();

@@ -11,7 +11,6 @@ import { ClaudeCodeBackend, CLAUDE_TELEMETRY_OPT_OUT_ENV } from "../../src/backe
 import { CodexBackend, CODEX_TELEMETRY_OPT_OUT_ARGS } from "../../src/backends/codex.js";
 import {
   AntigravityCliBackend,
-  ANTIGRAVITY_SETTINGS_ALLOW_TELEMETRY_JSON,
   ANTIGRAVITY_SETTINGS_JSON,
 } from "../../src/backends/antigravityCli.js";
 import { KIMI_DISABLE_TELEMETRY_ENV, kimiServeChildEnv } from "../../src/backends/kimiServeStart.js";
@@ -20,15 +19,15 @@ import { KimiWebBackend } from "../../src/backends/kimiWeb.js";
 test("telemetryOptOutBackends discovers exactly the backends declaring supportsTelemetryOptOut", () => {
   assert.deepEqual(
     telemetryOptOutBackends(KNOWN_BACKENDS),
-    ["claude-code", "codex", "kimi-web", "antigravity-cli"],
+    ["claude-code", "codex", "kimi-web"],
   );
 });
 
 test("privacyFromDoc defaults to empty allowTelemetry and degrades invalid shapes safely", () => {
   assert.deepEqual(privacyFromDoc({}), { allowTelemetry: [], issues: [] });
   assert.deepEqual(
-    privacyFromDoc({ privacy: { allowTelemetry: ["antigravity-cli", "codex", "codex"] } }),
-    { allowTelemetry: ["codex", "antigravity-cli"], issues: [] },
+    privacyFromDoc({ privacy: { allowTelemetry: ["kimi-web", "codex", "codex"] } }),
+    { allowTelemetry: ["codex", "kimi-web"], issues: [] },
   );
   const bad = privacyFromDoc({ privacy: { allowTelemetry: ["codex", "unknown-cli"], extra: 1 } });
   assert.deepEqual(bad.allowTelemetry, ["codex"]);
@@ -83,23 +82,15 @@ test("CodexBackend appends -c analytics.enabled=false by default and skips it wh
   assert.equal(optedInArgs.includes(CODEX_TELEMETRY_OPT_OUT_ARGS[1]), false, "opted-in codex args omit analytics.enabled=false");
 });
 
-test("AntigravityCliBackend disables telemetry in --settings by default and omits it when allowTelemetry is true", () => {
+test("AntigravityCliBackend does not inject unknown enableTelemetry into --settings", () => {
   const fakeHome = mkdtempSync(join(tmpdir(), "wao-agy-telemetry-"));
   try {
     const backend = new AntigravityCliBackend({ waoCliPath: "D:\\wao\\cli.js", homeDirFn: () => fakeHome });
-    assert.equal(backend.supportsTelemetryOptOut, true);
+    assert.equal(backend.supportsTelemetryOptOut, false);
     const defaultArgs = backend.buildArgs({ id: "neon", backend: "antigravity-cli", cwd: "D:\\repo" }, {});
     const defaultSettings = defaultArgs[defaultArgs.indexOf("--settings") + 1];
     assert.equal(defaultSettings, ANTIGRAVITY_SETTINGS_JSON);
-    assert.equal(JSON.parse(defaultSettings).enableTelemetry, false);
-
-    const optedInArgs = backend.buildArgs(
-      { id: "neon", backend: "antigravity-cli", cwd: "D:\\repo", allowTelemetry: true },
-      {},
-    );
-    const optedInSettings = optedInArgs[optedInArgs.indexOf("--settings") + 1];
-    assert.equal(optedInSettings, ANTIGRAVITY_SETTINGS_ALLOW_TELEMETRY_JSON);
-    assert.equal("enableTelemetry" in JSON.parse(optedInSettings), false);
+    assert.equal("enableTelemetry" in JSON.parse(defaultSettings), false);
   } finally {
     rmSync(fakeHome, { recursive: true, force: true });
   }

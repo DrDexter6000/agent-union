@@ -279,7 +279,7 @@ Agent Union 派发 worker 时采用环境变量白名单与独立配置目录隔
 | `claude-code` | 派工与额度读取子进程注入 `DISABLE_TELEMETRY=1`、`DISABLE_ERROR_REPORTING=1`、`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` | 看板勾选放行，或在配置写入 `privacy.allowTelemetry` |
 | `codex` | 命令行附加 `-c analytics.enabled=false` | 同上 |
 | `kimi-web` | 拉起或重启 `kimi serve` 时注入 `KIMI_DISABLE_TELEMETRY=1` | 同上 |
-| `antigravity-cli` | 内联 `--settings` 附加 `"enableTelemetry": false` | 同上 |
+| `antigravity-cli` | 遥测偏好绑定在账号端（须在交互式 `agy` 的 `/settings` 切换），无 CLI 开关或 `settings.json` 键，控制面不做改写 | — |
 | `zcode` / `deepseek-acp` / `minimax-code` | 上游暂无公开遥测开关，控制面不做改写 | — |
 
 ### 怎么调整

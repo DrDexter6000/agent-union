@@ -16,7 +16,7 @@
 
 ### 默认隐私最小化（屏蔽原厂客户端遥测）
 
-- 对具备上游公开遥测开关的 4 个后端（`claude-code`、`codex`、`kimi-web`、`antigravity-cli`）默认注入禁用遥测参数或环境变量，减少派发 worker 时的非必要上游上报。
+- 对具备上游公开且经实测验证的 CLI 遥测开关的 3 个后端（`claude-code`、`codex`、`kimi-web`）默认注入禁用遥测参数或环境变量，减少派发 worker 时的非必要上游上报。
 - 支持通过 `config/agents.json`（`privacy.allowTelemetry` 或单车道 `allowTelemetry`）以及看板「04 全局准则与隐私」按原厂客户端独立放行；无上游公开开关的运行时不做猜测。
 
 ### 派工路由与防跑偏加固
@@ -33,7 +33,7 @@
 ## 升级须知
 
 - **行为变化（MINOR）**：
-  - **原厂客户端遥测默认屏蔽**：`claude-code`、`codex`、`kimi-web`、`antigravity-cli` 默认关闭上游遥测；如需向某家原厂放行，可在看板「派工设定 → 04 全局准则与隐私」或 `config/agents.json` 中按厂商开启。
+  - **原厂客户端遥测默认屏蔽**：`claude-code`、`codex`、`kimi-web` 默认关闭上游遥测；如需向某家原厂放行，可在看板「派工设定 → 04 全局准则与隐私」或 `config/agents.json` 中按厂商开启。
   - **滚动恢复额度判定与展示调整**：剩余百分比改为向下取整，并启用 `40/60/80` 双区滞回判定；若需沿用自定义阈值，可在看板「03 潮汐与高峰规则」直接调整。
   - **结构化加码与两级锁定**：旧配置继续兼容；首次在看板保存派工设定后将以结构化格式无损写回 `config/agents.json`。
 - **要动手**：升级后请重启所有 MCP 宿主与看板（`au dashboard restart`），以加载新版看板、`/api/policy` 接口与默认遥测屏蔽。
