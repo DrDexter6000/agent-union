@@ -22,6 +22,7 @@ import {
   QUOTA_POOL_MAX_CHARS,
   validPeak,
   peakMinutesOfHHMM,
+  peakOffsetMinutes,
   composeLaneView,
 } from "../registry.js";
 
@@ -63,68 +64,65 @@ export function beijingNowLabel(nowMs) {
   return `${WEEKDAY_LABELS[b.getUTCDay()]} ${p(b.getUTCHours())}:${p(b.getUTCMinutes())}`;
 }
 
-/** 边界时刻的北京 ISO 串（固定 +08:00 偏移，分钟对齐）。 */
-function beijingIsoInstant(epochMs) {
-  const b = new Date(epochMs + BEIJING_OFFSET_MS);
+/** 边界时刻的带偏移 ISO 串（默认 +08:00，分钟对齐）。 */
+function offsetIsoInstant(epochMs, offsetMin) {
+  const local = new Date(epochMs + offsetMin * 60_000);
   const p = (n) => String(n).padStart(2, "0");
-  return `${b.getUTCFullYear()}-${p(b.getUTCMonth() + 1)}-${p(b.getUTCDate())}`
-    + `T${p(b.getUTCHours())}:${p(b.getUTCMinutes())}:00+08:00`;
+  const sign = offsetMin < 0 ? "-" : "+";
+  const abs = Math.abs(offsetMin);
+  const offStr = `${sign}${p(Math.floor(abs / 60))}:${p(abs % 60)}`;
+  return `${local.getUTCFullYear()}-${p(local.getUTCMonth() + 1)}-${p(local.getUTCDate())}`
+    + `T${p(local.getUTCHours())}:${p(local.getUTCMinutes())}:00${offStr}`;
 }
 
 /**
- * "此刻"（152 批）：已校验的声明高峰相对 nowMs 的状态与下一个边界。纯函数；
- * 只用 UTC 读数 + 固定偏移，宿主时区不参与。days=weekdays 按周一至周五算，
- * 法定节假日不识别。首尾相接的段在计算面合并成一段连续高峰（152 批修正一；
- * 校验仍按不重叠收）。返回 {state:"peak"|"off_peak", until:"<ISO 时刻>",
- * untilLocal:"18:00"|"周一 14:00"}——untilLocal 同一天不带星期、跨天带星期
- * （wao lanes 对照表、lead_preflight、派发回显共用这一份显示规则）；
- * peak 形状不合法或 nowMs 非有限数返回 null。
+ * "此刻"（152 批；扩展支持 daily 与固定时区偏移）：已校验的声明高峰相对 nowMs 的状态与
+ * 下一个边界。纯函数；只用 UTC 读数 + 固定偏移（缺省 UTC+8 北京时间），宿主时区不参与。
+ * days=weekdays 按周一至周五算（法定节假日不识别），days=daily 按每天算。首尾相接的段在
+ * 计算面合并成一段连续高峰。返回 {state:"peak"|"off_peak", until:"<ISO 时刻>",
+ * untilLocal:"18:00"|"周一 14:00"}；peak 形状不合法或 nowMs 非有限数返回 null。
  */
 export function peakNowAt(peak, nowMs) {
   if (!validPeak(peak) || !Number.isFinite(nowMs)) return null;
+  const offsetMin = peakOffsetMinutes(peak.tz);
+  if (offsetMin === null) return null;
+  const offsetMs = offsetMin * 60_000;
   const parsed = peak.hours.map((seg) => {
     const m = /^(\d{2}:\d{2})-(\d{2}:\d{2})$/.exec(seg);
     return { start: peakMinutesOfHHMM(m[1]), end: peakMinutesOfHHMM(m[2]) };
   });
-  // 修正一（152 批续）：首尾相接的段在计算面合并成一段连续高峰——否则 11:59
-  // 报"高峰，至 12:00"、12:00 又是高峰。校验仍按"不重叠"收（相接合法），这里
-  // 只合并；不相接的段原样（DeepSeek 09:00–12:00、14:00–18:00 照旧）。
   const segs = [];
   for (const s of parsed) {
     const last = segs[segs.length - 1];
     if (last != null && s.start <= last.end) last.end = Math.max(last.end, s.end);
     else segs.push({ start: s.start, end: s.end });
   }
-  const bj = new Date(nowMs + BEIJING_OFFSET_MS);
-  const dayMin = bj.getUTCHours() * 60 + bj.getUTCMinutes();
-  const dow = bj.getUTCDay(); // 0=周日
-  // 今日（北京历日）北京零点的 epoch ms：Date.UTC 给的是同一历日的 UTC 零点，
-  // 减固定偏移即北京零点。
-  const todayStartEpoch = Date.UTC(bj.getUTCFullYear(), bj.getUTCMonth(), bj.getUTCDate())
-    - BEIJING_OFFSET_MS;
+  const local = new Date(nowMs + offsetMs);
+  const dayMin = local.getUTCHours() * 60 + local.getUTCMinutes();
+  const dow = local.getUTCDay(); // 0=周日
+  const todayStartEpoch = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate()) - offsetMs;
   const boundary = (epochMs, state) => {
-    const ub = new Date(epochMs + BEIJING_OFFSET_MS);
-    const sameDay = ub.getUTCFullYear() === bj.getUTCFullYear()
-      && ub.getUTCMonth() === bj.getUTCMonth()
-      && ub.getUTCDate() === bj.getUTCDate();
+    const ub = new Date(epochMs + offsetMs);
+    const sameDay = ub.getUTCFullYear() === local.getUTCFullYear()
+      && ub.getUTCMonth() === local.getUTCMonth()
+      && ub.getUTCDate() === local.getUTCDate();
     const p = (n) => String(n).padStart(2, "0");
     const time = `${p(ub.getUTCHours())}:${p(ub.getUTCMinutes())}`;
     return {
       state,
-      until: beijingIsoInstant(epochMs),
+      until: offsetIsoInstant(epochMs, offsetMin),
       untilLocal: sameDay ? time : `${WEEKDAY_LABELS[ub.getUTCDay()]} ${time}`,
     };
   };
-  if (dow >= 1 && dow <= 5) {
+  const isActiveDay = (d) => peak.days === "daily" || (d >= 1 && d <= 5);
+  if (isActiveDay(dow)) {
     for (const s of segs) {
       if (dayMin < s.start) return boundary(todayStartEpoch + s.start * 60000, "off_peak");
       if (dayMin < s.end) return boundary(todayStartEpoch + s.end * 60000, "peak");
     }
   }
-  // 非工作日，或工作日已过当日最后一段：下一边界=下一个工作日第一段（合并后）
-  // 高峰的开始。
   let step = 1;
-  while (!((dow + step) % 7 >= 1 && (dow + step) % 7 <= 5)) step += 1;
+  while (!isActiveDay((dow + step) % 7)) step += 1;
   return boundary(todayStartEpoch + step * 86400000 + segs[0].start * 60000, "off_peak");
 }
 
@@ -282,4 +280,10 @@ export {
   validateTraitEntry,
   validPeak,
   validPeakHours,
+  normalizePeak,
+  PEAK_DAYS,
+  PEAK_TIMEZONES,
+  DEFAULT_PEAK_TZ,
+  DEFAULT_PEAK_EFFECT,
+  peakOffsetMinutes,
 } from "../registry.js";

@@ -55,11 +55,12 @@ import { addContentIn, askQuote, focusCard, openFailuresQuote, placeThumbs, rend
 import { focusDropdown, renderWorkersPage } from "./workersview.js";
 import { followZone, keepTabBarPlace, renderSidebar } from "./sidebarview.js";
 import {
-  addEscalateLane, addRegularLane, addRouteNote, buildPreviewPayload, buildSavePayload, clonePolicyDraft,
+  addEscalateLane, addLanePeak, addRegularLane, addRouteNote, buildPreviewPayload, buildSavePayload, clonePolicyDraft,
   createPolicyDraft, cycleRegularLock, emptyPolicySections, moveRegularCell, policyDraftsEqual, removeEscalateLane,
-  removeRegularCell, removeRouteNote, resetQuotaDefaults, setBackendTelemetry, setEscalateNote, setFallback, setLaneGroupHeld,
-  setLaneHeld, setLaneHidden, setLaneReason, setQuotaBalanceCny, setQuotaRegen, setQuotaSubscription,
-  setQuotaUsdToCny, setRouteNote, toggleEscalateWhen, togglePolicySectionState, validatePolicyDraft,
+  removeLanePeak, removeRegularCell, removeRouteNote, resetPeakDefaults, resetQuotaDefaults, setBackendTelemetry,
+  setEscalateNote, setFallback, setLaneGroupHeld, setLaneHeld, setLaneHidden, setLanePeakEnabled, setLanePeakField,
+  setLaneReason, setQuotaBalanceCny, setQuotaRegen, setQuotaSubscription, setQuotaUsdToCny, setRouteNote,
+  toggleEscalateWhen, togglePolicySectionState, validatePolicyDraft,
 } from "./policy.js";
 import { renderPolicyCriteriaDialog, renderPolicyLeaveDialog, renderPolicyTopbar, renderPolicyView } from "./policyview.js";
 
@@ -797,9 +798,10 @@ async function boot() {
     const next = emptyPolicySections();
     for (const err of errors ?? []) {
       if (err.field === "order" || err.field === "lock" || err.field === "mode") return { ...next, regular: true };
-      if (err.field === "escalate" || err.field === "escalate.when" || err.field === "escalate.note") return { ...next, escalate: true };
-      if (err.field === "lanePolicy" || err.field === "dispatchHold" || err.field === "fallback" || err.field === "notes" || err.field === "privacy") return { ...next, advanced: true };
-      if (err.field === "quota") return { ...next, quota: true };
+      if (err.field === "escalate" || err.field === "escalate.when" || err.field === "escalate.note" || err.field === "fallback") return { ...next, escalate: true };
+      if (err.field === "quota" || err.field === "peak") return { ...next, tidal: true };
+      if (err.field === "notes" || err.field === "privacy") return { ...next, prefs: true };
+      if (err.field === "lanePolicy" || err.field === "dispatchHold") return { ...next, lanes: true };
     }
     return next;
   }
@@ -921,10 +923,10 @@ async function boot() {
       render();
     },
     openAdvanced() {
-      const sections = { ...emptyPolicySections(), advanced: true };
+      const sections = { ...emptyPolicySections(), lanes: true };
       state.policy = { ...state.policy, sections, advancedOpen: true, dd: null };
       render();
-      const target = mainEl?.querySelector?.('.policy-lane-setting[data-held="true"]') ?? mainEl?.querySelector?.('[data-section="advanced"]') ?? null;
+      const target = mainEl?.querySelector?.('.policy-lane-setting[data-held="true"]') ?? mainEl?.querySelector?.('[data-section="lanes"]') ?? null;
       if (listcolEl !== null && target !== null && typeof target.getBoundingClientRect === "function" && typeof listcolEl.getBoundingClientRect === "function") {
         const topbarH = topbarEl?.getBoundingClientRect?.().height ?? 52;
         const purposesEl = mainEl?.querySelector?.(".policy-purposes");
@@ -950,13 +952,13 @@ async function boot() {
       state.policy = {
         ...state.policy,
         sections,
-        advancedOpen: sections.advanced === true,
+        advancedOpen: sections.lanes === true,
         dd: null,
       };
       render();
     },
     toggleAdvanced() {
-      actions.togglePolicySection("advanced");
+      actions.togglePolicySection("lanes");
     },
     moveRegularCell(purpose, index, delta) {
       updatePolicyDraft(moveRegularCell(state.policy.draft, purpose, index, delta));
@@ -1003,6 +1005,23 @@ async function boot() {
     },
     setLaneHidden(lane, hidden) {
       updatePolicyDraft(setLaneHidden(state.policy.draft, lane, hidden));
+    },
+    setLanePeakEnabled(lane, enabled) {
+      updatePolicyDraft(setLanePeakEnabled(state.policy.draft, lane, enabled, state.policy.body?.defaultPeaks));
+    },
+    setLanePeakField(lane, field, value) {
+      state.policy = { ...state.policy, dd: null };
+      updatePolicyDraft(setLanePeakField(state.policy.draft, lane, field, value));
+    },
+    addLanePeak(lane) {
+      state.policy = { ...state.policy, dd: null };
+      updatePolicyDraft(addLanePeak(state.policy.draft, lane, state.policy.body?.defaultPeaks));
+    },
+    removeLanePeak(lane) {
+      updatePolicyDraft(removeLanePeak(state.policy.draft, lane, state.policy.body?.defaultPeaks));
+    },
+    resetPeakDefaults() {
+      updatePolicyDraft(resetPeakDefaults(state.policy.draft, state.policy.body?.defaultPeaks));
     },
     setFallback(purpose, fallback) {
       state.policy = { ...state.policy, dd: null };

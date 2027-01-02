@@ -4,7 +4,8 @@
 import { h, mount, brandMarkNode, laneNameNode, overflowMenuNode, chevron } from "./views.js";
 import { t } from "./i18n.js";
 import {
-  ESCALATE_CONDITIONS, POLICY_PURPOSES, fallbackOptions, isQuotaDefault, summarizePolicyDiff,
+  ESCALATE_CONDITIONS, PEAK_DAYS, PEAK_TIMEZONES, POLICY_PURPOSES, fallbackOptions, isPeaksDefault, isQuotaDefault,
+  summarizePolicyDiff,
 } from "./policy.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -127,7 +128,7 @@ function errorText(lang, field) {
     order: "policy.error.order", lock: "policy.error.lock", escalate: "policy.error.escalate",
     "escalate.when": "policy.error.when", "escalate.note": "policy.error.note", fallback: "policy.error.fallback",
     notes: "policy.error.notes", dispatchHold: "policy.error.hold", quota: "policy.error.quota",
-    privacy: "policy.error.privacy", mode: "policy.error.order",
+    peak: "policy.error.peak", privacy: "policy.error.privacy", mode: "policy.error.order",
   }[field] ?? "policy.error.generic";
   return t(lang, key);
 }
@@ -182,7 +183,8 @@ function policyDropdown({
 
 function sectionOpen(vm, key) {
   if (vm.sections && Object.hasOwn(vm.sections, key)) return vm.sections[key] === true;
-  if (key === "advanced") return vm.advancedOpen === true;
+  if (key === "lanes" && vm.advancedOpen === true) return true;
+  if (key === "prefs" && vm.advancedOpen === true) return true;
   return false;
 }
 
@@ -315,13 +317,16 @@ function escalateRule(vm, purpose, rule, lang, actions, lanes, brands) {
 function escalatePool(vm, purpose, lang, actions, lanes, brands) {
   const route = vm.draft.routes.purposes[purpose];
   const open = sectionOpen(vm, "escalate");
-  const hintText = t(lang, "policy.escalate.hint");
-  const hasError = (vm.errors ?? []).some((e) => e.purpose === purpose && (e.field === "escalate" || e.field === "escalate.when" || e.field === "escalate.note"));
+  const fallbackText = route.fallback
+    ? t(lang, "policy.escalate.subFallback", { name: purposeName(lang, route.fallback, true) })
+    : t(lang, "policy.escalate.subNoFallback");
+  const subText = t(lang, "policy.escalate.sub", { n: route.escalate.length, state: fallbackText });
+  const hasError = (vm.errors ?? []).some((e) => e.purpose === purpose && (e.field === "escalate" || e.field === "escalate.when" || e.field === "escalate.note" || e.field === "fallback"));
   return policyAccordion({
     key: "escalate",
     number: "02",
     title: t(lang, "policy.escalate.title"),
-    subtitle: hintText,
+    subtitle: subText,
     open,
     hasError,
     onToggle: () => (actions.togglePolicySection ? actions.togglePolicySection("escalate") : null),
@@ -343,14 +348,19 @@ function escalatePool(vm, purpose, lang, actions, lanes, brands) {
         actions,
       });
       return [
-        route.escalate.length > 0 ? h("div", { class: "policy-escalate-list" }, route.escalate.map((rule) => escalateRule(vm, purpose, rule, lang, actions, lanes, brands))) : null,
-        fieldError(vm, purpose, "escalate") ? h("p", { class: "policy-error", text: errorText(lang, "escalate") }) : null,
-        h("div", { class: "policy-add-row" },
-          picker,
-          h("button", {
-            type: "button", class: "btn", ...write(vm, `escalate:add:${purpose}`), disabled: !editableOf(vm) || picked === null,
-            text: t(lang, "policy.addEscalate"), on: { click: () => { if (picked !== null) actions.addEscalateLane(purpose, picked); } },
-          })),
+        h("section", { class: "policy-advanced-section" },
+          h("div", { class: "policy-sub-head" },
+            h("h3", { text: t(lang, "policy.escalate.section") }),
+            h("span", { class: "policy-sub-note", text: t(lang, "policy.escalate.hint") })),
+          route.escalate.length > 0 ? h("div", { class: "policy-escalate-list" }, route.escalate.map((rule) => escalateRule(vm, purpose, rule, lang, actions, lanes, brands))) : null,
+          fieldError(vm, purpose, "escalate") ? h("p", { class: "policy-error", text: errorText(lang, "escalate") }) : null,
+          h("div", { class: "policy-add-row" },
+            picker,
+            h("button", {
+              type: "button", class: "btn", ...write(vm, `escalate:add:${purpose}`), disabled: !editableOf(vm) || picked === null,
+              text: t(lang, "policy.addEscalate"), on: { click: () => { if (picked !== null) actions.addEscalateLane(purpose, picked); } },
+            }))),
+        fallbackSettings(vm, purpose, lang, actions),
       ];
     },
   });
@@ -467,21 +477,131 @@ function quotaField(vm, fk, label, unit, value, onCommit) {
       unit ? h("span", { class: "policy-quota-unit", text: unit }) : null));
 }
 
-function quotaSection(vm, lang, actions) {
+function peakSettings(vm, lang, actions, lanes, brands) {
+  const defaultPeaks = vm.body?.defaultPeaks ?? {};
+  const peakDays = Array.isArray(vm.body?.peakDays) && vm.body.peakDays.length > 0 ? vm.body.peakDays : PEAK_DAYS;
+  const peakTzs = Array.isArray(vm.body?.peakTimezones) && vm.body.peakTimezones.length > 0 ? vm.body.peakTimezones : PEAK_TIMEZONES;
+  const entries = Object.entries(vm.draft.lanePolicy).filter(([, entry]) => entry.peak !== null && entry.peak !== undefined);
+  const configuredIds = new Set(entries.map(([id]) => id));
+  const addable = Object.keys(vm.draft.lanePolicy).filter((id) => !configuredIds.has(id));
+  const pickKey = "peak:add";
+  const picked = addable.includes(vm.picks?.[pickKey]) ? vm.picks[pickKey] : (addable[0] ?? null);
+  const atDefault = isPeaksDefault(vm.draft, defaultPeaks);
+  return h("section", { class: "policy-advanced-section" },
+    h("div", { class: "policy-sub-head" },
+      h("h3", { text: t(lang, "policy.peak.title") }),
+      h("span", { class: atDefault ? "policy-sub-pill" : "policy-sub-pill policy-sub-pill-custom", text: t(lang, atDefault ? "policy.peak.badgeDefault" : "policy.peak.badgeCustom") })),
+    h("div", { class: "policy-advanced-pad policy-peak-pad" },
+      h("p", { class: "policy-description", text: t(lang, "policy.peak.description") }),
+      entries.length === 0 ? h("p", { class: "policy-description", text: t(lang, "policy.peak.empty") }) : h("div", { class: "policy-peak-list" }, entries.map(([id, entry]) => {
+        const rule = entry.peak;
+        const isBuiltin = Object.hasOwn(defaultPeaks, id);
+        const live = lanes[id]?.peak ?? null;
+        const liveState = rule.enabled !== true
+          ? { cls: "policy-peak-pill", text: t(lang, "policy.peak.disabled") }
+          : live?.state === "peak"
+            ? { cls: "policy-peak-pill policy-peak-pill-live", text: t(lang, "policy.peak.livePeak", { time: live.untilLocal ?? "" }) }
+            : { cls: "policy-peak-pill policy-peak-pill-ok", text: t(lang, "policy.peak.liveOff") };
+        const dayOptions = peakDays.map((day) => ({ value: day, label: t(lang, `policy.peak.days.${day}`) }));
+        const tzOptions = peakTzs.map((tz) => ({ value: tz, label: tz }));
+        const peakErr = fieldError(vm, null, "peak", id);
+        return h("div", {
+          class: "policy-peak-card",
+          "data-k": `peak:${id}`,
+          "data-live": rule.enabled === true && live?.state === "peak" ? "peak" : null,
+          "data-off": rule.enabled !== true ? "true" : null,
+        },
+          h("div", { class: "policy-peak-head" },
+            h("span", { class: "policy-peak-head-left" },
+              laneNameNode(id, brands),
+              h("span", { class: liveState.cls, text: liveState.text }),
+              h("span", { class: "policy-peak-pill", text: t(lang, isBuiltin ? "policy.peak.builtin" : "policy.peak.custom") })),
+            h("span", { class: "policy-setting-control" },
+              switchButton(vm, `peak:on:${id}`, rule.enabled === true, `${id} · ${t(lang, "policy.peak.title")}`, () => actions.setLanePeakEnabled(id, rule.enabled !== true)),
+              !isBuiltin ? h("button", {
+                type: "button", class: "policy-square", ...write(vm, `peak:remove:${id}`),
+                "aria-label": t(lang, "policy.remove"), title: t(lang, "policy.remove"), text: "×",
+                on: { click: () => actions.removeLanePeak(id) },
+              }) : null)),
+          rule.enabled === true ? h("div", { class: "policy-peak-fields" },
+            h("div", { class: "policy-peak-field" },
+              h("span", { class: "policy-quota-label", text: t(lang, "policy.peak.daysLabel") }),
+              policyDropdown({
+                vm,
+                ddKey: `peak:days:${id}`,
+                fk: `peak:days:${id}`,
+                label: t(lang, "policy.peak.daysLabel"),
+                disabled: !editableOf(vm),
+                options: dayOptions,
+                selectedValue: rule.days,
+                renderLabel: (opt) => h("span", { text: opt.label }),
+                onSelect: (value) => actions.setLanePeakField(id, "days", value),
+                full: true,
+                actions,
+              })),
+            h("div", { class: "policy-peak-field" },
+              h("span", { class: "policy-quota-label", text: t(lang, "policy.peak.tzLabel") }),
+              policyDropdown({
+                vm,
+                ddKey: `peak:tz:${id}`,
+                fk: `peak:tz:${id}`,
+                label: t(lang, "policy.peak.tzLabel"),
+                disabled: !editableOf(vm),
+                options: tzOptions,
+                selectedValue: rule.tz,
+                renderLabel: (opt) => h("span", { class: "policy-peak-tz-val", text: opt.label }),
+                onSelect: (value) => actions.setLanePeakField(id, "tz", value),
+                full: true,
+                actions,
+              })),
+            h("label", { class: "policy-peak-field policy-peak-field-full" },
+              h("span", { class: "policy-quota-label", text: t(lang, "policy.peak.hoursLabel") }),
+              h("input", {
+                type: "text", class: "policy-note-input policy-peak-hours-input", value: rule.hoursText ?? "",
+                ...write(vm, `peak:hours:${id}`),
+                placeholder: t(lang, "policy.peak.hoursPlaceholder"),
+                "aria-label": t(lang, "policy.peak.hoursLabel"),
+                on: textInputHandlers((value) => actions.setLanePeakField(id, "hoursText", value)),
+              }))) : null,
+          peakErr ? h("p", { class: "policy-error", text: errorText(lang, "peak") }) : null);
+      })),
+      addable.length > 0 ? h("div", { class: "policy-add-row policy-add-row-flush" },
+        policyDropdown({
+          vm,
+          ddKey: pickKey,
+          fk: "peak:select",
+          label: t(lang, "policy.peak.add"),
+          disabled: !editableOf(vm),
+          options: addable.map((id) => ({ value: id })),
+          selectedValue: picked,
+          renderLabel: (opt) => laneNameNode(opt.value, brands),
+          onSelect: (value) => actions.pickPolicyOption?.(pickKey, value),
+          actions,
+        }),
+        h("button", {
+          type: "button", class: "btn", ...write(vm, "peak:add"), disabled: !editableOf(vm) || picked === null,
+          text: t(lang, "policy.peak.add"), on: { click: () => { if (picked !== null) actions.addLanePeak(picked); } },
+        })) : null,
+      h("div", { class: "policy-quota-actions" },
+        h("button", {
+          type: "button",
+          class: !atDefault && editableOf(vm) ? "btn policy-quota-reset policy-quota-reset-active" : "btn policy-quota-reset",
+          ...write(vm, "peak:reset"),
+          disabled: !editableOf(vm) || atDefault,
+          text: t(lang, "policy.peak.reset"),
+          on: { click: () => actions.resetPeakDefaults() },
+        }))));
+}
+
+function quotaSettings(vm, lang, actions) {
   const quota = vm.draft.routes.quota;
   if (!quota) return null;
-  const open = sectionOpen(vm, "quota");
   const atDefault = isQuotaDefault(vm.draft, vm.body?.quotaDefaults);
-  const hasError = (vm.errors ?? []).some((e) => e.field === "quota");
-  return policyAccordion({
-    key: "quota",
-    number: "04",
-    title: t(lang, "policy.quota.title"),
-    subtitle: t(lang, atDefault ? "policy.quota.sub" : "policy.quota.subCustom"),
-    open,
-    hasError,
-    onToggle: () => (actions.togglePolicySection ? actions.togglePolicySection("quota") : null),
-    body: () => h("div", { class: "policy-advanced-pad policy-quota-pad" },
+  return h("section", { class: "policy-advanced-section" },
+    h("div", { class: "policy-sub-head" },
+      h("h3", { text: t(lang, "policy.quota.title") }),
+      h("span", { class: atDefault ? "policy-sub-pill" : "policy-sub-pill policy-sub-pill-custom", text: t(lang, atDefault ? "policy.peak.badgeDefault" : "policy.peak.badgeCustom") })),
+    h("div", { class: "policy-advanced-pad policy-quota-pad" },
       h("div", { class: "policy-quota-block" },
         h("span", { class: "policy-quota-block-title", text: t(lang, "policy.quota.subTitle") }),
         h("p", { class: "policy-description policy-quota-hint", text: t(lang, "policy.quota.subDesc") }),
@@ -511,7 +631,72 @@ function quotaSection(vm, lang, actions) {
           disabled: !editableOf(vm) || atDefault,
           text: t(lang, "policy.quota.reset"),
           on: { click: () => actions.resetQuotaDefaults() },
-        }))),
+        }))));
+}
+
+function tidalSection(vm, lang, actions, lanes, brands) {
+  const open = sectionOpen(vm, "tidal");
+  const peakCustom = !isPeaksDefault(vm.draft, vm.body?.defaultPeaks);
+  const quotaCustom = !isQuotaDefault(vm.draft, vm.body?.quotaDefaults);
+  const hasError = (vm.errors ?? []).some((e) => e.field === "quota" || e.field === "peak");
+  const activePeaks = Object.values(vm.draft.lanePolicy).filter((entry) => entry.peak?.enabled === true).length;
+  const subText = peakCustom || quotaCustom
+    ? t(lang, "policy.tidal.subCustom", { n: activePeaks })
+    : t(lang, "policy.tidal.sub", { n: activePeaks });
+  return policyAccordion({
+    key: "tidal",
+    number: "03",
+    title: t(lang, "policy.tidal.title"),
+    subtitle: subText,
+    open,
+    hasError,
+    onToggle: () => (actions.togglePolicySection ? actions.togglePolicySection("tidal") : null),
+    body: () => [
+      peakSettings(vm, lang, actions, lanes, brands),
+      quotaSettings(vm, lang, actions),
+    ],
+  });
+}
+
+function prefsSection(vm, lang, actions) {
+  const open = sectionOpen(vm, "prefs");
+  const hasError = (vm.errors ?? []).some((e) => e.field === "notes" || e.field === "privacy");
+  const allowedCount = (vm.draft.privacy?.allowTelemetry ?? []).length;
+  const subText = allowedCount === 0
+    ? t(lang, "policy.prefs.subAllBlocked", { n: vm.draft.routes.notes.length })
+    : t(lang, "policy.prefs.subAllowed", { n: vm.draft.routes.notes.length, m: allowedCount });
+  return policyAccordion({
+    key: "prefs",
+    number: "04",
+    title: t(lang, "policy.prefs.title"),
+    subtitle: subText,
+    open,
+    hasError,
+    onToggle: () => (actions.togglePolicySection ? actions.togglePolicySection("prefs") : null),
+    body: () => [
+      notesSettings(vm, lang, actions),
+      privacySettings(vm, lang, actions),
+    ],
+  });
+}
+
+function lanesSection(vm, lang, actions, brands) {
+  const open = sectionOpen(vm, "lanes");
+  const hasError = (vm.errors ?? []).some((e) => e.field === "lanePolicy" || e.field === "dispatchHold");
+  const total = Object.keys(vm.draft.lanePolicy).length;
+  const paused = Object.values(vm.draft.lanePolicy).filter((entry) => entry.held).length;
+  const subText = paused > 0
+    ? t(lang, "policy.lanesSection.subPaused", { total, n: paused })
+    : t(lang, "policy.lanesSection.sub", { total });
+  return policyAccordion({
+    key: "lanes",
+    number: "05",
+    title: t(lang, "policy.lanesSection.title"),
+    subtitle: subText,
+    open,
+    hasError,
+    onToggle: () => (actions.togglePolicySection ? actions.togglePolicySection("lanes") : actions.toggleAdvanced?.()),
+    body: () => [laneSettings(vm, lang, actions, brands)],
   });
 }
 
@@ -542,26 +727,6 @@ function privacySettings(vm, lang, actions) {
               () => actions.setBackendTelemetry(backend, !allowed))));
       })),
       fieldError(vm, null, "privacy") ? h("p", { class: "policy-error", text: errorText(lang, "privacy") }) : null));
-}
-
-function advanced(vm, lang, actions, brands) {
-  const open = sectionOpen(vm, "advanced");
-  const hasError = (vm.errors ?? []).some((e) => e.field === "lanePolicy" || e.field === "dispatchHold" || e.field === "fallback" || e.field === "notes" || e.field === "privacy");
-  return policyAccordion({
-    key: "advanced",
-    number: "03",
-    title: t(lang, "policy.advanced"),
-    subtitle: t(lang, "policy.advanced.sub"),
-    open,
-    hasError,
-    onToggle: () => (actions.togglePolicySection ? actions.togglePolicySection("advanced") : actions.toggleAdvanced?.()),
-    body: () => [
-      laneSettings(vm, lang, actions, brands),
-      fallbackSettings(vm, vm.selected, lang, actions),
-      notesSettings(vm, lang, actions),
-      privacySettings(vm, lang, actions),
-    ],
-  });
 }
 
 function statusNode(vm, lang, actions) {
@@ -597,7 +762,7 @@ export function renderPolicyView(root, vm, lang, actions) {
   const signature = JSON.stringify([
     vm.loading === true, vm.body, vm.draft, vm.preview, vm.errors,
     vm.dirty === true, vm.saving === true, vm.status, lang, purpose,
-    sectionOpen(vm, "regular"), sectionOpen(vm, "escalate"), sectionOpen(vm, "advanced"), sectionOpen(vm, "quota"),
+    sectionOpen(vm, "regular"), sectionOpen(vm, "escalate"), sectionOpen(vm, "tidal"), sectionOpen(vm, "prefs"), sectionOpen(vm, "lanes"),
     vm.dd ?? null, vm.picks ?? null,
   ]);
   const redrawn = mount(root, signature, () => {
@@ -636,8 +801,11 @@ export function renderPolicyView(root, vm, lang, actions) {
           h("span", { class: "policy-reason", text: selectedPreview?.baseReason ?? "" }))),
       regularPool(vm, purpose, lang, actions, lanes, brands),
       escalatePool(vm, purpose, lang, actions, lanes, brands),
-      advanced(vm, lang, actions, brands),
-      quotaSection(vm, lang, actions),
+      h("div", { class: "policy-scope-divider", role: "separator" },
+        h("span", { class: "policy-scope-pill", text: t(lang, "policy.globalDivider") })),
+      tidalSection(vm, lang, actions, lanes, brands),
+      prefsSection(vm, lang, actions),
+      lanesSection(vm, lang, actions, brands),
     )];
   });
   if (redrawn && keepSelection !== null) {

@@ -179,6 +179,9 @@ export function buildLanesView({ handle = null, lanesDoc = null, traitsResult = 
       // 无该字段=null）。新派发按它拦截（routeCheck）。
       dispatchHold: laneRow.dispatchHold ?? null,
       ...(laneRow.use ? { use: laneRow.use } : {}),
+      ...(laneRow.peakOverridden && !laneRow.traits && laneRow.effectivePeak != null
+        ? { effectivePeak: laneRow.effectivePeak }
+        : {}),
     });
   }
 
@@ -255,7 +258,8 @@ export function routeLaneRows({ view, quotaStates = {}, nowMs } = {}) {
   const wiredOf = (row) => row.wiring === undefined || row.wiring === "wired";
   for (const row of Array.isArray(view?.lanes) ? view.lanes : []) {
     const traits = row.traits ?? null;
-    const peak = traits != null && traits.peak !== undefined ? peakNowAt(traits.peak, nowMs) : null;
+    const peakRule = row.effectivePeak !== undefined ? row.effectivePeak : (traits?.peak ?? null);
+    const peak = peakRule != null ? peakNowAt(peakRule, nowMs) : null;
     rows.set(row.id, {
       id: row.id,
       family: row.family ?? null,

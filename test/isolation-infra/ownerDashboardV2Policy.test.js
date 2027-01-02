@@ -114,7 +114,8 @@ function actionRecorder() {
     "toggleMenu", "setLang", "setTheme", "closePolicy", "savePolicy", "selectPurpose", "openAdvanced",
     "togglePolicySection", "moveRegularCell", "removeRegularCell", "addRegularLane", "cycleRegularLock", "addEscalateLane",
     "removeEscalateLane", "toggleEscalateWhen", "setEscalateNote", "openCriteria", "toggleAdvanced",
-    "setLaneHeld", "setLaneReason", "setLaneGroupHeld", "setLaneHidden", "setFallback", "addRouteNote",
+    "setLaneHeld", "setLaneReason", "setLaneGroupHeld", "setLaneHidden", "setLanePeakEnabled", "setLanePeakField",
+    "addLanePeak", "removeLanePeak", "resetPeakDefaults", "setFallback", "addRouteNote",
     "setRouteNote", "removeRouteNote", "setBackendTelemetry", "setQuotaSubscription", "setQuotaRegen", "setQuotaBalanceCny",
     "setQuotaUsdToCny", "resetQuotaDefaults", "continueEditing", "discardPolicy", "saveAndClose", "closeCriteria",
     "reloadPolicy",
@@ -128,12 +129,13 @@ function viewFixture(over = {}) {
   const allOpen = over.sections ?? {
     regular: true,
     escalate: true,
-    advanced: over.advancedOpen === true,
-    quota: over.quotaOpen === true,
+    tidal: over.quotaOpen === true || over.tidalOpen === true,
+    prefs: over.advancedOpen === true || over.prefsOpen === true,
+    lanes: over.advancedOpen === true || over.lanesOpen === true,
   };
   return {
     body, draft, baseline: policy.clonePolicyDraft(draft), selected: "worker", preview: body.preview,
-    errors: [], dirty: false, sections: allOpen, advancedOpen: allOpen.advanced, saving: false, previewing: false, status: null, ...over,
+    errors: [], dirty: false, sections: allOpen, advancedOpen: allOpen.lanes, saving: false, previewing: false, status: null, ...over,
   };
 }
 
@@ -145,7 +147,7 @@ test("draft initialization preserves grouped cells, lock, route notes and lane s
   assert.deepEqual(draft.routes.purposes.worker.order, [["sol", "astra"], ["extra"]]);
   assert.deepEqual(draft.routes.purposes.worker.lock, { lane: "sol", level: "until-tight" });
   assert.deepEqual(draft.routes.notes, ["Be careful"]);
-  assert.deepEqual(draft.lanePolicy.extra, { held: true, dispatchHold: "custom", hideOnDashboard: false });
+  assert.deepEqual(draft.lanePolicy.extra, { held: true, dispatchHold: "custom", hideOnDashboard: false, peak: null });
   assert.deepEqual(policy.POLICY_PURPOSES, PURPOSES);
   assert.notEqual(draft, policy.clonePolicyDraft(draft));
   assert.deepEqual(draft, policy.clonePolicyDraft(draft));
@@ -535,30 +537,30 @@ test("audit regressions: diff-only save payload, grouped second-lane lock, savin
   assert.equal(leaveEn.textContent.includes("："), false);
 });
 
-test("all four policy sections (01 regular, 02 escalate, 03 advanced, 04 quota) default collapsed and toggle exclusively", () => {
+test("all five policy sections (01 regular, 02 escalate, 03 tidal, 04 prefs, 05 lanes) default collapsed and toggle exclusively", () => {
   const actions = actionRecorder();
   const root = region();
   const collapsed = viewFixture({ sections: policy.emptyPolicySections() });
   renderPolicyView(root, collapsed, "zh", actions);
   const toggles = byClass(root, "policy-acc-toggle");
-  assert.equal(toggles.length, 4);
+  assert.equal(toggles.length, 5);
   assert.deepEqual(toggles.map((btn) => btn.getAttribute("data-fk")), [
-    "section:regular", "section:escalate", "section:advanced", "section:quota",
+    "section:regular", "section:escalate", "section:tidal", "section:prefs", "section:lanes",
   ]);
   for (const btn of toggles) assert.equal(btn.getAttribute("aria-expanded"), "false");
   assert.equal(byClass(root, "policy-acc-body").length, 0);
   toggles[0].click();
-  toggles[3].click();
-  assert.deepEqual(actions.calls, [["togglePolicySection", "regular"], ["togglePolicySection", "quota"]]);
+  toggles[2].click();
+  assert.deepEqual(actions.calls, [["togglePolicySection", "regular"], ["togglePolicySection", "tidal"]]);
 
   // Exclusive accordion state: opening another section collapses the previously open one; clicking the open one closes all.
   let sec = policy.emptyPolicySections();
   sec = policy.togglePolicySectionState(sec, "regular");
-  assert.deepEqual(sec, { regular: true, escalate: false, advanced: false, quota: false });
-  sec = policy.togglePolicySectionState(sec, "quota");
-  assert.deepEqual(sec, { regular: false, escalate: false, advanced: false, quota: true });
-  sec = policy.togglePolicySectionState(sec, "quota");
-  assert.deepEqual(sec, { regular: false, escalate: false, advanced: false, quota: false });
+  assert.deepEqual(sec, { regular: true, escalate: false, tidal: false, prefs: false, lanes: false });
+  sec = policy.togglePolicySectionState(sec, "tidal");
+  assert.deepEqual(sec, { regular: false, escalate: false, tidal: true, prefs: false, lanes: false });
+  sec = policy.togglePolicySectionState(sec, "tidal");
+  assert.deepEqual(sec, { regular: false, escalate: false, tidal: false, prefs: false, lanes: false });
 });
 
 test("quota rules draft editing, subscription coefficients, validation, diff-only save payload, highlighted reset and section 04 rendering", () => {
@@ -617,10 +619,64 @@ test("quota rules draft editing, subscription coefficients, validation, diff-onl
   const resetCustom = byFk(rootCustom, "quota:reset");
   assert.equal(resetCustom.hasAttribute("disabled"), false, "reset enabled when non-default");
   assert.ok(resetCustom.className.includes("policy-quota-reset-active"), "reset highlights when non-default");
-  assert.match(byFk(rootCustom, "section:quota").textContent, /已自定义/);
+  assert.match(byFk(rootCustom, "section:tidal").textContent, /已自定义/);
 });
 
-test("runtime telemetry opt-in draft, diff payload, and section 03 rendering", () => {
+test("peak-hour schedule draft editing, validation, reset highlight, and section 03 rendering", () => {
+  const defaultPeaks = {
+    sol: { days: "weekdays", tz: "UTC+8", hours: ["14:00-18:00"], effect: "非高峰半价" },
+  };
+  const body = {
+    ...bodyFixture(),
+    defaultPeaks,
+    policy: {
+      ...bodyFixture().policy,
+      lanePolicy: {
+        ...bodyFixture().policy.lanePolicy,
+        sol: { ...bodyFixture().policy.lanePolicy.sol, peak: defaultPeaks.sol },
+      },
+    },
+  };
+  const baseline = policy.createPolicyDraft(body);
+  assert.equal(policy.isPeaksDefault(baseline, defaultPeaks), true);
+
+  let draft = policy.setLanePeakField(baseline, "sol", "days", "daily");
+  draft = policy.setLanePeakField(draft, "sol", "tz", "UTC-5");
+  draft = policy.setLanePeakField(draft, "sol", "hoursText", "09:00-12:00, 14:00-18:00");
+  draft = policy.addLanePeak(draft, "astra", defaultPeaks);
+  assert.equal(policy.isPeaksDefault(draft, defaultPeaks), false);
+  assert.deepEqual(policy.validatePolicyDraft(draft), []);
+  assert.deepEqual(policy.summarizePolicyDiff(baseline, draft), [{ purpose: null, changes: ["peak:2"] }]);
+  const savePayload = policy.buildSavePayload(draft, "f".repeat(64), baseline);
+  assert.deepEqual(savePayload.lanePolicy.sol.peak, {
+    days: "daily", tz: "UTC-5", hours: ["09:00-12:00", "14:00-18:00"], effect: "非高峰半价",
+  });
+  assert.deepEqual(savePayload.lanePolicy.astra.peak, {
+    days: "weekdays", tz: "UTC+8", hours: ["14:00-18:00"], effect: "自定义高峰",
+  });
+
+  // Invalid hours fail validation.
+  const bad = policy.setLanePeakField(draft, "sol", "hoursText", "18:00-14:00");
+  assert.ok(policy.validatePolicyDraft(bad).some((e) => e.field === "peak" && e.lane === "sol"));
+
+  // Reset restores defaults cleanly.
+  const restored = policy.resetPeakDefaults(draft, defaultPeaks);
+  assert.equal(policy.isPeaksDefault(restored, defaultPeaks), true);
+
+  const actions = actionRecorder();
+  const root = region();
+  renderPolicyView(root, viewFixture({ body, draft, baseline, tidalOpen: true }), "zh", actions);
+  assert.ok(byFk(root, "peak:on:sol"));
+  assert.ok(byFk(root, "peak:hours:sol"));
+  assert.ok(byFk(root, "peak:remove:astra"));
+  const peakReset = byFk(root, "peak:reset");
+  assert.equal(peakReset.hasAttribute("disabled"), false);
+  assert.ok(peakReset.className.includes("policy-quota-reset-active"));
+  peakReset.click();
+  assert.deepEqual(actions.calls.at(-1), ["resetPeakDefaults"]);
+});
+
+test("runtime telemetry opt-in draft, diff payload, and section 04 rendering with unambiguous copy", () => {
   const body = {
     ...bodyFixture(),
     telemetryBackends: ["claude-code", "codex", "kimi-web", "antigravity-cli"],
@@ -642,7 +698,10 @@ test("runtime telemetry opt-in draft, diff payload, and section 03 rendering", (
 
   const actions = actionRecorder();
   const root = region();
-  renderPolicyView(root, viewFixture({ body, draft: optedIn, baseline, advancedOpen: true }), "zh", actions);
+  renderPolicyView(root, viewFixture({ body, draft: optedIn, baseline, prefsOpen: true }), "zh", actions);
+  assert.match(root.textContent, /屏蔽原厂客户端遥测/);
+  assert.match(root.textContent, /Agent Union 自身不做任何遥测/);
+  assert.match(root.textContent, /已屏蔽/);
   const switches = find(root, (node) => (node.getAttribute("data-fk") ?? "").startsWith("telemetry:"));
   assert.deepEqual(
     switches.map((node) => [node.getAttribute("data-fk"), node.getAttribute("aria-pressed")]),

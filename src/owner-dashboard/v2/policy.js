@@ -3,11 +3,15 @@
 // comes from the server's policy preview endpoint.
 
 export const POLICY_PURPOSES = Object.freeze(["worker", "frontend-design", "image", "plan-review", "delivery-review"]);
-export const POLICY_SECTIONS = Object.freeze(["regular", "escalate", "advanced", "quota"]);
+export const POLICY_SECTIONS = Object.freeze(["regular", "escalate", "tidal", "prefs", "lanes"]);
 export const ESCALATE_CONDITIONS = Object.freeze(["surplus", "complex", "note"]);
+export const PEAK_DAYS = Object.freeze(["weekdays", "daily"]);
+export const PEAK_TIMEZONES = Object.freeze(["UTC+8", "UTC", "UTC-5", "UTC-8", "UTC+9", "UTC+1"]);
+export const DEFAULT_PEAK_TZ = "UTC+8";
+export const DEFAULT_PEAK_EFFECT = "自定义高峰";
 
 export function emptyPolicySections() {
-  return { regular: false, escalate: false, advanced: false, quota: false };
+  return { regular: false, escalate: false, tidal: false, prefs: false, lanes: false };
 }
 
 export function togglePolicySectionState(current, key) {
@@ -27,6 +31,70 @@ export const DEFAULT_POLICY_QUOTA = Object.freeze({
 const CONTROL_RE = /[\p{Cc}\u2028\u2029]/u;
 const asObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
 const asText = (value) => typeof value === "string" ? value : null;
+
+export function parsePeakHoursText(text) {
+  if (typeof text !== "string") return null;
+  const parts = text.split(/[,，]/).map((item) => item.trim()).filter(Boolean);
+  if (parts.length < 1 || parts.length > 4) return null;
+  let prevEnd = -1;
+  for (const seg of parts) {
+    const m = /^([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)$/.exec(seg);
+    if (m === null) return null;
+    const start = Number(m[1]) * 60 + Number(m[2]);
+    const end = Number(m[3]) * 60 + Number(m[4]);
+    if (start >= end || start < prevEnd) return null;
+    prevEnd = end;
+  }
+  return parts;
+}
+
+function peakDraftOf(rawPeak, defaultPeak) {
+  const src = rawPeak && typeof rawPeak === "object" ? rawPeak : null;
+  const def = defaultPeak && typeof defaultPeak === "object" ? defaultPeak : null;
+  if (src !== null) {
+    return {
+      enabled: true,
+      days: PEAK_DAYS.includes(src.days) ? src.days : "weekdays",
+      tz: PEAK_TIMEZONES.includes(src.tz) ? src.tz : DEFAULT_PEAK_TZ,
+      hoursText: Array.isArray(src.hours) ? src.hours.join(", ") : "",
+      effect: typeof src.effect === "string" && src.effect.trim() !== "" ? src.effect : DEFAULT_PEAK_EFFECT,
+    };
+  }
+  if (def !== null) {
+    return {
+      enabled: false,
+      days: PEAK_DAYS.includes(def.days) ? def.days : "weekdays",
+      tz: PEAK_TIMEZONES.includes(def.tz) ? def.tz : DEFAULT_PEAK_TZ,
+      hoursText: Array.isArray(def.hours) ? def.hours.join(", ") : "",
+      effect: typeof def.effect === "string" && def.effect.trim() !== "" ? def.effect : DEFAULT_PEAK_EFFECT,
+    };
+  }
+  return null;
+}
+
+function peakValueOf(peakDraft) {
+  if (!peakDraft || peakDraft.enabled !== true) return null;
+  const hours = parsePeakHoursText(peakDraft.hoursText);
+  if (hours === null || !PEAK_DAYS.includes(peakDraft.days) || !PEAK_TIMEZONES.includes(peakDraft.tz)) return null;
+  const effect = typeof peakDraft.effect === "string" && peakDraft.effect.trim() !== ""
+    ? peakDraft.effect.trim()
+    : DEFAULT_PEAK_EFFECT;
+  return {
+    days: peakDraft.days,
+    tz: peakDraft.tz,
+    hours,
+    effect,
+  };
+}
+
+function samePeakValue(left, right) {
+  if (left === null && right === null) return true;
+  if (left === null || right === null) return false;
+  return left.days === right.days
+    && (left.tz ?? DEFAULT_PEAK_TZ) === (right.tz ?? DEFAULT_PEAK_TZ)
+    && left.effect === right.effect
+    && JSON.stringify(left.hours) === JSON.stringify(right.hours);
+}
 const numStr = (value, fallback) => String(typeof value === "number" && Number.isFinite(value) ? value : fallback);
 const parseDecimal = (value) => {
   if (typeof value === "number") return Number.isFinite(value) ? value : NaN;
@@ -116,6 +184,7 @@ export function createPolicyDraft(body) {
   const rawAllowTelemetry = Array.isArray(policyObj.privacy?.allowTelemetry)
     ? policyObj.privacy.allowTelemetry.filter((backend) => typeof backend === "string")
     : [];
+  const defaultPeaks = asObject(source.defaultPeaks);
   return {
     routes: {
       purposes: Object.fromEntries(POLICY_PURPOSES.map((purpose) => [purpose, routeOf(purposes[purpose], Object.hasOwn(purposes, purpose))])),
@@ -129,6 +198,7 @@ export function createPolicyDraft(body) {
         held: prior.held === true || lane.held === true,
         dispatchHold: typeof prior.dispatchHold === "string" ? prior.dispatchHold : asText(lane.dispatchHold),
         hideOnDashboard: prior.hideOnDashboard === true || lane.hideOnDashboard === true,
+        peak: peakDraftOf(prior.peak, defaultPeaks[id]),
       }];
     })),
     privacy: {
@@ -243,6 +313,67 @@ export function setLaneGroupHeld(draft, lanes, held) {
 
 export function setLaneHidden(draft, lane, hidden) {
   return editLane(draft, lane, (entry) => { entry.hideOnDashboard = hidden === true; });
+}
+
+export function setLanePeakEnabled(draft, lane, enabled, defaultPeaks = null) {
+  return editLane(draft, lane, (entry) => {
+    const def = asObject(defaultPeaks)[lane] ?? null;
+    if (entry.peak === null || entry.peak === undefined) {
+      if (enabled !== true) return;
+      entry.peak = peakDraftOf(def ?? { days: "weekdays", tz: DEFAULT_PEAK_TZ, hours: ["14:00-18:00"], effect: DEFAULT_PEAK_EFFECT }, def);
+      return;
+    }
+    entry.peak = { ...entry.peak, enabled: enabled === true };
+  });
+}
+
+export function setLanePeakField(draft, lane, field, value) {
+  if (!["days", "tz", "hoursText"].includes(field)) return draft;
+  return editLane(draft, lane, (entry) => {
+    if (!entry.peak) return;
+    entry.peak = { ...entry.peak, [field]: typeof value === "string" ? value : "" };
+  });
+}
+
+export function addLanePeak(draft, lane, defaultPeaks = null) {
+  return editLane(draft, lane, (entry) => {
+    if (entry.peak !== null && entry.peak !== undefined) {
+      entry.peak = { ...entry.peak, enabled: true };
+      return;
+    }
+    const def = asObject(defaultPeaks)[lane] ?? null;
+    entry.peak = peakDraftOf(def ?? { days: "weekdays", tz: DEFAULT_PEAK_TZ, hours: ["14:00-18:00"], effect: DEFAULT_PEAK_EFFECT }, def);
+  });
+}
+
+export function removeLanePeak(draft, lane, defaultPeaks = null) {
+  return editLane(draft, lane, (entry) => {
+    const def = asObject(defaultPeaks)[lane] ?? null;
+    if (def !== null) entry.peak = peakDraftOf(null, def);
+    else entry.peak = null;
+  });
+}
+
+export function resetPeakDefaults(draft, defaultPeaks = null) {
+  const defs = asObject(defaultPeaks);
+  const next = clonePolicyDraft(draft);
+  for (const [id, entry] of Object.entries(next.lanePolicy)) {
+    const def = defs[id] ?? null;
+    entry.peak = peakDraftOf(def, def);
+  }
+  return next;
+}
+
+export function isPeaksDefault(draft, defaultPeaks = null) {
+  const defs = asObject(defaultPeaks);
+  for (const [id, entry] of Object.entries(asObject(draft?.lanePolicy))) {
+    const current = entry.peak?.enabled === true
+      ? (peakValueOf(entry.peak) ?? { invalid: entry.peak.hoursText })
+      : null;
+    const base = defs[id] ? peakValueOf(peakDraftOf(defs[id], defs[id])) : null;
+    if (current?.invalid !== undefined || !samePeakValue(current, base)) return false;
+  }
+  return true;
 }
 
 export function setBackendTelemetry(draft, backend, allowed, supportedBackends = null) {
@@ -402,6 +533,9 @@ export function validatePolicyDraft(draft) {
     if (entry.dispatchHold !== null && (typeof entry.dispatchHold !== "string" || CONTROL_RE.test(entry.dispatchHold) || entry.dispatchHold.trim().length > 200)) {
       errors.push({ purpose: null, field: "dispatchHold", lane });
     }
+    if (entry.peak?.enabled === true && peakValueOf(entry.peak) === null) {
+      errors.push({ purpose: null, field: "peak", lane });
+    }
   }
   if (draft.routes.quota !== undefined && quotaInvalid(draft.routes.quota)) {
     errors.push({ purpose: null, field: "quota" });
@@ -424,9 +558,10 @@ export function summarizePolicyDiff(baseline, draft) {
     if (changes.length > 0) out.push({ purpose, changes });
   }
   const changes = [];
-  for (const [field, label] of [["held", "held"], ["hideOnDashboard", "hidden"]]) {
+  for (const [field, label] of [["held", "held"], ["hideOnDashboard", "hidden"], ["peak", "peak"]]) {
     const count = Object.keys(draft.lanePolicy).filter((lane) => {
       if (field === "held") return baseline.lanePolicy[lane]?.held !== draft.lanePolicy[lane].held || baseline.lanePolicy[lane]?.dispatchHold !== draft.lanePolicy[lane].dispatchHold;
+      if (field === "peak") return !samePeakValue(peakValueOf(baseline.lanePolicy[lane]?.peak), peakValueOf(draft.lanePolicy[lane]?.peak));
       return baseline.lanePolicy[lane]?.hideOnDashboard !== draft.lanePolicy[lane].hideOnDashboard;
     }).length;
     if (count > 0) changes.push(`${label}:${count}`);
@@ -456,11 +591,16 @@ function routePayload(route) {
 }
 
 function lanePolicyPayload(entry) {
-  return {
+  const out = {
     held: entry.held === true,
     dispatchHold: entry.held === true ? (typeof entry.dispatchHold === "string" && entry.dispatchHold.trim() !== "" ? entry.dispatchHold.trim() : null) : null,
     hideOnDashboard: entry.hideOnDashboard === true,
   };
+  if (entry.peak !== undefined && entry.peak !== null) {
+    const peak = peakValueOf(entry.peak);
+    if (entry.peak.enabled !== true || peak !== null) out.peak = peak;
+  }
+  return out;
 }
 
 export function buildPreviewPayload(draft) {
@@ -516,6 +656,9 @@ export function buildSavePayload(draft, expectedVersion, baseline = null) {
       patch.dispatchHold = after.dispatchHold;
     }
     if (before.hideOnDashboard !== after.hideOnDashboard) patch.hideOnDashboard = after.hideOnDashboard;
+    const beforePeak = peakValueOf(baseline.lanePolicy[lane]?.peak);
+    const afterPeak = peakValueOf(entry.peak);
+    if (!samePeakValue(beforePeak, afterPeak)) patch.peak = afterPeak;
     if (Object.keys(patch).length > 0) changedLanes[lane] = patch;
   }
   if (Object.keys(changedLanes).length > 0) payload.lanePolicy = changedLanes;

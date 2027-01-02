@@ -441,3 +441,51 @@ test("reads, previews, saves and clears privacy.allowTelemetry while rejecting u
   assert.deepEqual(cleared.policy.privacy, { allowTelemetry: [] });
   assert.equal(Object.hasOwn(JSON.parse(readFileSync(registryPath, "utf8")), "privacy"), false);
 });
+
+test("reads, previews, saves, disables and resets lanePolicy.peak overrides", async (t) => {
+  const { registryPath, service } = fixture(t);
+  const initial = await service.read({ writable: true });
+  assert.deepEqual(initial.peakDays, ["weekdays", "daily"]);
+  assert.ok(initial.peakTimezones.includes("UTC+8") && initial.peakTimezones.includes("UTC-5"));
+
+  // Reject malformed peak shapes without writing.
+  for (const badPeak of [
+    "14:00-18:00",
+    { days: "weekends", hours: ["14:00-18:00"] },
+    { days: "daily", hours: ["18:00-14:00"] },
+    { days: "daily", hours: ["14:00-18:00"], tz: "UTC+14" },
+  ]) {
+    const res = await service.preview({ lanePolicy: { sol: { peak: badPeak } } });
+    assert.deepEqual([res.ok, res.status, res.error], [false, 400, "validation_failed"]);
+  }
+
+  // Add a custom peak on a lane without builtin peak (sol).
+  const added = await service.save({
+    expectedVersion: initial.version,
+    lanePolicy: {
+      sol: { peak: { days: "daily", tz: "UTC-5", hours: ["09:00-12:00", "14:00-18:00"], effect: "美东高峰" } },
+    },
+  });
+  assert.equal(added.ok, true);
+  assert.deepEqual(JSON.parse(readFileSync(registryPath, "utf8")).lanePolicy.sol.peak, {
+    days: "daily",
+    hours: ["09:00-12:00", "14:00-18:00"],
+    effect: "美东高峰",
+    tz: "UTC-5",
+  });
+  assert.deepEqual(added.policy.lanePolicy.sol.peak, {
+    days: "daily",
+    tz: "UTC-5",
+    hours: ["09:00-12:00", "14:00-18:00"],
+    effect: "美东高峰",
+  });
+
+  // Clearing back to null removes lanePolicy.sol.peak since sol has no builtin peak.
+  const cleared = await service.save({
+    expectedVersion: added.version,
+    lanePolicy: { sol: { peak: null } },
+  });
+  assert.equal(cleared.ok, true);
+  assert.equal(cleared.policy.lanePolicy.sol.peak, null);
+  assert.equal(Object.hasOwn(JSON.parse(readFileSync(registryPath, "utf8")).lanePolicy?.sol ?? {}, "peak"), false);
+});

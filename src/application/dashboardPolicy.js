@@ -3,9 +3,10 @@ import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
 
 import {
-  ESCALATE_NOTE_MAX_CHARS, ESCALATE_WHEN_VALUES, KNOWN_BACKENDS, ROUTE_LOCK_LEVELS, ROUTE_NOTE_MAX_CHARS,
-  ROUTE_NOTES_MAX, ROUTE_PURPOSES, normalizeAgent, privacyFromDoc, readRegistryAttempt, registryFromDoc,
-  routesFromDoc, validUse,
+  DEFAULT_PEAK_EFFECT, DEFAULT_PEAK_TZ, ESCALATE_NOTE_MAX_CHARS, ESCALATE_WHEN_VALUES, KNOWN_BACKENDS,
+  PEAK_DAYS, PEAK_TIMEZONES, ROUTE_LOCK_LEVELS, ROUTE_NOTE_MAX_CHARS, ROUTE_NOTES_MAX, ROUTE_PURPOSES,
+  normalizeAgent, normalizePeak, privacyFromDoc, readRegistryAttempt, registryFromDoc, routesFromDoc,
+  validPeak, validUse,
 } from "../registry.js";
 import { DISPATCH_HOLD_MAX_CHARS, validDispatchHold } from "../dispatchResolution.js";
 import {
@@ -64,6 +65,9 @@ export const EMPTY_DASHBOARD_POLICY = Object.freeze({
   preview: null,
   complexCriteria: COMPLEX_ESCALATE_CRITERIA,
   quotaDefaults: DEFAULT_QUOTA_TEMPLATE,
+  peakDays: PEAK_DAYS,
+  peakTimezones: PEAK_TIMEZONES,
+  defaultPeaks: Object.freeze({}),
   telemetryBackends: TELEMETRY_BACKENDS,
   telemetryBackendBrands: TELEMETRY_BACKEND_BRANDS,
   purposesOrder: ROUTE_PURPOSES,
@@ -157,8 +161,47 @@ function normalizeRoute(entry, purpose) {
   return route;
 }
 
+function projectPeakRule(peak) {
+  if (!peak || typeof peak !== "object") return null;
+  return {
+    days: peak.days,
+    tz: peak.tz ?? DEFAULT_PEAK_TZ,
+    hours: [...peak.hours],
+    effect: peak.effect,
+  };
+}
+
+function samePeakRule(left, right) {
+  if (left == null && right == null) return true;
+  if (left == null || right == null) return false;
+  return left.days === right.days
+    && (left.tz ?? DEFAULT_PEAK_TZ) === (right.tz ?? DEFAULT_PEAK_TZ)
+    && left.effect === right.effect
+    && JSON.stringify(left.hours) === JSON.stringify(right.hours);
+}
+
+function normalizePeakInput(value) {
+  if (value === null) return null;
+  if (!allows(value, ["days", "hours", "effect", "tz"])) {
+    throw new PolicyValidation("peak", "高峰时段须为白名单对象或 null");
+  }
+  const effect = typeof value.effect === "string" && value.effect.trim() !== ""
+    ? value.effect.trim()
+    : DEFAULT_PEAK_EFFECT;
+  const candidate = {
+    days: value.days,
+    hours: value.hours,
+    effect,
+    ...(value.tz !== undefined && value.tz !== DEFAULT_PEAK_TZ ? { tz: value.tz } : {}),
+  };
+  if (!validPeak(candidate)) {
+    throw new PolicyValidation("peak", "高峰时段须填写合法生效日、时区和不重叠的 HH:MM-HH:MM 时段");
+  }
+  return normalizePeak(candidate);
+}
+
 function normalizeLanePolicy(id, entry) {
-  if (!isValidCanonicalAgentId(id) || !allows(entry, ["held", "dispatchHold", "hideOnDashboard"])) {
+  if (!isValidCanonicalAgentId(id) || !allows(entry, ["held", "dispatchHold", "hideOnDashboard", "peak"])) {
     throw new PolicyValidation("lanePolicy", "车道设置须使用有效车道 id 和白名单字段");
   }
   const { held, hideOnDashboard, dispatchHold } = entry;
@@ -175,9 +218,11 @@ function normalizeLanePolicy(id, entry) {
     }
     if (dispatchHold.trim() !== "") hold = policyText(dispatchHold, DISPATCH_HOLD_MAX_CHARS, "dispatchHold");
   }
+  const hasPeak = Object.hasOwn(entry, "peak");
   return {
     dispatchHold: held === false ? null : (hold ?? (held === true ? DEFAULT_DASHBOARD_HOLD : undefined)),
     hideOnDashboard,
+    ...(hasPeak ? { peak: normalizePeakInput(entry.peak) } : {}),
   };
 }
 
@@ -412,7 +457,7 @@ function mergeQuotaIntoRoutes(routesDoc, incomingQuota) {
   else delete routesDoc.quota;
 }
 
-function mergePolicyIntoDoc(rawDoc, draft, declaredIds, redactText = null) {
+function mergePolicyIntoDoc(rawDoc, draft, declaredIds, redactText = null, builtinPeaksById = null) {
   const doc = structuredClone(rawDoc);
   if (doc.routes !== undefined && !object(doc.routes)) {
     throw new PolicyValidation("routes", "原路线表须为对象");
@@ -445,9 +490,16 @@ function mergePolicyIntoDoc(rawDoc, draft, declaredIds, redactText = null) {
     else if (entry.dispatchHold !== undefined) next.dispatchHold = preserveRawText(entry.dispatchHold, prior?.dispatchHold, redactText);
     if (entry.hideOnDashboard === false) delete next.hideOnDashboard;
     else if (entry.hideOnDashboard === true) next.hideOnDashboard = true;
+    if (Object.hasOwn(entry, "peak")) {
+      const builtin = builtinPeaksById?.get(id) ?? null;
+      if (samePeakRule(entry.peak, builtin)) delete next.peak;
+      else if (entry.peak === null) next.peak = null;
+      else next.peak = normalizePeak(entry.peak);
+    }
     if ((next.use !== undefined && !validUse(next.use))
       || (next.dispatchHold !== undefined && validDispatchHold(next.dispatchHold) === null)
-      || (next.hideOnDashboard !== undefined && next.hideOnDashboard !== true)) {
+      || (next.hideOnDashboard !== undefined && next.hideOnDashboard !== true)
+      || (next.peak !== undefined && next.peak !== null && !validPeak(next.peak))) {
       throw new PolicyValidation("lanePolicy", "编辑后的车道设置含无效值");
     }
     if (Object.keys(next).length === 0) delete doc.lanePolicy[id];
@@ -470,9 +522,9 @@ function knownRouteLaneIds(doc, declaredIds) {
   return new Set([...declaredIds, ...Object.keys(doc.agents ?? {})].filter(isValidCanonicalAgentId));
 }
 
-function validateCandidate(rawDoc, draft, lanesDoc, redactText = null) {
+function validateCandidate(rawDoc, draft, lanesDoc, redactText = null, builtinPeaksById = null) {
   const declaredIds = new Set(lanesDoc?.lanes?.map(({ id }) => id) ?? []);
-  const mergedDoc = mergePolicyIntoDoc(rawDoc, draft, declaredIds, redactText);
+  const mergedDoc = mergePolicyIntoDoc(rawDoc, draft, declaredIds, redactText, builtinPeaksById);
   const routesResult = routesFromDoc(mergedDoc.routes, { laneIds: knownRouteLaneIds(mergedDoc, declaredIds) });
   for (const { purpose, field, structural } of routesResult.meta.issues) {
     if (structural || (purpose !== null && Object.hasOwn(draft.routes?.purposes ?? {}, purpose))
@@ -573,21 +625,27 @@ export function createDashboardPolicy({
     const routesResult = routesFromDoc(rawDoc.routes, { laneIds: knownRouteLaneIds(rawDoc, declaredIds) });
     const { rows, view, registryAgents, nowMs, quotaStates, preview, text } = await calculate(handle, routesResult);
     const hidden = handle.dashboardHiddenLanes();
+    const laneViewById = new Map((handle.laneView().rows ?? []).map((row) => [row.id, row]));
     const lanes = rows.map((row) => {
       const brand = brandFor(registryAgents[row.id] ?? {
         id: row.id, backend: row.backend, model: { id: row.modelId, providerID: row.providerID },
       });
       const dispatchHold = text(row.dispatchHold);
       const { state, brief, leftPct, reason } = quotaStates[row.id];
+      const lv = laneViewById.get(row.id);
+      const effectivePeak = lv?.effectivePeak !== undefined ? lv.effectivePeak : (row.traits?.peak ?? null);
       return {
         id: row.id, brand: QUOTA_BRANDS.includes(brand) ? brand : null, backend: text(row.backend),
         modelId: text(row.modelId), effort: text(row.effort), family: text(row.family ?? laneFamilyLabelOfAxes(row)),
         wiring: row.wiring, certification: text(row.certification), cost: text(row.traits?.cost),
-        quotaPool: text(row.traits?.quotaPool), peak: peakNowAt(row.traits?.peak, nowMs),
+        quotaPool: text(row.traits?.quotaPool), peak: peakNowAt(effectivePeak, nowMs),
         held: dispatchHold !== null, dispatchHold, hideOnDashboard: hidden.has(row.id), hasUse: row.use != null,
         quota: { state, brief: text(brief), leftPct, reason: text(reason) },
       };
     });
+    const defaultPeaks = Object.fromEntries(rows
+      .filter((row) => declaredIds.has(row.id) && laneViewById.get(row.id)?.builtinPeak != null)
+      .map((row) => [row.id, projectPeakRule(laneViewById.get(row.id).builtinPeak)]));
     const purposes = Object.fromEntries(Object.entries(routesResult.routes?.purposes ?? {}).map(
       ([purpose, { order, mode, lock, escalateRules, fallback }]) =>
         [purpose, { order, mode, lock, escalateRules: projectRules(escalateRules, text), fallback }],
@@ -595,6 +653,7 @@ export function createDashboardPolicy({
     const privacy = privacyFromDoc(rawDoc);
     return {
       ...EMPTY_DASHBOARD_POLICY, configured: true, writable, version: sha256OfRaw(raw), lanes, preview,
+      defaultPeaks,
       policy: {
         routes: {
           purposes,
@@ -603,7 +662,11 @@ export function createDashboardPolicy({
           quota: projectQuota(routesResult.routes?.quota),
         },
         lanePolicy: Object.fromEntries(lanes.filter(({ id }) => declaredIds.has(id))
-          .map(({ id, held, dispatchHold, hideOnDashboard }) => [id, { held, dispatchHold, hideOnDashboard }])),
+          .map(({ id, held, dispatchHold, hideOnDashboard }) => {
+            const lv = laneViewById.get(id);
+            const eff = lv?.effectivePeak !== undefined ? lv.effectivePeak : null;
+            return [id, { held, dispatchHold, hideOnDashboard, peak: projectPeakRule(eff) }];
+          })),
         privacy: {
           allowTelemetry: TELEMETRY_BACKENDS.filter((backend) => privacy.allowTelemetry.includes(backend)),
         },
@@ -625,7 +688,9 @@ export function createDashboardPolicy({
       if (!attempt.registry) return failure(503, "unavailable");
       const redact = createSecretRedactor().redactString;
       const redactText = (value) => typeof value === "string" ? foldAbsolutePaths(redactSecretShapes(redact(value))) : null;
-      const { handle, routesResult } = validateCandidate(rawDoc, draft, attempt.lanesDoc, redactText);
+      const builtinPeaksById = new Map((attempt.registry.laneView().rows ?? [])
+        .map((row) => [row.id, row.builtinPeak ?? null]));
+      const { handle, routesResult } = validateCandidate(rawDoc, draft, attempt.lanesDoc, redactText, builtinPeaksById);
       const computed = await calculate(handle, routesResult);
       return {
         ok: true, preview: computed.preview, issues: [...computed.view.issues, ...routesResult.issues].map(computed.text),
@@ -660,7 +725,9 @@ export function createDashboardPolicy({
       if (!attempt.registry) throw new PolicyValidation("registry", "原注册表结构无效");
       const redact = createSecretRedactor().redactString;
       const redactText = (value) => typeof value === "string" ? foldAbsolutePaths(redactSecretShapes(redact(value))) : null;
-      const { mergedDoc } = validateCandidate(rawDoc, draft, attempt.lanesDoc, redactText);
+      const builtinPeaksById = new Map((attempt.registry.laneView().rows ?? [])
+        .map((row) => [row.id, row.builtinPeak ?? null]));
+      const { mergedDoc } = validateCandidate(rawDoc, draft, attempt.lanesDoc, redactText, builtinPeaksById);
       const backupPath = writeBackupExclusive(registryPath, stamp, raw, {
         onCandidate: (_path, index) => { if (index > 0) checkIgnore(index); },
       });

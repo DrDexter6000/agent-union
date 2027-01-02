@@ -863,7 +863,7 @@ export function pairedDefaultRegistryPath(codeRoot = CODE_ROOT) {
 }
 
 /** lanePolicy.<车道> 的生效键（未知键判定用，不含已退役键）。 */
-const LANE_POLICY_KEYS = Object.freeze(["dispatchHold", "hideOnDashboard", "use"]);
+const LANE_POLICY_KEYS = Object.freeze(["dispatchHold", "hideOnDashboard", "use", "peak"]);
 /** 已退役的 lanePolicy 子键：读到时不报错、不生效，validate 各给一行可删提示。 */
 const LANE_POLICY_RETIRED_KEYS = Object.freeze(["costTier", "ratings", "ratedAgainst"]);
 /** 已退役的私有层顶层键（由 routes 取代）：读到时不报错、不生效。 */
@@ -997,6 +997,16 @@ function personalFromDoc(doc, laneIds = null, routeLaneIds = laneIds) {
           const use = validUse(rawUse);
           if (use !== null) policy.use = use;
           else issues.push(`lanePolicy["${shownId}"].use 不合法（去首尾空白后 1–${USE_MAX_CHARS} 字、无控制字符），按未给处理`);
+        }
+        if (Object.prototype.hasOwnProperty.call(entry, "peak") && entry.peak !== undefined) {
+          const rawPeak = entry.peak;
+          if (rawPeak === null) {
+            policy.peak = null;
+          } else if (validPeak(rawPeak)) {
+            policy.peak = normalizePeak(rawPeak);
+          } else {
+            issues.push(`lanePolicy["${shownId}"].peak 不合法（须为 null 或合法高峰时段对象），按内置默认处理`);
+          }
         }
         lanePolicy[id] = policy;
       }
@@ -2008,12 +2018,40 @@ export function validPeakHours(hours) {
   return true;
 }
 
-/** peak 合法形（152 批）：恰好 {days,hours,effect} 三键；days 只取 "weekdays"；
- *  hours 见 validPeakHours；effect 是一句短文字（无控制字符）。 */
+export const PEAK_DAYS = Object.freeze(["weekdays", "daily"]);
+export const PEAK_TIMEZONES = Object.freeze(["UTC+8", "UTC", "UTC-5", "UTC-8", "UTC+9", "UTC+1"]);
+export const DEFAULT_PEAK_TZ = "UTC+8";
+export const DEFAULT_PEAK_EFFECT = "自定义高峰";
+
+/** 将 PEAK_TIMEZONES 内的时区标签解析为相对 UTC 的分钟偏移（不合法返回 null）。 */
+export function peakOffsetMinutes(tz) {
+  if (tz === undefined || tz === null || tz === DEFAULT_PEAK_TZ) return 8 * 60;
+  if (!PEAK_TIMEZONES.includes(tz)) return null;
+  if (tz === "UTC") return 0;
+  const m = /^UTC([+-])(\d+)$/.exec(tz);
+  if (!m) return null;
+  return (m[1] === "-" ? -1 : 1) * Number(m[2]) * 60;
+}
+
+/** 规范化已过 validPeak 的 peak 对象（默认 UTC+8 不写 tz 键，保持旧形状字节一致）。 */
+export function normalizePeak(peak) {
+  return {
+    days: peak.days,
+    hours: [...peak.hours],
+    effect: peak.effect,
+    ...(peak.tz !== undefined && peak.tz !== DEFAULT_PEAK_TZ ? { tz: peak.tz } : {}),
+  };
+}
+
+/** peak 合法形：{days,hours,effect,tz?}；days 为 weekdays/daily；
+ *  hours 见 validPeakHours；effect 是一句短文字（无控制字符）；tz 可选（缺省 UTC+8）。 */
 export function validPeak(peak) {
-  return isPlainObjectValue(peak)
-    && Object.keys(peak).length === 3
-    && peak.days === "weekdays"
+  if (!isPlainObjectValue(peak)) return false;
+  const keys = Object.keys(peak);
+  const allowed = ["days", "hours", "effect", "tz"];
+  if (keys.length < 3 || keys.length > 4 || !keys.every((k) => allowed.includes(k))) return false;
+  if (Object.prototype.hasOwnProperty.call(peak, "tz") && !PEAK_TIMEZONES.includes(peak.tz)) return false;
+  return PEAK_DAYS.includes(peak.days)
     && validPeakHours(peak.hours)
     && isStr(peak.effect, 1, PEAK_EFFECT_MAX_CHARS)
     && !traitHasControlChars(peak.effect);
@@ -2060,7 +2098,7 @@ export function validateTraitEntry(id, entry) {
       cost: entry.cost,
       ...(entry.quotaPool !== undefined ? { quotaPool: entry.quotaPool } : {}),
       ...(peakOk && entry.peak !== undefined
-        ? { peak: { days: entry.peak.days, hours: [...entry.peak.hours], effect: entry.peak.effect } }
+        ? { peak: normalizePeak(entry.peak) }
         : {}),
       caveats: [...entry.caveats],
       contextWindow: {
@@ -2215,12 +2253,14 @@ function attachLaneFacts(handle, lanesDoc, overrides, options, personal = null) 
   const holdsById = new Map();
   const usagesById = new Map();
   const hiddenById = new Set();
+  const peaksById = new Map();
   for (const lane of (Array.isArray(lanesDoc?.lanes) ? lanesDoc.lanes : [])) {
     if (!lane || typeof lane.id !== "string") continue;
     const policyEntry = lanePolicyEntryOf(lanePolicy, lane.id);
     if (policyEntry.dispatchHold != null) holdsById.set(lane.id, policyEntry.dispatchHold);
     if (policyEntry.hideOnDashboard === true) hiddenById.add(lane.id);
     if (policyEntry.use != null) usagesById.set(lane.id, { use: policyEntry.use });
+    if (Object.prototype.hasOwnProperty.call(policyEntry, "peak")) peaksById.set(lane.id, policyEntry.peak);
   }
   // 暂停映射读取面（laneDispatchHold/onboarding/doctor/名册 join）只在车道表可用时
   // 给出条目（表结构坏/缺失=空映射，不猜）。
@@ -2243,7 +2283,7 @@ function attachLaneFacts(handle, lanesDoc, overrides, options, personal = null) 
   };
   const laneViewOf = () => {
     if (laneViewCache === null) {
-      laneViewCache = { lanesDoc, rows: composeLaneView(lanesDoc, laneProfilesOf(), overrides, holdsById, usagesById) };
+      laneViewCache = { lanesDoc, rows: composeLaneView(lanesDoc, laneProfilesOf(), overrides, holdsById, usagesById, peaksById) };
     }
     return laneViewCache;
   };
@@ -2356,7 +2396,7 @@ export function makeLaneFactsHandle(lanesDoc, options = {}) {
  * @param {Map<string,object>} [usagesById] 按车道的 {use}（同 holdsById）。缺席=null。
  * @returns {object[]} 每条车道一行
  */
-export function composeLaneView(lanesDoc, traitsResult, overrides = {}, holdsById = null, usagesById = null) {
+export function composeLaneView(lanesDoc, traitsResult, overrides = {}, holdsById = null, usagesById = null, peaksById = null) {
   const laneList = Array.isArray(lanesDoc?.lanes) ? lanesDoc.lanes : [];
   const traits = traitsResult && typeof traitsResult === "object" ? traitsResult : EMPTY_LANE_TRAITS;
   const overridesOf = isPlainObjectValue(overrides) ? overrides : {};
@@ -2381,9 +2421,17 @@ export function composeLaneView(lanesDoc, traitsResult, overrides = {}, holdsByI
     // 展示条目只留硬事实（peak/cost/quotaPool/caveats/contextWindow/
     // multimodal/effortNote/concurrencyNote）；旧格式残留的退役键不生效。
     let displayTraits = null;
+    let builtinPeak = null;
     if (entry !== null) {
       const { ratings: _ratings, ratedAgainst: _ratedAgainst, costTier: _costTier, ...rest } = entry;
-      displayTraits = rest;
+      builtinPeak = rest.peak ?? null;
+      displayTraits = { ...rest };
+    }
+    const hasPeakOverride = peaksById?.has(id) === true;
+    const effectivePeak = hasPeakOverride ? peaksById.get(id) : builtinPeak;
+    if (hasPeakOverride && displayTraits !== null) {
+      if (effectivePeak === null) delete displayTraits.peak;
+      else displayTraits.peak = effectivePeak;
     }
     // TD-283：Owner 的暂停派发说明（lanePolicy 原话；派发门据此拦截）；与
     // dispatchHolds() 同一张按 id 的 Map（重复 id 的两行同取一份原话）。
@@ -2398,6 +2446,9 @@ export function composeLaneView(lanesDoc, traitsResult, overrides = {}, holdsByI
       wiring: enabled ? composeLaneEntry(lane, overridesOf[id]) : null,
       dispatchHold,
       use,
+      builtinPeak,
+      effectivePeak,
+      peakOverridden: hasPeakOverride,
       traits: displayTraits,
       traitsState,
     });

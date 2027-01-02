@@ -36,7 +36,7 @@ import {
   BEIJING_OFFSET_MS,
   WEEKDAY_LABELS,
 } from "../../src/application/laneProfile.js";
-import { readLaneTraits } from "../../src/registry.js";
+import { readLaneTraits, registryFromDoc } from "../../src/registry.js";
 import { aggregateLeadPreflight } from "../../src/application/leadPreflight.js";
 import { loadLanesConfig } from "../../src/dispatchResolution.js";
 
@@ -85,8 +85,8 @@ test("152 peak 校验：合法形状（单段/双段/恰好相接）归一通过
 test("152 peak 校验：非法形状降级为缺席 + 恰一条观察，车道照常投影", () => {
   const badCases = [
     { ...GLM_PEAK, hours: ["18:00-02:00"] },                 // 跨午夜（start>=end）
-    { ...GLM_PEAK, hours: ["14:00-18:00"], days: "daily" },  // days 非 weekdays
     { ...GLM_PEAK, hours: ["14:00-18:00"], days: "weekends" },
+    { ...GLM_PEAK, tz: "UTC+14" },                           // 未知时区
     { ...DS_PEAK, hours: ["09:00-13:00", "12:00-14:00"] },   // 重叠
     { ...DS_PEAK, hours: ["14:00-18:00", "09:00-12:00"] },   // 乱序
     { ...GLM_PEAK, hours: ["09:00-10:00", "10:00-11:00", "11:00-12:00", "13:00-14:00", "15:00-16:00"] }, // 超 4 段
@@ -206,7 +206,7 @@ test("152 peakNowAt：周五晚间、周六、周日 → until 到周一第一�
 
 test("152 peakNowAt：非法输入返回 null；beijingNowLabel 出固定格式", () => {
   assert.equal(peakNowAt(GLM_PEAK, Number.NaN), null, "nowMs 非有限数");
-  assert.equal(peakNowAt({ days: "daily", hours: ["14:00-18:00"], effect: "x" }, bjEpoch(2026, 11, 26, 15, 0)), null,
+  assert.equal(peakNowAt({ days: "weekends", hours: ["14:00-18:00"], effect: "x" }, bjEpoch(2026, 11, 26, 15, 0)), null,
     "peak 形状不合法 → null（投影侧按缺席处理）");
   assert.equal(beijingNowLabel(bjEpoch(2026, 11, 26, 22, 15)), "周四 22:15");
   assert.equal(beijingNowLabel(bjEpoch(2026, 11, 29, 9, 5)), "周日 09:05");
@@ -467,4 +467,42 @@ test("152 真实数据：四条车道的 peak 合法；cost 无时段与 UTC 换
     }
     assert.equal(typeof row.quotaPool, "string", `${row.id} 投影行带 quotaPool`);
   }
+});
+
+test("daily 高峰、自定义固定时区偏移（UTC-5）与 lanePolicy.peak 覆写/停用", () => {
+  const dailyUsEast = { days: "daily", tz: "UTC-5", hours: ["09:00-12:00"], effect: "美东高峰" };
+  assert.equal(validPeak(dailyUsEast), true);
+  // 2026-11-28 是周六；UTC 15:00 = UTC-5 10:00（周六仍算高峰，因 days="daily"）
+  const satUtc15 = Date.UTC(2026, 10, 28, 15, 0);
+  assert.deepEqual(peakNowAt(dailyUsEast, satUtc15), {
+    state: "peak",
+    until: "2026-11-28T12:00:00-05:00",
+    untilLocal: "12:00",
+  });
+  // UTC 18:00 = UTC-5 13:00 → 周六已过 12:00，下次是周日 09:00
+  const satUtc18 = Date.UTC(2026, 10, 28, 18, 0);
+  assert.deepEqual(peakNowAt(dailyUsEast, satUtc18), {
+    state: "off_peak",
+    until: "2026-11-29T09:00:00-05:00",
+    untilLocal: "周日 09:00",
+  });
+
+  // lanePolicy.peak 覆写与 null 停用
+  const lanesDoc = loadLanesConfig();
+  const handle = registryFromDoc({
+    laneOverrides: { "glm-pro": { cwd: "D:\\repo" }, sol: { cwd: "D:\\repo" } },
+    lanePolicy: {
+      "glm-pro": { peak: null },
+      sol: { peak: dailyUsEast },
+    },
+  }, lanesDoc);
+  const glmRow = handle.laneById("glm-pro");
+  assert.equal(glmRow.effectivePeak, null, "glm-pro 内置高峰被显式停用");
+  assert.ok(glmRow.builtinPeak !== null, "builtinPeak 仍保留内置默认值供恢复");
+  assert.equal("peak" in glmRow.traits, false, "displayTraits.peak 已移除");
+
+  const solRow = handle.laneById("sol");
+  assert.deepEqual(solRow.effectivePeak, dailyUsEast, "sol 新增自定义高峰生效");
+  assert.equal(solRow.builtinPeak, null, "sol 无内置高峰");
+  assert.deepEqual(solRow.traits.peak, dailyUsEast, "displayTraits.peak 反映自定义高峰");
 });
