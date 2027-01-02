@@ -208,7 +208,7 @@ test("serve (272): a leftover link.key is deleted before listen, and the server 
   clearInterval(hold);
   assert.deepEqual(setup.w.exits, [0], "the unpublished candidate exited as a late loser");
   assert.equal(existsSync(keyFile), false, "the retired key file is gone");
-  assert.deepEqual(Object.keys(created[0]).sort(), ["host", "lan", "port", "runDir"], "the server gets the listen facts only (LAN batch: lan + host; no key path, no secret)");
+  assert.deepEqual(Object.keys(created[0]).sort(), ["host", "lan", "port", "runDir", "updateService"], "the server gets the listen facts and manual update service only (no key path, no secret)");
   assert.equal(created[0].runDir, setup.runDir);
   assert.deepEqual([created[0].lan, created[0].host], [true, "0.0.0.0"], "the DEFAULT serve is the dual-bind LAN mode");
 });
@@ -232,7 +232,9 @@ test("serve: 进程配置带注册表路径时，同时接入额度和派工策�
     "额度面是 { read, close } 形状的服务（注册表路径在它自己肚子里，不进服务配置）");
   const policy = created[0].policyService;
   for (const method of ["read", "preview", "save"]) assert.equal(typeof policy[method], "function");
-  assert.deepEqual(Object.keys(created[0]).sort(), ["host", "lan", "policyService", "port", "quotaBoard", "runDir"]);
+  const update = created[0].updateService;
+  for (const method of ["read", "check"]) assert.equal(typeof update[method], "function");
+  assert.deepEqual(Object.keys(created[0]).sort(), ["host", "lan", "policyService", "port", "quotaBoard", "runDir", "updateService"]);
 });
 
 test("serve (272): an undeletable link.key (a directory) does not stop the start", async (t) => {

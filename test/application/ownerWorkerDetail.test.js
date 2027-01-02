@@ -2068,19 +2068,20 @@ test("闭集：交付物的 kind / state / reason 都落在导出的闭集里（
   }
 });
 
-test("路由是闭集：服务源码里的 /api/ 路由恰好是这 14 个（10 条读路由 + LAN 批 auth/lan + 派工设定 policy/policy/preview）；其余 /api/* 固定 404", async () => {
+test("路由是闭集：服务源码里的 /api/ 路由恰好是这 15 个（10 条读路由 + LAN 批 auth/lan + 派工设定 policy/policy/preview + 手动检查更新 update）；其余 /api/* 固定 404", async () => {
   const src = readFileSync(join(fileURLToPath(new URL(".", import.meta.url)), "../..", "src", "ownerDashboardServer.js"), "utf8");
   // 第 141c 批：路径允许一级或两级（`/api/worker/activity`）。旧正则只认一级，会让新路由悄悄漏出守卫。
   const declared = new Set([...src.matchAll(/"\/api\/([a-z]+(?:\/[a-z]+)?)"/g)].map((m) => m[1]));
   assert.deepEqual(
     [...declared].sort(),
-    ["artifact", "attention", "auth", "lan", "overview", "period", "policy", "policy/preview", "quota", "worker", "worker/activity", "worker/event", "worker/stream", "workers"],
+    ["artifact", "attention", "auth", "lan", "overview", "period", "policy", "policy/preview", "quota", "update", "worker", "worker/activity", "worker/event", "worker/stream", "workers"],
   );
   for (const url of [
     "/api/worker/extra", "/api/artifacts", "/api/Worker", "/api/", "/api/worker/", "/api/worker/activity/x", "/api/worker/Activity",
     "/api/worker/events", "/api/worker/activity/", "/api/workers/activity", "/api/activity/event",
     "/api/worker/stream/", "/api/worker/streams", "/api/worker/Stream",
     "/api/policy/extra", "/api/policy/", "/api/Policy",
+    "/api/update/extra", "/api/update/", "/api/Update",
     "/api/runs", "/api/activity", "/api/runs/extra", "/api/session", "/api/session/", "/api/session?x=1",
   ]) {
     assert.equal((await W.get(url)).status, 404, url);
