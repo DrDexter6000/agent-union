@@ -2307,13 +2307,17 @@ button.seat:hover { background: var(--accent-soft); }
 .q-money strong { font-size: 20px; line-height: 26px; font-weight: 600; color: var(--fg); font-variant-numeric: tabular-nums; }
 .q-money.stop strong, .q-money.stop span { color: var(--warn); }
 
-/* Quota tightness is painted on the BAR, not the border:
+/* Quota tightness and surplus are painted on the BAR, not the border:
  *  - behind the refill (tight, subscription window): the stretch of bar between the fill and the
  *    time tick goes warning-orange, the tick stays visible on top of it, the percent turns orange
  *    and the row's right end carries the "ahead" figure;
+ *  - surplus: the spare stretch (time tick → fill end for subscription windows, with the tick on
+ *    top; surplus-clear threshold → fill end for rolling-refill windows) goes quiet-green
+ *    (--surplus) and the row's right end carries "Surplus" / "富余", while the percent stays white;
  *  - rolling-refill tight: the whole fill goes orange (no tick, no figure);
  *  - a window at 100%: just its percent. */
 .q-bar .gap { position: absolute; top: 0; height: 100%; background: var(--warn); opacity: 1; }
+.q-bar .spare { position: absolute; top: 0; height: 100%; background: var(--surplus); opacity: 1; }
 .q-w.behind strong { color: var(--warn); }
 .q-w.rolling-tight strong { color: var(--warn); }
 .q-w.rolling-tight .q-bar u { background: var(--warn); opacity: 1; }

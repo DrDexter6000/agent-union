@@ -87,6 +87,9 @@ function rulesOf(config) {
   };
 }
 
+/** 滚动恢复类"降回取消富余"的阈值（%）：给看板画富余绿段起点，与判定共用同一套规则解析。 */
+export const surplusClearAtPctOf = (config = null) => Math.min(100, Math.max(0, rulesOf(config).surplusClearAtPct));
+
 const clampLeft = (usedPercent) => Math.min(100, Math.max(0, 100 - usedPercent));
 
 /** 数字的展示写法：最多两位小数，去掉尾零（82.7 → "82.7"，50 → "50"）。 */

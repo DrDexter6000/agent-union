@@ -25,11 +25,10 @@
 
 import { resolve } from "node:path";
 import { normalizeAgent, readRegistry } from "../registry.js";
-import { stoppedBalanceFlags } from "./quotaState.js";
 import { quotaBrandFor } from "../backends/factory.js";
 import { quotaReadingFailed } from "../backends/quotaRead.js";
 import { collectLaneQuota } from "./laneQuota.js";
-import { computeQuotaState } from "./quotaState.js";
+import { computeQuotaState, stoppedBalanceFlags, surplusClearAtPctOf } from "./quotaState.js";
 import { createQuotaSnapshotStore, QUOTA_SNAPSHOT_TTL_MS } from "./quotaSnapshot.js";
 import { defaultRouteStatePath, readRouteState, updateRegenState } from "./routeState.js";
 
@@ -73,9 +72,10 @@ export const QUOTA_BOARD_SNAPSHOT_TTL_MS = QUOTA_SNAPSHOT_TTL_MS - 60_000;
  *    排序后按下标对回去）：底线紧张（stateLow）与"其余"类窗口带 `low: true`（页面
  *    只把百分比变橙）；比值紧张的重置窗口带 `behind: true`（页面画缺口与"超前"
  *    数字）；滚动恢复类的判定窗口两个都不带（页面按 regen+tight 整条画橙）；
- *  - surplus 且该窗口是判定窗口：带 `surplus: true`（页面在额度条右侧写"富余"）。
+ *  - surplus 且该窗口是判定窗口：带 `surplus: true`（页面在额度条右侧写"富余"并在超出部分画绿段）；
+ *    滚动恢复类没有时间竖线，额外带 `surplusFromPct`（降回取消富余的阈值，供页面画绿段起点）。
  *  其余窗口不带标记字段。 */
-function windowsOf({ limits }, stateWindowIndex = null, quotaState = null, stateLow = false) {
+function windowsOf({ limits }, stateWindowIndex = null, quotaState = null, stateLow = false, rules = null) {
   const main = limits.find((limit) => limit.limitName === null) ?? limits[0];
   return [...(main?.windows ?? []).map((w, i) => ({ w, i }))]
     .sort((a, b) => (a.w.windowMins ?? Number.MAX_SAFE_INTEGER) - (b.w.windowMins ?? Number.MAX_SAFE_INTEGER))
@@ -89,6 +89,7 @@ function windowsOf({ limits }, stateWindowIndex = null, quotaState = null, state
           else if (w.nextRegen === null) mark.low = true;
         } else if (quotaState === "surplus") {
           mark.surplus = true;
+          if (w.nextRegen !== null) mark.surplusFromPct = surplusClearAtPctOf(rules);
         }
       }
       return {
@@ -137,7 +138,7 @@ export function projectSubscriptions({ lanes, readings, cacheKeys, laneBrands, q
         status: reading.status,
         quotaState, // 同格车道同一份读数 → 同一状态
         observedAt: reading.observedAt, // 本格自己的读数时刻：额度用尽标记的过时判定按它，页面"读于"仍用全局 readAt
-        windows: windowsOf(reading, stateWindowIndex, quotaState, state?.low === true),
+        windows: windowsOf(reading, stateWindowIndex, quotaState, state?.low === true, rules),
         balances: balancesOf(reading, rules),
       };
     })

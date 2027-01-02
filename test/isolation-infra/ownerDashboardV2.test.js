@@ -3243,7 +3243,7 @@ test("V15 surplus: the served surplus mark rides the judged window; the small qu
       { windowMins: 10080, leftPercent: 98, resetsAt: new Date(GEN_MS + 2.5 * DAY).toISOString(), regen: false, behind: true, surplus: true },
     ], balances: [] },
     { brand: "kimi", lanes: ["kimi"], status: "ok", quotaState: "surplus", windows: [
-      { windowMins: 10080, leftPercent: 90, resetsAt: null, regen: true, surplus: true },
+      { windowMins: 10080, leftPercent: 90, resetsAt: null, regen: true, surplus: true, surplusFromPct: 60 },
     ], balances: [] },
     // The page reads the served mark only: a surplus state without the window mark draws no word (no self-picking).
     { brand: "codex", lanes: ["codex"], status: "ok", quotaState: "surplus", windows: [
@@ -3252,15 +3252,33 @@ test("V15 surplus: the served surplus mark rides the judged window; the small qu
   ], laneBrands: {} };
   const vm = workers.buildQuota({ quota: { body, refreshing: false }, overview: null });
   assert.equal(vm.cells[0].windows[1].surplus, true, "parseQuota carries the served surplus mark");
+  assert.equal(vm.cells[1].windows[0].surplusFrom, 60, "parseQuota carries the rolling surplus start threshold");
   assert.equal(vm.cells[2].windows[0].surplus, false, "an unmarked window stays false");
   const en = region();
   renderMain(en, workers.nowPage(mainOf(netOf(bodies, ["now"]), "now"), null, { body, refreshing: false }), "en", UI0({ folds: { "sec:quota": true } }), noopActions());
   const rows = byClass(en, "q-w");
   assert.equal(rows.length, 4);
   assert.equal(byClass(rows[0], "surplus").length, 0, "a non-judged window stays neutral");
+  assert.equal(byClass(rows[0], "spare").length, 0, "a non-judged window draws no green surplus stretch");
   assert.equal(byClass(rows[1], "surplus")[0].textContent, "Surplus", "the marked weekly window carries the word at the bar's right");
   assert.equal(byClass(rows[2], "surplus")[0].textContent, "Surplus", "a marked rolling surplus window carries it too");
   assert.equal(byClass(rows[3], "surplus").length, 0, "a surplus state without the window mark draws no word");
+  assert.equal(byClass(rows[3], "spare").length, 0, "an unmarked window draws no green surplus stretch");
+  // Subscription surplus bar: green .spare spans timeLeft (2.5/7 = 35.714%) → 98%, with gold tick painted on top.
+  const subBar = byClass(rows[1], "q-bar")[0];
+  const subSpare = byClass(subBar, "spare")[0];
+  const expectedTimeLeft = (2.5 / 7) * 100;
+  assert.equal(byTag(subBar, "u")[0].style.width, "98%", "base fill spans full quota left");
+  assert.ok(Math.abs(parseFloat(subSpare.style.left) - expectedTimeLeft) < 1e-6, "green segment starts at time tick");
+  assert.ok(Math.abs(parseFloat(subSpare.style.width) - (98 - expectedTimeLeft)) < 1e-6, "green segment spans tick → fill end");
+  assert.deepEqual(subBar.children.map((n) => n.tag), ["u", "u", "i"], "DOM order keeps gold tick on top of green segment");
+  // Rolling-refill surplus bar: green .spare spans surplusFromPct (60%) → 90% (no tick).
+  const regenBar = byClass(rows[2], "q-bar")[0];
+  const regenSpare = byClass(regenBar, "spare")[0];
+  assert.equal(byTag(regenBar, "u")[0].style.width, "90%");
+  assert.equal(regenSpare.style.left, "60%", "rolling green segment starts at surplus-clear threshold");
+  assert.equal(regenSpare.style.width, "30%", "rolling green segment spans threshold → fill end");
+  assert.deepEqual(regenBar.children.map((n) => n.tag), ["u", "u"], "rolling bar has no tick");
   assert.ok(!rows[1].className.split(" ").includes("behind"), "surplus never draws the tight gap/behind mark");
   assert.equal(byClass(en, "lag").length, 0, "no ahead figure anywhere for surplus");
   assert.equal(byClass(en, "surplus").length, 2, "only the marked window of each subscription is labelled");
@@ -3270,18 +3288,24 @@ test("V15 surplus: the served surplus mark rides the judged window; the small qu
   // 98% left with 2.5 of 7 days to go: 62.3% of the week to spare.
   assert.deepEqual(byClass(zh, "surplus").map((n) => n.getAttribute("title")), ["用得比匀速慢：还多出约 4.4 天的量", "额度快满了，建议尽快使用"]);
   assert.deepEqual(byClass(en, "surplus").map((n) => n.getAttribute("title")), ["Used slower than an even pace: about 4.4d to spare", "Quota is nearly full: best use it soon"]);
-  // Past its reset and not re-read yet: the word stays, the figure would be the whole window, so none.
-  const staleBody = { ...body, subscriptions: [{ ...body.subscriptions[0], windows: [{ ...body.subscriptions[0].windows[1], resetsAt: new Date(GEN_MS - MIN).toISOString() }] }] };
+  // Past its reset and not re-read yet: the word stays, the figure would be the whole window, so none — and no green bar stretch.
+  const staleBody = { ...body, subscriptions: [
+    { ...body.subscriptions[0], windows: [{ ...body.subscriptions[0].windows[1], resetsAt: new Date(GEN_MS - MIN).toISOString() }] },
+    // Defensive: rolling surplus without surplusFromPct draws the word only, never invents a threshold.
+    { brand: "kimi", lanes: ["kimi2"], status: "ok", quotaState: "surplus", windows: [{ windowMins: 10080, leftPercent: 83, resetsAt: null, regen: true, surplus: true }], balances: [] },
+  ] };
   const stale = region();
   renderMain(stale, workers.nowPage(mainOf(netOf(bodies, ["now"]), "now"), null, { body: staleBody, refreshing: false }), "zh", UI0({ folds: { "sec:quota": true } }), noopActions());
-  assert.deepEqual(byClass(stale, "surplus").map((n) => [n.textContent, n.getAttribute("title") ?? null]), [["富余", null]]);
-  // The colour is a theme variable in both palettes, and the label reads it — never a literal per rule.
+  assert.deepEqual(byClass(stale, "surplus").map((n) => [n.textContent, n.getAttribute("title") ?? null]), [["富余", null], ["富余", "额度快满了，建议尽快使用"]]);
+  assert.equal(byClass(stale, "spare").length, 0, "stale subscription and threshold-less rolling surplus draw no green bar stretch");
+  // The colour is a theme variable in both palettes, and the label + bar segment read it — never a literal per rule.
   const css = readV2("styles.css");
   const root = /:root\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
   const dark = /:root\[data-theme="dark"\]\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
   assert.match(root, /--surplus:\s*#[0-9a-f]{6}/i, "light theme defines --surplus");
   assert.match(dark, /--surplus:\s*#[0-9a-f]{6}/i, "dark theme defines --surplus");
   assert.match(cssRule(".surplus"), /color:\s*var\(--surplus\)/, "the label takes its colour from the variable");
+  assert.match(cssRule(".q-bar .spare"), /background:\s*var\(--surplus\)/, "the green surplus bar segment takes its colour from the same variable");
 });
 
 // =====================================================================

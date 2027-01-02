@@ -1580,6 +1580,10 @@ function qWindowNode(win, lang, refMs, quotaState = null) {
   if (rollingTight) classes.push("rolling-tight");
   if (win.used === true) classes.push("used");
   if (win.low === true || (win.behind === true && !behind)) classes.push("low");
+  const surplusStart = !isSurplus ? null
+    : win.regen
+      ? (win.surplusFrom !== null && win.left > win.surplusFrom ? win.surplusFrom : null)
+      : (timeLeft !== null && timeLeft > 0 && win.left > timeLeft ? timeLeft : null);
   let bar;
   if (behind) {
     // The orange gap between the fill (quota left) and the tick (time left); the tick stays on top of it.
@@ -1588,6 +1592,14 @@ function qWindowNode(win, lang, refMs, quotaState = null) {
     bar.children[1].style.left = `${win.left}%`;
     bar.children[1].style.width = `${timeLeft - win.left}%`;
     bar.children[2].style.left = `${timeLeft}%`;
+  } else if (surplusStart !== null) {
+    // The quiet-green spare stretch: time tick → fill end for a subscription window (tick stays on top);
+    // surplus-clear threshold → fill end for a rolling-refill window (no tick).
+    bar = h("div", { class: "q-bar", "aria-hidden": "true" }, h("u"), h("u", { class: "spare" }), timeLeft === null ? null : h("i", { class: "q-tick" }));
+    bar.children[0].style.width = `${win.left}%`;
+    bar.children[1].style.left = `${surplusStart}%`;
+    bar.children[1].style.width = `${win.left - surplusStart}%`;
+    if (timeLeft !== null) bar.children[2].style.left = `${timeLeft}%`;
   } else {
     bar = qBarNode(win.left, timeLeft);
   }

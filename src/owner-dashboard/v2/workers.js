@@ -1561,7 +1561,8 @@ export function parseQuota(body) {
       ? (Array.isArray(raw.windows) ? raw.windows : []).flatMap((win) => {
         if (win === null || typeof win !== "object") return [];
         const left = leftPercentOf(win.leftPercent);
-        return left === null ? [] : [{ mins: Number.isFinite(win.windowMins) && win.windowMins > 0 ? win.windowMins : null, left, resetMs: msOf(win.resetsAt), regen: win.regen === true, behind: win.behind === true, low: win.low === true, used: win.used === true, surplus: win.surplus === true }];
+        const surplusFrom = Number.isFinite(win.surplusFromPct) && win.surplusFromPct >= 0 && win.surplusFromPct <= 100 ? win.surplusFromPct : null;
+        return left === null ? [] : [{ mins: Number.isFinite(win.windowMins) && win.windowMins > 0 ? win.windowMins : null, left, resetMs: msOf(win.resetsAt), regen: win.regen === true, behind: win.behind === true, low: win.low === true, used: win.used === true, surplus: win.surplus === true, surplusFrom }];
       })
       : [];
     const balances = ok

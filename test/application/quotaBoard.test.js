@@ -1024,14 +1024,23 @@ test("surplus：判定窗口带 surplus 标记（订阅类与滚动恢复类）�
   assert.equal(byLane.sub.quotaState, "surplus");
   assert.deepEqual(byLane.sub.windows.map((w) => [w.windowMins, w.surplus ?? null]), [[300, null], [10080, true]],
     "surplus 标在判定窗口（按下标对回排序后的窗口），其余窗口不带");
+  assert.equal(byLane.sub.windows[1].surplusFromPct, undefined, "订阅类富余窗口靠 resetsAt 画绿段，不带 surplusFromPct");
   assert.equal(byLane.rolling.quotaState, "surplus");
   assert.deepEqual(byLane.rolling.windows.map((w) => [w.windowMins, w.surplus ?? null]), [[10080, true]],
     "滚动恢复类 surplus 的判定窗口也带 surplus");
+  assert.equal(byLane.rolling.windows[0].surplusFromPct, 60, "滚动恢复类富余窗口透传默认取消富余阈值 60");
   assert.equal(byLane.plain.quotaState, "normal");
   assert.ok(byLane.plain.windows.every((w) => w.surplus === undefined), "normal 不带 surplus");
   // tight / exhausted 不带 surplus（既有状态各走自己的标记）。
   assert.ok(byLane.sub.windows.every((w) => w.behind === undefined && w.low === undefined),
     "surplus 不走 tight 的 behind/low 标记");
+  // 自定义 routes.quota.regen.surplusClearAtPct → 滚动恢复类富余窗口透传自定义阈值。
+  const custom = await settled({
+    handle: { ...handleOf([["rolling", entry()]]), routes: () => ({ routes: { quota: { regen: { surplusClearAtPct: 68 } } } }) },
+    byLane: { rolling: [okReading({ windows: [w(10080, 15, null, { percent: 5, at: toSec(T0 + 3600_000) })] }), "K2-custom"] },
+    brands: { rolling: "synthetic" },
+  });
+  assert.equal(custom.answer.subscriptions[0].windows[0].surplusFromPct, 68, "自定义 surplusClearAtPct 透传给看板");
 });
 
 test("锁时钟：冻住的观察时钟下，路线状态锁被占且未过期 → 一轮读取在上限内返回且不写盘（lockClock 参数）", async (t) => {
